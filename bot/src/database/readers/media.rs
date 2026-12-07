@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _};
+use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _, Select};
 use std::convert::Infallible;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -24,15 +24,12 @@ impl<'a, Conn> SeaOrmMediaReader<'a, Conn> {
 }
 
 impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
-    async fn load(&self, row: Option<media::Model>) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
-        let Some(row) = row else {
+    async fn load(&self, query: Select<media::Entity>) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
+        use media_formats::{Column::Position, Entity};
+
+        let Some((row, formats)) = query.find_with_related(Entity).order_by_asc(Position).all(self.conn).await?.pop() else {
             return Ok(None);
         };
-        let formats = media_formats::Entity::find()
-            .filter(media_formats::Column::MediaId.eq(row.id))
-            .order_by_asc(media_formats::Column::Position)
-            .all(self.conn)
-            .await?;
         if formats.is_empty() {
             return Ok(None);
         }
@@ -77,18 +74,22 @@ impl<Conn: ConnectionTrait> MediaReader for SeaOrmMediaReader<'_, Conn> {
         max_file_size: i64,
         since: OffsetDateTime,
     ) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
-        let row = media::Entity::find()
-            .filter(media::Column::Url.eq(url))
-            .filter(media::Column::AudioLanguage.eq(audio_language))
-            .filter(media::Column::MaxFileSize.eq(max_file_size))
-            .filter(media::Column::UpdatedAt.gte(since))
-            .one(self.conn)
-            .await?;
-        self.load(row).await
+        use media::{
+            Column::{AudioLanguage, MaxFileSize, UpdatedAt, Url},
+            Entity,
+        };
+
+        let query = Entity::find()
+            .filter(Url.eq(url))
+            .filter(AudioLanguage.eq(audio_language))
+            .filter(MaxFileSize.eq(max_file_size))
+            .filter(UpdatedAt.gte(since));
+        self.load(query).await
     }
 
     async fn get(&self, id: Uuid) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
-        let row = media::Entity::find_by_id(id).one(self.conn).await?;
-        self.load(row).await
+        use media::Entity;
+
+        self.load(Entity::find_by_id(id)).await
     }
 }

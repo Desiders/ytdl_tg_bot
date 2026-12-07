@@ -1,5 +1,3 @@
-mod view;
-
 use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
 
 use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
@@ -19,7 +17,9 @@ use crate::{
     services::{
         format_selection_cache::{FormatSelection, FormatSelectionCache},
         media_cache::MediaCache,
-        messenger::{AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat},
+        messenger::{
+            format::render, AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat,
+        },
         node_router::{get_media_info, NodeRouter},
         queue::RedisJobQueue,
     },
@@ -196,7 +196,7 @@ where
             error!(%err, "Save format selection error");
             return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
         }
-        let blocks = view::render(&media, &session, None, None, locale);
+        let blocks = render(&media, &session, None, None, locale);
         self.messenger
             .edit_rich_menu(EditRichMenuRequest {
                 chat_id: input.chat_id,
@@ -315,23 +315,22 @@ where
         let choice = match input.data.action {
             Action::Choose(choice) => {
                 let selected = resolve_choice(&media, choice).is_some().then_some(choice);
-                return self.edit(&input, &view::render(&media, session, None, selected, locale)).await;
+                return self.edit(&input, &render(&media, session, None, selected, locale)).await;
             }
             Action::Page(page) => {
-                return self.edit(&input, &view::render(&media, session, Some(page), None, locale)).await;
+                return self.edit(&input, &render(&media, session, Some(page), None, locale)).await;
             }
             Action::Confirm(choice) => resolve_choice(&media, choice),
             Action::Cancel => return Ok(()),
         };
         let Some((media_type, selected_format)) = choice else {
-            return self.edit(&input, &view::render(&media, session, None, None, locale)).await;
+            return self.edit(&input, &render(&media, session, None, None, locale)).await;
         };
         let Some(mut selection) = self.cache.take(input.user_id, session).await.map_err(HandlerError::new)? else {
             return Ok(());
         };
         selection.job.media_type = media_type;
         selection.job.selected_format = selected_format;
-        progress::is_preparing(self.messenger.as_ref(), input.chat_id, input.message_id, locale.as_str(), None).await?;
         if let Err(err) = self.queue.enqueue(&selection.job).await {
             error!(%err, "Enqueue format download error");
             if let Some(url) = &selection.job.url {

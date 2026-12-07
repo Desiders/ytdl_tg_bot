@@ -17,7 +17,7 @@ use crate::{
 const VIDEO_PAGE_SIZE: usize = 16;
 const AUDIO_PAGE_SIZE: usize = 8;
 
-pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
+pub fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
     let mut video = media
         .formats
         .iter()

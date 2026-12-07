@@ -22,7 +22,9 @@ use crate::{
 };
 
 fn domain_matches(domain: &str) -> Expr {
-    let stored = Expr::col(downloaded_media::Column::Domain);
+    use downloaded_media::Column::Domain;
+
+    let stored = Expr::col(Domain);
     let lower_domain = Func::lower(stored.clone());
     let lower_search = Func::lower(domain);
     let length = Func::char_length(stored).add(1);
@@ -76,22 +78,27 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             Entity,
         };
 
+        let exact_format = !format_key.is_empty();
+        let id_matches = Expr::col(Id).eq(search);
+        let search_matches = if exact_format {
+            id_matches
+        } else {
+            id_matches
+                .or(Expr::col(DisplayId).eq(search))
+                .or(url_contains_token(search, Id))
+                .or(url_contains_token(search, DisplayId))
+        };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
             .filter(FormatKey.eq(format_key))
-            .filter(
-                // if `search` is ID
-                Expr::col(Id)
-                    .eq(search)
-                    .or(Expr::col(DisplayId).eq(search))
-                    // if `search` is URL
-                    .or(url_contains_token(search, Id))
-                    .or(url_contains_token(search, DisplayId)),
-            );
-        if let Some(lang) = audio_language {
-            query = query.filter(AudioLanguage.eq(lang));
-        }
+            .filter(search_matches);
+        query = match audio_language {
+            Some(lang) => query.filter(AudioLanguage.eq(lang)),
+            None if exact_format => query.filter(AudioLanguage.is_null()),
+            None => query,
+        };
         query = match domain {
+            Some(domain) if exact_format => query.filter(Domain.eq(domain.trim_start_matches("www."))),
             Some(domain) => query.filter(domain_matches(domain)),
             None => query.filter(Domain.is_null()),
         };
@@ -318,19 +325,23 @@ mod tests {
             assert_eq!(cached.file_id, expected);
             assert_eq!(cached.format_key, format_key);
         }
-        assert!(reader
-            .get(
-                "synthetic-id",
+        for (search, domain, language, key) in [
+            ("synthetic-id", EXAMPLE, Some("en"), "video-1080"),
+            (
+                "https://example.com/?list=synthetic-id&v=another-id",
                 EXAMPLE,
                 Some("en"),
-                MediaType::Video,
-                Some(0),
-                Some(10),
-                "video-1080"
-            )
-            .await
-            .unwrap()
-            .is_none());
+                "video-30",
+            ),
+            ("synthetic-id", Some("other.example.com"), Some("en"), "video-30"),
+            ("synthetic-id", EXAMPLE, None, "video-30"),
+        ] {
+            assert!(reader
+                .get(search, domain, language, MediaType::Video, Some(0), Some(10), key)
+                .await
+                .unwrap()
+                .is_none());
+        }
         Migrator::down(&db.conn, Some(1)).await.unwrap();
         Migrator::up(&db.conn, Some(1)).await.unwrap();
         let automatic = reader

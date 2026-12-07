@@ -13,10 +13,11 @@ use crate::database::{
         downloaded_media::{DownloadedMediaReader, DownloadedMediaRepo},
         media::{MediaReader, MediaRepo},
     },
-    readers::media::SeaOrmMediaReader,
-    readers::{chat::SeaOrmChatReader, chat_config::SeaOrmChatConfigReader, downloaded_media::SeaOrmDownloadedMediaReader},
-    repos::media::SeaOrmMediaRepo,
-    repos::{chat::SeaOrmChatRepo, chat_config::SeaOrmChatConfigRepo, downloaded_media::SeaOrmDownloadedMediaRepo},
+    readers::{
+        chat::SeaOrmChatReader, chat_config::SeaOrmChatConfigReader, downloaded_media::SeaOrmDownloadedMediaReader,
+        media::SeaOrmMediaReader,
+    },
+    repos::{chat::SeaOrmChatRepo, chat_config::SeaOrmChatConfigRepo, downloaded_media::SeaOrmDownloadedMediaRepo, media::SeaOrmMediaRepo},
 };
 
 /// Creates a reader trait object from the shared database connection.

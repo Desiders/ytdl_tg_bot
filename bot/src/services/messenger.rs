@@ -1,3 +1,4 @@
+pub mod format;
 pub mod telegram;
 
 use crate::entities::MediaForUpload;

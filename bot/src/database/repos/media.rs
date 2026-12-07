@@ -9,10 +9,11 @@ use std::{collections::HashMap, convert::Infallible};
 use crate::{
     database::{
         interfaces::media::MediaRepo,
-        models::{media, media_formats, sea_orm_active_enums::MediaType},
+        models::{media, media_formats},
     },
     entities::{CachedMedia, MediaFormat},
     errors::ErrorKind,
+    value_objects::MediaType,
 };
 
 pub struct SeaOrmMediaRepo<'a, Conn> {
@@ -39,9 +40,13 @@ fn same_format(row: &media_formats::Model, format: &MediaFormat) -> bool {
 #[async_trait]
 impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
     async fn replace(&self, mut media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>> {
-        use media::Column::{AudioLanguage, Description, MaxFileSize, Title, UpdatedAt, Url};
+        use media::{
+            Column::{AudioLanguage, Description, MaxFileSize, Title, UpdatedAt, Url},
+            Entity,
+        };
         use media_formats::Column::{FilesizeApprox, FormatId, Id, MediaId, MediaType as FormatMediaType, Position};
-        let row = media::Entity::insert(media::ActiveModel {
+
+        let row = Entity::insert(media::ActiveModel {
             id: Set(media.id),
             url: Set(media.url.clone()),
             audio_language: Set(media.audio_language.clone()),
@@ -63,11 +68,11 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
         let new_formats: HashMap<_, _> = media
             .formats
             .iter()
-            .map(|entry| ((MediaType::from(entry.media_type), entry.format.format_id.as_str()), &entry.format))
+            .map(|entry| ((entry.media_type, entry.format.format_id.as_str()), &entry.format))
             .collect();
         let retained_ids = current_formats.into_iter().filter_map(|row| {
             new_formats
-                .get(&(row.media_type.clone(), row.format_id.as_str()))
+                .get(&(MediaType::from(row.media_type.clone()), row.format_id.as_str()))
                 .filter(|format| same_format(&row, format))
                 .map(|_| row.id)
         });
@@ -113,10 +118,10 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
             .await?;
         let ids: HashMap<_, _> = saved
             .into_iter()
-            .map(|format| ((format.media_type, format.format_id), format.id))
+            .map(|format| ((MediaType::from(format.media_type), format.format_id), format.id))
             .collect();
         for format in &mut media.formats {
-            format.id = ids[&(format.media_type.into(), format.format.format_id.clone())];
+            format.id = ids[&(format.media_type, format.format.format_id.clone())];
         }
         Ok(media)
     }

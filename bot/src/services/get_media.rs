@@ -364,7 +364,8 @@ async fn get_media_by_url(
         (val.start, val.end)
     };
 
-    if is_single_media && !overwrite_cache {
+    // A selected format is looked up only after the downloader confirms the media ID.
+    if is_single_media && !overwrite_cache && selected_format.is_none() {
         if let Some(media) = reader
             .get(
                 cache_search,
