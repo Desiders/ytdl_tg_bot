@@ -1,3 +1,4 @@
+use super::sea_orm_active_enums::MediaType;
 use sea_orm::entity::prelude::*;
 
 #[sea_orm::model]
@@ -10,11 +11,14 @@ pub struct Model {
     pub media_id: Uuid,
     #[sea_orm(unique_key = "idx_media_formats_media_format")]
     pub format_id: String,
+    #[sea_orm(unique_key = "idx_media_formats_media_format")]
+    pub media_type: MediaType,
     pub position: i32,
     pub ext: String,
-    pub width: i64,
-    pub height: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
     pub fps: Option<f64>,
+    pub abr: Option<f64>,
     pub vcodec: Option<String>,
     pub acodec: Option<String>,
     pub filesize_approx: Option<i64>,

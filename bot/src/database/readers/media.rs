@@ -48,13 +48,15 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
                 .into_iter()
                 .map(|format| CachedMediaFormat {
                     id: format.id,
+                    media_type: format.media_type.into(),
                     format: MediaFormat {
                         format_id: format.format_id,
                         format_note: None,
                         ext: format.ext,
-                        width: Some(format.width),
-                        height: Some(format.height),
+                        width: format.width,
+                        height: format.height,
                         fps: format.fps,
+                        abr: format.abr,
                         vcodec: format.vcodec,
                         acodec: format.acodec,
                         aspect_ratio: None,

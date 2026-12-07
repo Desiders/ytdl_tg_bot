@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::Interactor,
+    interactors::{DownloadResult, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -22,10 +22,11 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{EditTarget, MessengerPort, SentMessage, TextFormat},
+        messenger::{EditTarget, MessengerPort, TextFormat},
         send_media,
     },
     utils::{prefixed, ErrorFormatter},
+    value_objects::SelectedFormat,
 };
 
 pub struct Download<Messenger> {
@@ -79,13 +80,14 @@ pub struct DownloadInput<'a> {
     pub progress_message_id: Option<i64>,
     pub base_text: Option<&'a str>,
     pub prefetched: Option<GetMediaByURLKind>,
+    pub selected_format: Option<&'a SelectedFormat>,
 }
 
 impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
 where
     Messenger: MessengerPort,
 {
-    type Output = Option<SentMessage>;
+    type Output = DownloadResult;
     type Err = HandlerError;
 
     #[instrument(skip_all, fields(message_id = input.message_id, url = input.url.as_str(), ?input.params))]
@@ -113,7 +115,7 @@ where
                 Ok(progress_message) => progress_message.message_id,
                 Err(err) => {
                     error!(err = %self.error_formatter.format(&err), "Send progress error");
-                    return Ok(None);
+                    return Ok(DownloadResult::Sent(None));
                 }
             },
         };
@@ -139,7 +141,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(None);
+                    return Ok(DownloadResult::Sent(None));
                 }
             },
             None => Range::default(),
@@ -164,7 +166,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(None);
+                    return Ok(DownloadResult::Sent(None));
                 }
             }),
             None => None,
@@ -188,7 +190,7 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
-                        video_quality: None,
+                        selected_format: input.selected_format,
                     })
                     .await
             }
@@ -263,7 +265,7 @@ where
                     while let Some(err) = err_receiver.recv().await {
                         candidate_errs.push(html_quote(self.error_formatter.format(&err).as_ref()));
                     }
-                    let (media_for_upload, _format, duration) = match download_res {
+                    let (media_for_upload, format, duration) = match download_res {
                         Ok(Some(prepared)) => prepared,
                         Ok(None) => {
                             failed_media.push(progress::FailedMedia {
@@ -282,6 +284,14 @@ where
                             break;
                         }
                     };
+
+                    if input.selected_format.is_some() && format.ext != media::AUDIO_EXT {
+                        failed_media.push(progress::FailedMedia {
+                            webpage_url: media.webpage_url.clone(),
+                            errs: vec![t!("format.selected_unavailable", locale = locale.as_str()).into_owned()],
+                        });
+                        break;
+                    }
 
                     let file_id = match progress::while_sending(
                         self.upload_media.execute(send_media::upload::SendAudioInput {
@@ -335,7 +345,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            video_quality: String::new(),
+                            format_key: input.selected_format.map_or_else(String::new, SelectedFormat::cache_key),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -406,6 +416,11 @@ where
                 )
                 .await;
             }
+            Err(get_media::GetMediaByURLErrorKind::GetInfo(get_media::GetInfoErrorKind::FormatUnavailable))
+                if input.selected_format.is_some() =>
+            {
+                return Ok(DownloadResult::FormatUnavailable)
+            }
             Err(err) => {
                 error!(err = %self.error_formatter.format(&err), "Get error");
                 let text = format!(
@@ -425,7 +440,7 @@ where
             }
         }
 
-        Ok(sent_message)
+        Ok(DownloadResult::Sent(sent_message))
     }
 }
 

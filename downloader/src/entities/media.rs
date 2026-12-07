@@ -18,6 +18,7 @@ pub struct MediaFormat {
     pub fps: Option<f64>,
     pub vcodec: Option<String>,
     pub acodec: Option<String>,
+    pub abr: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
 }
@@ -197,6 +198,7 @@ pub struct MediaWithFormat {
     pub vcodec: Option<String>,
     #[serde(default)]
     pub acodec: Option<String>,
+    pub abr: Option<f64>,
     // Fetch `direct_url` directly (snapsave), skipping yt-dlp
     #[serde(default)]
     pub direct_fetch: bool,
@@ -309,6 +311,7 @@ impl From<MediaWithFormat> for MediaFormat {
             fps,
             vcodec,
             acodec,
+            abr,
             aspect_ratio,
             filesize_approx,
             filesize,
@@ -324,6 +327,7 @@ impl From<MediaWithFormat> for MediaFormat {
             fps,
             vcodec,
             acodec,
+            abr,
             aspect_ratio,
             filesize_approx: filesize_approx.or(filesize),
         }

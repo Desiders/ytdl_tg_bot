@@ -31,10 +31,11 @@ use crate::{
         menu_access::{MenuAccess, MenuAccessInput},
         menu_message_cache::MenuMessageCache,
         messenger::{
-            AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, ButtonAction,
-            DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditTextRequest, EphemeralMessage, Keyboard,
-            MenuMessage, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest,
-            SentMessage, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+            AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction,
+            DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTextRequest,
+            EphemeralMessage, Keyboard, MenuMessage, MessengerError, MessengerPort, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
+            SendMenuRequest, SendTextRequest, SentMessage, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
+            UploadVideoRequest,
         },
         node_router, queue,
     },
@@ -125,8 +126,15 @@ impl MessengerPort for RecordingMessenger {
         }
         Ok(SentMessage { message_id: 3 })
     }
-    async fn edit_text(&self, _: EditTextRequest<'_>) -> Result<(), MessengerError> {
-        unreachable!()
+    async fn edit_text(&self, request: EditTextRequest<'_>) -> Result<(), MessengerError> {
+        self.record(format!("edit text {}", request.text));
+        Ok(())
+    }
+    async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
+        let mut lines = vec![];
+        rich_blocks(request.blocks, &mut lines);
+        self.record(format!("edit rich {}", lines.join("\n")));
+        Ok(())
     }
     async fn edit_caption(&self, _: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
@@ -194,6 +202,29 @@ fn menu(text: &str, keyboard: &Keyboard) -> String {
         })
         .collect();
     format!("{text}\n{}", buttons.join(" "))
+}
+
+fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
+    fn button_data(button: &Button) -> String {
+        match &button.action {
+            ButtonAction::Callback(data) | ButtonAction::Url(data) => format!("[{} {data}]", button.text),
+        }
+    }
+
+    for block in blocks {
+        match block {
+            RichBlock::Heading(text) | RichBlock::Paragraph(text) => lines.push(text.clone()),
+            RichBlock::Details { summary, blocks, .. } => {
+                lines.push(summary.clone());
+                rich_blocks(blocks, lines);
+            }
+            RichBlock::Choices(choices) => lines.extend(choices.iter().map(|choice| {
+                let checkbox = if choice.checked { "[x]" } else { "[ ]" };
+                format!("{checkbox} {}", button_data(&choice.button))
+            })),
+            RichBlock::Buttons(buttons) => lines.extend(buttons.iter().map(button_data)),
+        }
+    }
 }
 
 struct Fixture {
@@ -883,27 +914,25 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 }
 
 #[tokio::test]
-async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
+async fn rich_format_checks_and_confirms_one_current_choice() {
     use crate::{
-        entities::{CachedMedia, CachedMediaFormat, DownloadJob, JobTarget, MediaFormat, Params},
-        interactors::quality::{Open, OpenInput, Select, SelectInput},
-        services::{
-            media_cache::MediaCache,
-            quality_selection_cache::{QualitySelection, QualitySelectionCache},
-        },
+        entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
+        interactors::format::{Open, OpenInput, Select, SelectInput},
+        services::{format_selection_cache::FormatSelectionCache, media_cache::MediaCache},
         value_objects::{
-            quality::{QualityAction, SelectQuality},
+            format::{Action, Choice, SelectFormat},
             MediaType,
         },
     };
 
+    use telers::callback_data::CallbackData as _;
     use time::OffsetDateTime;
     use uuid::Uuid;
 
     let db = Fixture::new(&[]).await;
     let fixture = &db._redis;
     fixture.queue.ensure_group().await.unwrap();
-    let cache = Arc::new(QualitySelectionCache::new(fixture.connection()));
+    let cache = Arc::new(FormatSelectionCache::new(fixture.connection()));
     let events = Arc::new(Mutex::new(vec![]));
     let messenger = Arc::new(RecordingMessenger(events.clone(), Arc::new(Mutex::new(None))));
     let media_cache = Arc::new(MediaCache::new(db.tx_manager.clone()));
@@ -918,6 +947,7 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
         formats: vec![
             CachedMediaFormat {
                 id: 0,
+                media_type: MediaType::Video,
                 format: MediaFormat {
                     format_id: "video1+audio1".into(),
                     format_note: None,
@@ -927,12 +957,14 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
                     fps: Some(59.94),
                     vcodec: Some("avc1".into()),
                     acodec: Some("aac".into()),
+                    abr: None,
                     aspect_ratio: None,
                     filesize_approx: None,
                 },
             },
             CachedMediaFormat {
                 id: 0,
+                media_type: MediaType::Video,
                 format: MediaFormat {
                     format_id: "video2+audio2".into(),
                     format_note: None,
@@ -942,8 +974,26 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
                     fps: Some(59.94),
                     vcodec: Some("vp9".into()),
                     acodec: Some("opus".into()),
+                    abr: None,
                     aspect_ratio: None,
                     filesize_approx: Some(1000),
+                },
+            },
+            CachedMediaFormat {
+                id: 0,
+                media_type: MediaType::Audio,
+                format: MediaFormat {
+                    format_id: "audio2".into(),
+                    format_note: None,
+                    ext: "webm".into(),
+                    width: None,
+                    height: None,
+                    fps: None,
+                    vcodec: Some("none".into()),
+                    acodec: Some("opus".into()),
+                    abr: Some(128.0),
+                    aspect_ratio: None,
+                    filesize_approx: None,
                 },
             },
         ],
@@ -975,69 +1025,109 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
     .await
     .unwrap()
     .unwrap();
-    let quality = media.formats[1].format.video_quality().unwrap();
-    let selection = QualitySelection {
-        job: DownloadJob::new(
-            MediaType::Video,
-            Some("https://source.example.test/video".parse().unwrap()),
-            Params::default(),
-            ChatConfig::new(CHAT_ID, false, "en".into()),
-            true,
-            JobTarget::Command {
-                chat_id: CHAT_ID,
-                message_id: 10,
-            },
-        ),
-        media_id: media.id,
-    };
-    cache.set(CHAT_ID, "synthetic", &selection).await.unwrap();
+    let menu = events.lock().unwrap().last().unwrap().clone();
+    assert!(menu.starts_with("edit rich "));
+    assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
+    assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
+    assert!(menu.contains("WEBM · opus · 128 kbps"));
+    assert!(!menu.contains("[Download"));
+    let action = menu
+        .split_whitespace()
+        .find_map(|part| SelectFormat::unpack(part.strip_suffix(']')?).ok())
+        .unwrap();
+    let session = &action.session;
+    let selection = cache.get(CHAT_ID, session).await.unwrap().unwrap();
+    let cache_key = format!("tg:format:{CHAT_ID}:{session}");
     let ttl: i64 = redis::cmd("TTL")
-        .arg("tg:quality:1:synthetic")
+        .arg(&cache_key)
         .query_async(&mut fixture.connection())
         .await
         .unwrap();
     assert!(ttl > 0 && ttl <= 900);
-    let data = SelectQuality {
-        session: "synthetic".into(),
-        action: QualityAction::Video(media.formats[1].id),
+
+    let video = Choice::Format(media.formats[1].id);
+    let audio = Choice::Format(media.formats[2].id);
+    let data = SelectFormat {
+        session: session.clone(),
+        action: Action::Confirm(audio),
     };
     let input = |user_id| SelectInput {
         chat_id: user_id,
         user_id,
-        message_id: 20,
+        message_id: 3,
         callback_id: CALLBACK_ID,
         data: &data,
+        checked: Some(audio),
         locale: Locale::En,
     };
-    let resolution = SelectQuality {
-        action: QualityAction::Resolution(media.formats[0].id),
+    let check_video = SelectFormat {
+        action: Action::Choose(video),
         ..data.clone()
     };
     interactor
         .execute(SelectInput {
-            data: &resolution,
+            data: &check_video,
+            checked: None,
             ..input(CHAT_ID)
         })
         .await
         .unwrap();
-    let back = SelectQuality {
-        action: QualityAction::Page(0),
+    let menu = events.lock().unwrap().last().unwrap().clone();
+    assert!(menu.contains("[x] [WEBM · vp9") && menu.contains("[Download"));
+    let check_audio = SelectFormat {
+        action: Action::Choose(audio),
         ..data.clone()
     };
     interactor
         .execute(SelectInput {
-            data: &back,
+            data: &check_audio,
+            checked: Some(video),
             ..input(CHAT_ID)
         })
         .await
         .unwrap();
-    assert!(cache.get(CHAT_ID, "synthetic").await.unwrap().is_some());
-    assert!(events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|event| event.contains("WEBM") && event.contains("vp9")));
-    assert!(events.lock().unwrap().iter().any(|event| event.contains("quality:synthetic:p0")));
+    let menu = events.lock().unwrap().last().unwrap().clone();
+    assert!(menu.contains("[x] [WEBM · opus · 128 kbps"));
+    assert_eq!(menu.matches("[x]").count(), 1);
+    interactor
+        .execute(SelectInput {
+            data: &check_audio,
+            ..input(CHAT_ID)
+        })
+        .await
+        .unwrap();
+    let menu = events.lock().unwrap().last().unwrap().clone();
+    assert!(!menu.contains("[x]") && !menu.contains("[Download"));
+    interactor
+        .execute(SelectInput {
+            data: &check_audio,
+            checked: None,
+            ..input(CHAT_ID)
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
+    assert!(cache.get(CHAT_ID, session).await.unwrap().unwrap().job.selected_format.is_none());
+
+    let confirm_video = SelectFormat {
+        action: Action::Confirm(video),
+        ..data.clone()
+    };
+    interactor
+        .execute(SelectInput {
+            data: &confirm_video,
+            ..input(CHAT_ID)
+        })
+        .await
+        .unwrap();
+    assert!(events.lock().unwrap().last().unwrap().contains("checked format"));
+    interactor
+        .execute(SelectInput {
+            message_id: 20,
+            ..input(CHAT_ID)
+        })
+        .await
+        .unwrap();
     interactor.execute(input(2)).await.unwrap();
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
     let (first, second) = tokio::join!(interactor.execute(input(CHAT_ID)), interactor.execute(input(CHAT_ID)));
@@ -1050,8 +1140,9 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
         .unwrap()
         .unwrap()
         .job;
-    assert_eq!(job.video_quality, Some(quality));
-    assert_eq!(job.progress_message_id, Some(20));
+    assert_eq!(job.media_type, MediaType::Audio);
+    assert_eq!(job.selected_format, media.formats[2].selected_format());
+    assert_eq!(job.progress_message_id, Some(3));
     assert!(matches!(
         job.target,
         JobTarget::Command {
@@ -1060,11 +1151,11 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
         }
     ));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
-    assert!(cache.get(CHAT_ID, "synthetic").await.unwrap().is_none());
+    assert!(cache.get(CHAT_ID, session).await.unwrap().is_none());
 
-    cache.set(CHAT_ID, "synthetic", &selection).await.unwrap();
-    let cancel = SelectQuality {
-        action: QualityAction::Cancel,
+    cache.set(CHAT_ID, session, &selection).await.unwrap();
+    let cancel = SelectFormat {
+        action: Action::Cancel,
         ..data.clone()
     };
     interactor
@@ -1074,32 +1165,35 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
         })
         .await
         .unwrap();
-    assert!(cache.get(CHAT_ID, "synthetic").await.unwrap().is_none());
+    assert!(cache.get(CHAT_ID, session).await.unwrap().is_none());
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
 
-    cache.set(CHAT_ID, "synthetic", &selection).await.unwrap();
+    cache.set(CHAT_ID, session, &selection).await.unwrap();
     let _: () = redis::cmd("PEXPIRE")
-        .arg("tg:quality:1:synthetic")
+        .arg(&cache_key)
         .arg(0)
         .query_async(&mut fixture.connection())
         .await
         .unwrap();
     interactor.execute(input(CHAT_ID)).await.unwrap();
-    assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
-    assert!(events.lock().unwrap().iter().any(|event| event.contains("expired")));
+    assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     let cached = media_cache.get(&media.url, "", 1_000_000).await.unwrap().unwrap();
     assert_eq!(cached.description.as_deref(), Some("Synthetic description"));
     assert_eq!(cached.formats[1].format.acodec.as_deref(), Some("opus"));
-    cache.set(CHAT_ID, "synthetic", &selection).await.unwrap();
+
+    cache.set(CHAT_ID, session, &selection).await.unwrap();
     let mut refreshed = cached;
-    refreshed.description = Some("Updated description".into());
-    refreshed.formats.reverse();
+    refreshed.formats.swap(0, 1);
     refreshed.formats[0].format.filesize_approx = Some(2000);
     let refreshed = media_cache.set(refreshed).await.unwrap();
     assert_eq!(refreshed.id, media.id);
     assert_eq!(refreshed.formats[0].id, media.formats[1].id);
-    assert_eq!(refreshed.formats.len(), 2);
-    interactor.execute(input(CHAT_ID)).await.unwrap();
+    let video_input = || SelectInput {
+        data: &confirm_video,
+        checked: Some(video),
+        ..input(CHAT_ID)
+    };
+    interactor.execute(video_input()).await.unwrap();
     let reordered_job = fixture
         .queue
         .read_next(&mut fixture.connection(), "test")
@@ -1107,17 +1201,17 @@ async fn quality_choices_are_private_consumed_once_and_can_be_cancelled() {
         .unwrap()
         .unwrap()
         .job;
-    assert_eq!(reordered_job.video_quality.as_ref().unwrap().vcodec.as_deref(), Some("vp9"));
-    cache.set(CHAT_ID, "synthetic", &selection).await.unwrap();
-    let mut removed = refreshed;
-    removed.formats.remove(0);
-    media_cache.set(removed).await.unwrap();
-    let before = events.lock().unwrap().len();
-    interactor.execute(input(CHAT_ID)).await.unwrap();
-    let updates = events.lock().unwrap()[before..].to_vec();
-    assert_eq!(updates[0], "answer None");
-    assert!(updates.last().unwrap().starts_with("edit "));
-    assert!(updates.last().unwrap().contains("1276×718"));
-    assert!(cache.get(CHAT_ID, "synthetic").await.unwrap().is_some());
+    assert_eq!(reordered_job.media_type, MediaType::Video);
+    assert_eq!(reordered_job.selected_format, media.formats[1].selected_format());
+
+    cache.set(CHAT_ID, session, &selection).await.unwrap();
+    let mut changed = refreshed;
+    changed.formats[0].format.fps = Some(30.0);
+    let changed = media_cache.set(changed).await.unwrap();
+    assert_ne!(changed.formats[0].id, media.formats[1].id);
+    interactor.execute(video_input()).await.unwrap();
+    let menu = events.lock().unwrap().last().unwrap().clone();
+    assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("[x]"));
+    assert!(cache.get(CHAT_ID, session).await.unwrap().is_some());
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
 }

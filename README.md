@@ -50,7 +50,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | --- | --- |
 | `@bot <url>` or a mention in a reply | Download one file in guest mode with automatic media-type detection |
 | `/vd`, `/video` | Download video with progress messages |
-| `/quality <url>` | Choose video quality in private chat; also works in a reply to a link |
+| `/format`, `/f` | Choose a video or audio format in private chat. Send a link or reply to a message containing one |
 | `/ad`, `/audio` | Download audio |
 | `/pd`, `/photo` | Download photo |
 | `/rv`, `/ra` | Random video or audio from the configured domains |
@@ -75,14 +75,16 @@ If the menu context expires, the bot tries to send the result in a private chat.
 
 A bare link in a private chat is downloaded automatically with media-type detection; in groups the same happens silently. In groups, add `yv2t_bot=false` to the URL query to skip automatic downloading.
 
-Use `/quality <url>` in a private chat to choose a resolution, then a codec/container
-and frame-rate variant. You can return to the resolution list. Sizes include audio when known;
-**Best available** uses the usual automatic selection. Format lists and descriptions are cached in
-the database for fifteen minutes as structured fields. `overwrite=true` refreshes this information.
-The menu also expires after fifteen minutes. If a selected format disappears, the bot updates
-the buttons automatically; it does not download another format without a choice.
-This mode supports one video and uses yt-dlp's format list. Sources downloaded through snapsave
-may not expose one. Apply database migrations and update both bot and downloader before use.
+Use `/format <url>` or `/f <url>` in a private chat. A Telegram Rich Message shows
+video and audio together. Expand a video resolution to see the variants. Tap a format's
+label to check it, then use **Download** to confirm. Audio options show source container,
+codec and bitrate when known. The bot sends audio as M4A. **Best available** uses the usual
+automatic selection for that media type. Open the menu in a client that supports Rich Messages.
+
+The format list and choice menu expire after fifteen minutes. Use `overwrite=true` to
+refresh the list. If the selected format disappears, the bot updates the menu and waits for
+a new choice. The command uses yt-dlp and supports one media item at a time. Apply the
+database migrations and update both the bot and downloader before using it.
 
 Automatic downloads add available post text and context after sending media; explicit media
 commands skip this step. Long text is truncated to Telegram limits and uses expandable quotes.

@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto::FulfillCtx, Interactor},
+    interactors::{auto::FulfillCtx, DownloadResult, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -26,7 +26,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::VideoQuality,
+    value_objects::SelectedFormat,
 };
 
 pub struct Download<Messenger> {
@@ -69,11 +69,6 @@ impl<Messenger> Download<Messenger> {
     }
 }
 
-pub enum DownloadResult {
-    Sent(Option<SentMessage>),
-    FormatUnavailable,
-}
-
 pub struct DownloadInput<'a> {
     pub current_message: &'a watch::Sender<Option<(i64, i64)>>,
     pub message_id: i64,
@@ -83,7 +78,7 @@ pub struct DownloadInput<'a> {
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
     pub prefetched: Option<GetMediaByURLKind>,
-    pub video_quality: Option<&'a VideoQuality>,
+    pub selected_format: Option<&'a SelectedFormat>,
     pub progress_message_id: Option<i64>,
 }
 
@@ -190,7 +185,7 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
-                        video_quality: input.video_quality,
+                        selected_format: input.selected_format,
                     })
                     .await
             }
@@ -286,12 +281,12 @@ where
                     };
 
                     if input
-                        .video_quality
-                        .is_some_and(|quality| format.video_quality().is_none_or(|actual| !quality.matches(&actual)))
+                        .selected_format
+                        .is_some_and(|selected| !selected.matches_video_output(&format))
                     {
                         failed_media.push(progress::FailedMedia {
                             webpage_url: media.webpage_url.clone(),
-                            errs: vec![t!("quality.selected_unavailable", locale = locale.as_str()).into_owned()],
+                            errs: vec![t!("format.selected_unavailable", locale = locale.as_str()).into_owned()],
                         });
                         break;
                     }
@@ -348,7 +343,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            video_quality: input.video_quality.map_or_else(String::new, VideoQuality::cache_key),
+                            format_key: input.selected_format.map_or_else(String::new, SelectedFormat::cache_key),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -420,7 +415,7 @@ where
                 .await;
             }
             Err(get_media::GetMediaByURLErrorKind::GetInfo(get_media::GetInfoErrorKind::FormatUnavailable))
-                if input.video_quality.is_some() =>
+                if input.selected_format.is_some() =>
             {
                 return Ok(DownloadResult::FormatUnavailable)
             }
@@ -549,7 +544,7 @@ where
                 audio_language: &audio_language,
                 sections: sections.as_ref(),
                 overwrite_cache,
-                video_quality: None,
+                selected_format: None,
             })
             .await
         {
@@ -649,7 +644,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            video_quality: String::new(),
+                            format_key: String::new(),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),

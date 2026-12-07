@@ -1,9 +1,9 @@
 pub mod chat_type;
+pub mod format;
 pub mod media_type;
 pub mod menu;
+pub mod selected_format;
 
 pub use chat_type::ChatType;
 pub use media_type::MediaType;
-pub mod video_quality;
-pub use video_quality::VideoQuality;
-pub mod quality;
+pub use selected_format::SelectedFormat;

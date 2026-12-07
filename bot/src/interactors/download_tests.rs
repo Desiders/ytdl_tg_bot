@@ -1,4 +1,3 @@
-use proto::VIDEO_FORMAT_UNAVAILABLE;
 use std::{
     collections::VecDeque,
     pin::Pin,
@@ -11,12 +10,15 @@ use std::{
 
 use downloader_client::{outcome::ExecutionOutcome, DownloadErrorKind, NodeRouter};
 use futures_util::{stream, Stream, StreamExt as _};
-use proto::downloader::{
-    download_chunk::Payload,
-    downloader_server::{Downloader, DownloaderServer},
-    node_capabilities_server::{NodeCapabilities, NodeCapabilitiesServer},
-    DownloadChunk, DownloadMeta, DownloadRequest, Empty, MediaInfoRequest, MediaInfoResponse, NodeStatus, PostEntry,
-    SupportedDomainsResponse,
+use proto::{
+    downloader::{
+        download_chunk::Payload,
+        downloader_server::{Downloader, DownloaderServer},
+        node_capabilities_server::{NodeCapabilities, NodeCapabilitiesServer},
+        DownloadChunk, DownloadMeta, DownloadRequest, Empty, MediaEntry, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, NodeStatus,
+        PostEntry, SupportedDomainsResponse,
+    },
+    FORMAT_UNAVAILABLE,
 };
 use sea_orm::DatabaseConnection;
 use tokio::{
@@ -34,7 +36,7 @@ use url::Url;
 use super::{
     audio,
     auto::{AudioFulfiller, FulfillCtx},
-    chosen_inline, photo, post, test_support, video, Interactor,
+    chosen_inline, photo, post, test_support, video, DownloadResult, Interactor,
 };
 use crate::{
     config::Config,
@@ -46,20 +48,21 @@ use crate::{
         get_media::{self, GetMediaByURLKind},
         messenger::{
             AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, DeleteMessageRequest,
-            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditTarget, EditTextRequest, MessengerError, MessengerPort,
-            SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest,
-            UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerError,
+            MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest, SentMessage, TextFormat,
+            UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
         },
         send_media,
     },
     utils::{ErrorFormatter, UrlCleaner},
-    value_objects::MediaType,
+    value_objects::{MediaType, SelectedFormat},
 };
 
 #[derive(Default)]
 struct State {
     events: Mutex<Vec<String>>,
     replies: Mutex<VecDeque<Option<Status>>>,
+    exact_format: Option<MediaFormatEntry>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
@@ -103,9 +106,23 @@ impl Downloader for FakeNode {
 
     async fn get_media_info(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
         let request = request.into_inner();
-        if request.media_type == "video" {
-            assert!(request.video_quality.unwrap().format_id.is_some());
-            return Err(Status::not_found(VIDEO_FORMAT_UNAVAILABLE));
+        if let Some(format_id) = request.format_id {
+            let Some(format) = &self.0.exact_format else {
+                return Err(Status::not_found(FORMAT_UNAVAILABLE));
+            };
+            assert_eq!(format_id, format.format_id);
+            assert_eq!(request.media_type, format.media_type);
+            return Ok(Response::new(MediaInfoResponse {
+                entries: vec![MediaEntry {
+                    id: "synthetic".into(),
+                    webpage_url: request.url,
+                    formats: vec![format.clone()],
+                    playlist_index: 1,
+                    ..Default::default()
+                }],
+                format_selection_supported: true,
+                ..Default::default()
+            }));
         }
         assert_eq!(request.media_type, "post", "Media tests use prefetched metadata");
         assert!(self
@@ -127,14 +144,26 @@ impl Downloader for FakeNode {
     }
 
     async fn download_media(&self, request: Request<DownloadRequest>) -> Result<Response<Self::DownloadMediaStream>, Status> {
-        self.0.event(format!("download {}", request.into_inner().url));
+        let request = request.into_inner();
+        self.0.event(format!("download {}", request.url));
+        if let Some(format) = &self.0.exact_format {
+            assert_eq!(request.format_id, format.format_id);
+            assert_eq!(request.media_type, format.media_type);
+            assert_eq!(request.audio_ext, "m4a");
+        }
         let error = self.0.replies.lock().unwrap().pop_front().flatten();
         if let Some(error) = error {
             return Ok(Response::new(Box::pin(stream::iter([Err(error)]))));
         }
         let state = self.0.clone();
+        let ext = if request.audio_ext.is_empty() {
+            "mp4".into()
+        } else {
+            request.audio_ext
+        };
         let chunks = stream::unfold(0, move |index| {
             let state = state.clone();
+            let ext = ext.clone();
             async move {
                 let payload = match index {
                     0 => Payload::Progress("50%".into()),
@@ -145,10 +174,7 @@ impl Downloader for FakeNode {
                         if state.meta_waits_for_progress_edit {
                             state.progress_edit_recorded.notified().await;
                         }
-                        Payload::Meta(DownloadMeta {
-                            ext: "mp4".into(),
-                            ..Default::default()
-                        })
+                        Payload::Meta(DownloadMeta { ext, ..Default::default() })
                     }
                     2..=9 => Payload::Data(vec![1; 1024]),
                     10 => Payload::Complete(true),
@@ -272,6 +298,9 @@ impl MessengerPort for RecordingMessenger {
             self.0.edits.lock().unwrap().push(request.text.to_owned());
         }
         Ok(())
+    }
+    async fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
+        unreachable!()
     }
     async fn edit_caption(&self, request: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         assert!(self.0.post_metadata_active.load(Relaxed));
@@ -421,6 +450,24 @@ impl Fixture {
         Box::pin(self.command_media(if audio { MediaType::Audio } else { MediaType::Video }, playlist(count), None)).await
     }
 
+    fn audio_download(&self) -> audio::Download<RecordingMessenger> {
+        audio::Download::new(
+            self.cfg.clone(),
+            self.formatter.clone(),
+            self.messenger.clone(),
+            Arc::new(get_media::GetAudioByURL::new(
+                self.router.clone(),
+                self.cleaner.clone(),
+                self.tx.clone(),
+            )),
+            Arc::new(media::DownloadAudio::new(self.router.clone())),
+            Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
+            Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
+            Arc::new(send_media::id::SendAudioPlaylist::new(self.messenger.clone())),
+            Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
+        )
+    }
+
     async fn command_media(
         &self,
         media_type: MediaType,
@@ -432,22 +479,7 @@ impl Fixture {
         let chat = ChatConfig::new(1, false, "en".into());
         let current = watch::channel(None).0;
         if matches!(media_type, MediaType::Audio) {
-            let interactor = audio::Download::new(
-                self.cfg.clone(),
-                self.formatter.clone(),
-                self.messenger.clone(),
-                Arc::new(get_media::GetAudioByURL::new(
-                    self.router.clone(),
-                    self.cleaner.clone(),
-                    self.tx.clone(),
-                )),
-                Arc::new(media::DownloadAudio::new(self.router.clone())),
-                Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendAudioPlaylist::new(self.messenger.clone())),
-                Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
-            );
-            interactor
+            self.audio_download()
                 .execute(audio::DownloadInput {
                     current_message: &current,
                     message_id: 1,
@@ -457,11 +489,13 @@ impl Fixture {
                     chat_cfg: &chat,
                     link_is_visible: false,
                     prefetched: Some(prefetched),
+                    selected_format: None,
                     base_text: progress.map(|(_, text)| text).or(self.base_text),
                     progress_message_id: progress.map(|(message_id, _)| message_id),
                 })
                 .await
                 .unwrap()
+                .sent_message()
         } else if matches!(media_type, MediaType::Video) {
             let interactor = video::Download::new(
                 self.cfg.clone(),
@@ -488,15 +522,12 @@ impl Fixture {
                     chat_cfg: &chat,
                     link_is_visible: false,
                     prefetched: Some(prefetched),
-                    video_quality: None,
+                    selected_format: None,
                     progress_message_id: progress.map(|(message_id, _)| message_id),
                 })
                 .await
-                .map(|result| match result {
-                    video::DownloadResult::Sent(message) => message,
-                    video::DownloadResult::FormatUnavailable => None,
-                })
                 .unwrap()
+                .sent_message()
         } else {
             photo::Download::new(
                 self.cfg.clone(),
@@ -654,6 +685,7 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                             fps: None,
                             vcodec: None,
                             acodec: None,
+                            abr: None,
                             aspect_ratio: None,
                             filesize_approx: None,
                         },
@@ -1392,7 +1424,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
 #[tokio::test]
 async fn missing_selected_format_returns_to_selection_before_any_download() {
-    use crate::value_objects::VideoQuality;
     let fixture = Fixture::new(State::default()).await;
     let interactor = video::Download::new(
         fixture.cfg.clone(),
@@ -1413,8 +1444,15 @@ async fn missing_selected_format_returns_to_selection_before_any_download() {
     let mut params = Params::default();
     params.0.insert("overwrite".into(), "true".into());
     let chat = ChatConfig::new(1, false, "en".into());
-    let mut quality = VideoQuality::new(Some(1920), Some(1080), Some(30.0)).unwrap();
-    quality.format_id = Some("video1+audio1".into());
+    let format = MediaFormatEntry {
+        format_id: "video1+audio1".into(),
+        ext: "mp4".into(),
+        width: Some(1920),
+        height: Some(1080),
+        fps: Some(30.0),
+        ..Default::default()
+    };
+    let selected = SelectedFormat::new(&format.into(), MediaType::Video).unwrap();
     let result = interactor
         .execute(video::DownloadInput {
             current_message: &current,
@@ -1425,12 +1463,12 @@ async fn missing_selected_format_returns_to_selection_before_any_download() {
             chat_cfg: &chat,
             link_is_visible: false,
             prefetched: None,
-            video_quality: Some(&quality),
+            selected_format: Some(&selected),
             progress_message_id: Some(2),
         })
         .await
         .unwrap();
-    assert!(matches!(result, video::DownloadResult::FormatUnavailable));
+    assert!(matches!(result, DownloadResult::FormatUnavailable));
     assert!(!fixture
         .state
         .events
@@ -1438,4 +1476,53 @@ async fn missing_selected_format_returns_to_selection_before_any_download() {
         .unwrap()
         .iter()
         .any(|event| event.starts_with("download ")));
+}
+
+#[tokio::test]
+async fn selected_audio_downloads_the_chosen_source_and_reuses_the_menu_message() {
+    let format = MediaFormatEntry {
+        format_id: "audio1".into(),
+        ext: "webm".into(),
+        acodec: Some("opus".into()),
+        abr: Some(96.0),
+        media_type: "audio".into(),
+        raw_info_json: serde_json::json!({"format_id": "audio1"}).to_string(),
+        ..Default::default()
+    };
+    let selected = SelectedFormat::new(&format.clone().into(), MediaType::Audio).unwrap();
+    let fixture = Fixture::new(State {
+        exact_format: Some(format),
+        ..State::default()
+    })
+    .await;
+    let current = watch::channel(None).0;
+    let mut params = Params::default();
+    params.0.insert("overwrite".into(), "true".into());
+    let chat = ChatConfig::new(1, false, "en".into());
+    let result = fixture
+        .audio_download()
+        .execute(audio::DownloadInput {
+            current_message: &current,
+            message_id: 1,
+            chat_id: 1,
+            params: &params,
+            url: &fixture.url,
+            chat_cfg: &chat,
+            link_is_visible: false,
+            prefetched: None,
+            selected_format: Some(&selected),
+            base_text: None,
+            progress_message_id: Some(2),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(result.sent_message().unwrap().message_id, 2);
+    let events = fixture.state.events.lock().unwrap();
+    assert_eq!(events.iter().filter(|event| event.starts_with("download ")).count(), 1);
+    assert!(events.iter().any(|event| event == "upload finished"));
+    assert_eq!(
+        fixture.state.media_edits.lock().unwrap().as_slice(),
+        ["audio chat:1:2 id=synthetic-file-id caption=None"],
+    );
 }

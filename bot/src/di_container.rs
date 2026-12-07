@@ -22,19 +22,20 @@ use crate::{
     },
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
     interactors::{
-        audio, auto, chosen_inline, config, enqueue_download, inline_query, lang, menu, photo, post, quality, shazam, start, stats, video,
+        audio, auto, chosen_inline, config, enqueue_download, format, inline_query, lang, menu, photo, post, shazam, start, stats, video,
     },
     services::{
         chat,
         download::media,
-        downloaded_media, file_download, get_media,
+        downloaded_media, file_download,
+        format_selection_cache::FormatSelectionCache,
+        get_media,
         media_cache::MediaCache,
         menu_access,
         menu_message_cache::MenuMessageCache,
         messenger::telegram::TelegramMessenger,
         node_router::{self, DownloaderServiceTarget, NodeRouter},
         progress_throttle::ProgressThrottle,
-        quality_selection_cache::QualitySelectionCache,
         queue::RedisJobQueue,
         send_media,
     },
@@ -172,7 +173,7 @@ registry! {
     ),
     provide(
         App,
-        |Inject(conn): Inject<ConnectionManager>| async move { Ok(QualitySelectionCache::new((*conn).clone())) },
+        |Inject(conn): Inject<ConnectionManager>| async move { Ok(FormatSelectionCache::new((*conn).clone())) },
     ),
     provide(
         App,
@@ -277,10 +278,10 @@ registry! {
     scope(Request) [
         provide(|Inject(tx_manager)| async move { Ok(MediaCache::new(tx_manager)) }),
         provide(|Inject(messenger): Inject<Messenger>, Inject(node_router), Inject(cache), Inject(media_cache), Inject(error_formatter)| async move {
-            Ok(quality::Open::new(messenger, node_router, cache, media_cache, error_formatter))
+            Ok(format::Open::new(messenger, node_router, cache, media_cache, error_formatter))
         }),
         provide(|Inject(messenger): Inject<Messenger>, Inject(cache), Inject(media_cache), Inject(open), Inject(queue)| async move {
-            Ok(quality::Select::new(messenger, cache, media_cache, open, queue))
+            Ok(format::Select::new(messenger, cache, media_cache, open, queue))
         }),
         provide(|Inject(tx_manager)| async move { Ok(chat::SaveChat::new(tx_manager)) }),
         provide(|Inject(tx_manager)| async move { Ok(chat::GetChatConfig::new(tx_manager)) }),

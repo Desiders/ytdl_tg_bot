@@ -8,7 +8,7 @@ pub struct DownloadedMedia {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    pub video_quality: String,
+    pub format_key: String,
     pub domain: Option<String>,
     pub media_type: MediaType,
     pub created_at: OffsetDateTime,
@@ -44,13 +44,14 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             description,
-            video_quality,
+            format_key,
             domain,
             media_type,
             created_at,
             audio_language,
             crop_start_time,
             crop_end_time,
+            ..
         }: Model,
     ) -> Self {
         Self {
@@ -58,7 +59,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             description,
-            video_quality,
+            format_key,
             domain,
             media_type: media_type.into(),
             created_at,

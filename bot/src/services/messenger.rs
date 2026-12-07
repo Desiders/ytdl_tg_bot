@@ -122,6 +122,29 @@ pub struct EditMenuRequest<'a> {
     pub keyboard: &'a Keyboard,
 }
 
+pub enum RichBlock {
+    Heading(String),
+    Paragraph(String),
+    Details {
+        summary: String,
+        blocks: Vec<RichBlock>,
+        is_open: bool,
+    },
+    Choices(Vec<RichChoice>),
+    Buttons(Vec<Button>),
+}
+
+pub struct RichChoice {
+    pub button: Button,
+    pub checked: bool,
+}
+
+pub struct EditRichMenuRequest<'a> {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub blocks: &'a [RichBlock],
+}
+
 pub struct AnswerCallbackRequest<'a> {
     pub callback_id: &'a str,
     pub text: Option<&'a str>,
@@ -251,6 +274,9 @@ pub trait MessengerPort: Send + Sync {
 
     /// An edit to identical content succeeds without a change.
     fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
+
+    /// An edit to identical content succeeds without a change.
+    fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
     fn answer_callback(&self, request: AnswerCallbackRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 

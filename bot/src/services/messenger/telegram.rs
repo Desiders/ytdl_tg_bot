@@ -27,8 +27,10 @@ use telers::{
     },
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
-        InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputTextMessageContent,
-        LinkPreviewOptions, Message, ReplyParameters,
+        InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
+        InputRichBlockButtons, InputRichBlockDetails, InputRichBlockList, InputRichBlockListItem, InputRichBlockParagraph,
+        InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, MaybeInaccessibleMessage, Message,
+        ReplyParameters, RichBlock as TelegramRichBlock, RichMessageButton, RichTextButton,
     },
     Bot,
 };
@@ -46,10 +48,10 @@ const REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 use super::{
-    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, ButtonAction, DeleteMessageRequest,
-    EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditTarget, EditTextRequest, InlineQueryArticle, Keyboard, MenuMessage,
-    MessengerError, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest, SentMessage, TextFormat,
-    UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction,
+    DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest,
+    InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest,
+    SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
 };
 
 #[derive(Clone)]
@@ -293,6 +295,18 @@ impl MessengerPort for TelegramMessenger {
         };
 
         match result {
+            Err(err) if !is_message_not_modified(&err) => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
+        let blocks = request.blocks.iter().map(InputRichBlock::from).collect::<Vec<_>>();
+        let method = EditMessageText::new()
+            .chat_id(request.chat_id)
+            .message_id(request.message_id)
+            .rich_message(InputRichMessage::new().blocks(blocks).skip_entity_detection(true));
+        match with_retries(self, method, 0, None).await {
             Err(err) if !is_message_not_modified(&err) => Err(err.into()),
             _ => Ok(()),
         }
@@ -827,6 +841,69 @@ impl From<&Keyboard> for InlineKeyboardMarkup {
                 .collect::<Vec<_>>()
         }))
     }
+}
+
+impl From<&Button> for RichMessageButton {
+    fn from(button: &Button) -> Self {
+        let rich_button = Self::new(button.text.as_str());
+        match &button.action {
+            ButtonAction::Callback(data) => rich_button.callback_data(data.as_str()),
+            ButtonAction::Url(url) => rich_button.url(url.as_str()),
+        }
+    }
+}
+
+impl From<&RichBlock> for InputRichBlock {
+    fn from(block: &RichBlock) -> Self {
+        match block {
+            RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
+            RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
+            RichBlock::Details { summary, blocks, is_open } => InputRichBlockDetails::new(summary.as_str(), blocks.iter().map(Self::from))
+                .is_open(*is_open)
+                .into(),
+            RichBlock::Choices(choices) => InputRichBlockList::new(choices.iter().map(|choice| {
+                let mut button = RichMessageButton::from(&choice.button);
+                if button.callback_data.is_some() {
+                    button = button.style("link");
+                }
+                let paragraph = InputRichBlockParagraph::new(RichTextButton::new(button));
+                InputRichBlockListItem::new([paragraph])
+                    .has_checkbox(true)
+                    .is_checked(choice.checked)
+            }))
+            .into(),
+            RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
+        }
+    }
+}
+
+#[must_use]
+pub fn checked_menu_button(message: &MaybeInaccessibleMessage) -> Option<&str> {
+    let mut selected = None;
+    find_checked_menu_button(&message.rich_message()?.blocks, &mut selected)?;
+    selected
+}
+
+fn find_checked_menu_button<'a>(blocks: &'a [TelegramRichBlock], selected: &mut Option<&'a str>) -> Option<()> {
+    for block in blocks {
+        if let Some(items) = block.items() {
+            for item in items {
+                if item.has_checkbox != Some(true) || item.is_checked != Some(true) {
+                    continue;
+                }
+                let [TelegramRichBlock::Paragraph(paragraph)] = item.blocks.as_ref() else {
+                    return None;
+                };
+                let callback = paragraph.text.button()?.callback_data.as_deref()?;
+                if selected.replace(callback).is_some() {
+                    return None;
+                }
+            }
+        } else if let Some(blocks) = block.blocks() {
+            find_checked_menu_button(blocks, selected)?;
+        }
+    }
+    Some(())
 }
 
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
@@ -1758,6 +1835,130 @@ mod rate_limit_tests {
             server.request.await.unwrap();
             assert!(error.to_string().contains("message to edit not found"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn rich_menu_edits_send_native_controls_and_checkbox_state() {
+        use crate::services::messenger::RichChoice;
+
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let blocks = [
+            RichBlock::Heading("Synthetic title".into()),
+            RichBlock::Details {
+                summary: "Audio".into(),
+                blocks: vec![RichBlock::Choices(vec![RichChoice {
+                    button: Button {
+                        text: "WebM · opus".into(),
+                        action: ButtonAction::Callback("format:synthetic:select".into()),
+                    },
+                    checked: true,
+                }])],
+                is_open: true,
+            },
+            RichBlock::Buttons(vec![Button {
+                text: "Download".into(),
+                action: ButtonAction::Callback("format:synthetic:confirm".into()),
+            }]),
+        ];
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: 1,
+                message_id: 42,
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editMessageText "));
+        assert!(request.contains("name=\"message_id\"\r\n\r\n42"));
+        assert!(!request.contains("name=\"reply_markup\""));
+        assert!(!request.contains("name=\"text\""));
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let mut payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        assert_eq!(payload["blocks"][1]["is_open"], true);
+        let item = &payload["blocks"][1]["blocks"][0]["items"][0];
+        assert_eq!(item["has_checkbox"], true);
+        assert_eq!(item["is_checked"], true);
+        assert_eq!(
+            item["blocks"][0]["text"],
+            json!({
+                "type": "button",
+                "button": {"text": "WebM · opus", "callback_data": "format:synthetic:select", "style": "link"}
+            })
+        );
+        assert_eq!(payload["blocks"][2]["buttons"][0]["callback_data"], "format:synthetic:confirm");
+
+        payload.as_object_mut().unwrap().remove("skip_entity_detection");
+        payload["blocks"][1]["blocks"][0]["items"][0]["label"] = json!("");
+        let response = json!({
+            "ok": true,
+            "result": [{
+                "update_id": 1,
+                "callback_query": {
+                    "id": "synthetic-callback",
+                    "from": {"id": 1, "is_bot": false, "first_name": "Synthetic user"},
+                    "message": {
+                        "message_id": 42,
+                        "date": 1,
+                        "chat": {"id": 1, "type": "private"},
+                        "rich_message": payload
+                    },
+                    "chat_instance": "synthetic-chat",
+                    "data": "format:synthetic:confirm"
+                }
+            }]
+        });
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let updates = with_retries(&test_messenger(server.address, &fixture), methods::GetUpdates::new(), 0, None)
+            .await
+            .unwrap();
+        let telers::Either::Left(update) = &updates[0] else {
+            panic!("Rich callback did not deserialize as a Telegram update");
+        };
+        let query = update.callback_query().unwrap();
+        assert_eq!(query.data.as_deref(), Some("format:synthetic:confirm"));
+        assert_eq!(
+            query.message.as_deref().and_then(checked_menu_button),
+            Some("format:synthetic:select")
+        );
+        assert!(server.request.await.unwrap().contains("/getUpdates "));
+    }
+
+    #[test]
+    fn rich_menu_reads_one_checked_callback_from_the_message() {
+        use telers::types::{
+            ChatPrivate, InaccessibleMessage, MessageRichMessage, RichBlockDetails, RichBlockList, RichBlockListItem, RichBlockParagraph,
+            RichMessage,
+        };
+
+        let item = |callback, checked| {
+            let button = RichTextButton::new(RichMessageButton::new("Synthetic option").callback_data(callback));
+            RichBlockListItem::new("", [RichBlockParagraph::new(button)])
+                .has_checkbox(true)
+                .is_checked(checked)
+        };
+        let details = |item| RichBlockDetails::new("Audio", [RichBlockList::new([item])]);
+        let message = |first, second| {
+            <Message as From<_>>::from(MessageRichMessage::new(
+                42,
+                1,
+                ChatPrivate::new(1),
+                RichMessage::new([
+                    details(item("format:synthetic:first", first)),
+                    details(item("format:synthetic:second", second)),
+                ]),
+            ))
+            .into()
+        };
+        assert_eq!(checked_menu_button(&message(false, true)), Some("format:synthetic:second"));
+        assert_eq!(checked_menu_button(&message(true, true)), None);
+        assert_eq!(checked_menu_button(&message(false, false)), None);
+        assert_eq!(
+            checked_menu_button(&InaccessibleMessage::new(ChatPrivate::new(1), 42, 0).into()),
+            None
+        );
     }
 
     #[tokio::test]

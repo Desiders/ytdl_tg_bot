@@ -9,9 +9,9 @@ use std::{collections::HashMap, convert::Infallible};
 use crate::{
     database::{
         interfaces::media::MediaRepo,
-        models::{media, media_formats},
+        models::{media, media_formats, sea_orm_active_enums::MediaType},
     },
-    entities::CachedMedia,
+    entities::{CachedMedia, MediaFormat},
     errors::ErrorKind,
 };
 
@@ -25,11 +25,22 @@ impl<'a, Conn> SeaOrmMediaRepo<'a, Conn> {
     }
 }
 
+#[allow(clippy::float_cmp)]
+fn same_format(row: &media_formats::Model, format: &MediaFormat) -> bool {
+    row.ext == format.ext
+        && row.width == format.width
+        && row.height == format.height
+        && row.fps == format.fps
+        && row.abr == format.abr
+        && row.vcodec == format.vcodec
+        && row.acodec == format.acodec
+}
+
 #[async_trait]
 impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
     async fn replace(&self, mut media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>> {
         use media::Column::{AudioLanguage, Description, MaxFileSize, Title, UpdatedAt, Url};
-        use media_formats::Column::{Acodec, Ext, FilesizeApprox, FormatId, Fps, Height, MediaId, Position, Vcodec, Width};
+        use media_formats::Column::{FilesizeApprox, FormatId, Id, MediaId, MediaType as FormatMediaType, Position};
         let row = media::Entity::insert(media::ActiveModel {
             id: Set(media.id),
             url: Set(media.url.clone()),
@@ -47,6 +58,28 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
         .exec_with_returning(self.conn)
         .await?;
         media.id = row.id;
+
+        let current_formats = media_formats::Entity::find().filter(MediaId.eq(media.id)).all(self.conn).await?;
+        let new_formats: HashMap<_, _> = media
+            .formats
+            .iter()
+            .map(|entry| ((MediaType::from(entry.media_type), entry.format.format_id.as_str()), &entry.format))
+            .collect();
+        let retained_ids = current_formats.into_iter().filter_map(|row| {
+            new_formats
+                .get(&(row.media_type.clone(), row.format_id.as_str()))
+                .filter(|format| same_format(&row, format))
+                .map(|_| row.id)
+        });
+        media_formats::Entity::delete_many()
+            .filter(MediaId.eq(media.id))
+            .filter(Id.is_not_in(retained_ids))
+            .exec(self.conn)
+            .await?;
+        if media.formats.is_empty() {
+            return Ok(media);
+        }
+
         let formats = media
             .formats
             .iter()
@@ -57,11 +90,13 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
                     id: NotSet,
                     media_id: Set(media.id),
                     format_id: Set(format.format_id.clone()),
+                    media_type: Set(entry.media_type.into()),
                     position: Set(i32::try_from(position).unwrap()),
                     ext: Set(format.ext.clone()),
-                    width: Set(format.width.unwrap()),
-                    height: Set(format.height.unwrap()),
+                    width: Set(format.width),
+                    height: Set(format.height),
                     fps: Set(format.fps),
+                    abr: Set(format.abr),
                     vcodec: Set(format.vcodec.clone()),
                     acodec: Set(format.acodec.clone()),
                     filesize_approx: Set(format.filesize_approx.and_then(|size| i64::try_from(size).ok())),
@@ -70,21 +105,19 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
             .collect::<Vec<_>>();
         let saved = media_formats::Entity::insert_many(formats)
             .on_conflict(
-                OnConflict::columns([MediaId, FormatId])
-                    .update_columns([Position, Ext, Width, Height, Fps, Vcodec, Acodec, FilesizeApprox])
+                OnConflict::columns([MediaId, FormatMediaType, FormatId])
+                    .update_columns([Position, FilesizeApprox])
                     .to_owned(),
             )
             .exec_with_returning(self.conn)
             .await?;
-        let ids: HashMap<_, _> = saved.into_iter().map(|format| (format.format_id, format.id)).collect();
+        let ids: HashMap<_, _> = saved
+            .into_iter()
+            .map(|format| ((format.media_type, format.format_id), format.id))
+            .collect();
         for format in &mut media.formats {
-            format.id = ids[&format.format.format_id];
+            format.id = ids[&(format.media_type.into(), format.format.format_id.clone())];
         }
-        media_formats::Entity::delete_many()
-            .filter(MediaId.eq(media.id))
-            .filter(FormatId.is_not_in(ids.keys().cloned()))
-            .exec(self.conn)
-            .await?;
         Ok(media)
     }
 }

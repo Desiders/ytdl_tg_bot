@@ -1,0 +1,450 @@
+mod view;
+
+use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
+
+use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
+use rust_i18n::t;
+use telers::errors::HandlerError;
+use time::OffsetDateTime;
+use tokio::time::timeout;
+use tracing::{error, instrument};
+use url::Url;
+use uuid::Uuid;
+
+use crate::{
+    entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
+    handlers_utils::progress,
+    interactors::Interactor,
+    locale::Locale,
+    services::{
+        format_selection_cache::{FormatSelection, FormatSelectionCache},
+        media_cache::MediaCache,
+        messenger::{AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat},
+        node_router::{get_media_info, NodeRouter},
+        queue::RedisJobQueue,
+    },
+    utils::ErrorFormatter,
+    value_objects::{
+        format::{Action, Choice, SelectFormat},
+        MediaType, SelectedFormat,
+    },
+};
+
+pub struct Open<Messenger> {
+    messenger: Arc<Messenger>,
+    node_router: Arc<NodeRouter>,
+    cache: Arc<FormatSelectionCache>,
+    media_cache: Arc<MediaCache>,
+    error_formatter: Arc<ErrorFormatter>,
+}
+
+impl<Messenger> Open<Messenger> {
+    #[must_use]
+    pub const fn new(
+        messenger: Arc<Messenger>,
+        node_router: Arc<NodeRouter>,
+        cache: Arc<FormatSelectionCache>,
+        media_cache: Arc<MediaCache>,
+        error_formatter: Arc<ErrorFormatter>,
+    ) -> Self {
+        Self {
+            messenger,
+            node_router,
+            cache,
+            media_cache,
+            error_formatter,
+        }
+    }
+
+    async fn load_media(&self, url: &Url, language: &Language, overwrite: bool) -> Result<Option<CachedMedia>, String> {
+        let max_file_size = i64::try_from(self.node_router.max_file_size()).unwrap_or(i64::MAX);
+        let audio_language = language.language.as_deref().unwrap_or_default();
+        if !overwrite {
+            if let Some(media) = self
+                .media_cache
+                .get(url.as_str(), audio_language, max_file_size)
+                .await
+                .map_err(|err| err.to_string())?
+            {
+                return Ok(Some(media));
+            }
+        }
+        let response = timeout(
+            Duration::from_secs(180),
+            get_media_info(
+                &self.node_router,
+                url.domain(),
+                MediaInfoRequest {
+                    url: url.to_string(),
+                    audio_language: audio_language.to_owned(),
+                    max_file_size: self.node_router.max_file_size(),
+                    list_formats: true,
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| self.error_formatter.format(&err).into_owned())?;
+        let Some(media) = cached_media(response, url, audio_language, max_file_size) else {
+            return Ok(None);
+        };
+        self.media_cache.set(media).await.map(Some).map_err(|err| err.to_string())
+    }
+}
+
+pub struct OpenInput<'a> {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub is_private: bool,
+    pub progress_message_id: Option<i64>,
+    pub force_refresh: bool,
+    pub url: Option<&'a Url>,
+    pub params: &'a Params,
+    pub chat_cfg: &'a ChatConfig,
+}
+
+impl<Messenger> Interactor<OpenInput<'_>> for &Open<Messenger>
+where
+    Messenger: MessengerPort,
+{
+    type Output = ();
+    type Err = HandlerError;
+
+    #[instrument(skip_all)]
+    async fn execute(self, input: OpenInput<'_>) -> Result<(), HandlerError> {
+        let locale = input.chat_cfg.locale();
+        let url = match input.url {
+            Some(url) if input.is_private && !input.params.0.contains_key("items") => url,
+            _ => {
+                let key = if !input.is_private {
+                    "format.private_only"
+                } else if input.url.is_none() {
+                    "format.usage"
+                } else {
+                    "format.single_item"
+                };
+                progress::new(
+                    self.messenger.as_ref(),
+                    &t!(key, locale = locale.as_str()),
+                    input.chat_id,
+                    Some(input.message_id),
+                    None,
+                )
+                .await
+                .map_err(HandlerError::new)?;
+                return Ok(());
+            }
+        };
+        let message_id = if let Some(message_id) = input.progress_message_id {
+            message_id
+        } else {
+            progress::new(
+                self.messenger.as_ref(),
+                &t!("download.preparing", locale = locale.as_str()),
+                input.chat_id,
+                Some(input.message_id),
+                None,
+            )
+            .await
+            .map_err(HandlerError::new)?
+            .message_id
+        };
+        let language = input
+            .params
+            .0
+            .get("lang")
+            .map_or_else(Language::default, |lang| Language::from_str(lang).unwrap());
+        let media = match self
+            .load_media(url, &language, input.force_refresh || input.params.get_bool("overwrite"))
+            .await
+        {
+            Ok(Some(media)) => media,
+            Ok(None) => {
+                return edit_notice(
+                    self.messenger.as_ref(),
+                    input.chat_id,
+                    message_id,
+                    "format.unavailable",
+                    url,
+                    locale,
+                )
+                .await;
+            }
+            Err(err) => {
+                error!(%err, "Get format options error");
+                return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
+            }
+        };
+        let session = Uuid::now_v7().simple().to_string();
+        let selection = FormatSelection {
+            job: DownloadJob::new(
+                MediaType::Video,
+                Some(url.clone()),
+                input.params.clone(),
+                input.chat_cfg.clone(),
+                input.chat_cfg.link_is_visible,
+                JobTarget::Command {
+                    chat_id: input.chat_id,
+                    message_id: input.message_id,
+                },
+            )
+            .with_progress_reuse(message_id, None),
+            media_id: media.id,
+        };
+        if let Err(err) = self.cache.set(input.chat_id, &session, &selection).await {
+            error!(%err, "Save format selection error");
+            return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
+        }
+        let blocks = view::render(&media, &session, None, None, locale);
+        self.messenger
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: input.chat_id,
+                message_id,
+                blocks: &blocks,
+            })
+            .await
+            .map_err(HandlerError::new)
+    }
+}
+
+pub struct Select<Messenger> {
+    messenger: Arc<Messenger>,
+    cache: Arc<FormatSelectionCache>,
+    media_cache: Arc<MediaCache>,
+    open: Arc<Open<Messenger>>,
+    queue: Arc<RedisJobQueue>,
+}
+
+impl<Messenger> Select<Messenger> {
+    #[must_use]
+    pub const fn new(
+        messenger: Arc<Messenger>,
+        cache: Arc<FormatSelectionCache>,
+        media_cache: Arc<MediaCache>,
+        open: Arc<Open<Messenger>>,
+        queue: Arc<RedisJobQueue>,
+    ) -> Self {
+        Self {
+            messenger,
+            cache,
+            media_cache,
+            open,
+            queue,
+        }
+    }
+}
+
+pub struct SelectInput<'a> {
+    pub chat_id: i64,
+    pub user_id: i64,
+    pub message_id: i64,
+    pub callback_id: &'a str,
+    pub data: &'a SelectFormat,
+    pub checked: Option<Choice>,
+    pub locale: Locale,
+}
+
+impl<Messenger> Interactor<SelectInput<'_>> for &Select<Messenger>
+where
+    Messenger: MessengerPort,
+{
+    type Output = ();
+    type Err = HandlerError;
+
+    #[instrument(skip_all)]
+    async fn execute(self, input: SelectInput<'_>) -> Result<(), HandlerError> {
+        if input.chat_id != input.user_id {
+            return Ok(());
+        }
+        let session = &input.data.session;
+        let selection = match self.cache.get(input.user_id, session).await {
+            Ok(Some(selection)) if selection.job.progress_message_id == Some(input.message_id) => selection,
+            Ok(_) => return self.answer(&input, Some("format.expired")).await,
+            Err(err) => {
+                error!(%err, "Read format selection error");
+                return self.answer(&input, Some("format.error")).await;
+            }
+        };
+        if let Action::Confirm(choice) = input.data.action {
+            if input.checked != Some(choice) {
+                return self.answer(&input, Some("format.choice_changed")).await;
+            }
+        }
+        let _ = self.answer(&input, None).await;
+        let locale = selection.job.chat_cfg.locale();
+        if input.data.action == Action::Cancel {
+            if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_some() {
+                self.edit(
+                    &input,
+                    &[RichBlock::Paragraph(t!("format.cancelled", locale = locale.as_str()).into_owned())],
+                )
+                .await?;
+            }
+            return Ok(());
+        }
+
+        let media = match self.media_cache.get_by_id(selection.media_id).await {
+            Ok(Some(media)) => media,
+            Ok(None) => {
+                if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_none() {
+                    return Ok(());
+                }
+                let JobTarget::Command { message_id, .. } = selection.job.target else {
+                    return Ok(());
+                };
+                return self
+                    .open
+                    .execute(OpenInput {
+                        chat_id: input.chat_id,
+                        message_id,
+                        is_private: true,
+                        progress_message_id: Some(input.message_id),
+                        force_refresh: true,
+                        url: selection.job.url.as_ref(),
+                        params: &selection.job.params,
+                        chat_cfg: &selection.job.chat_cfg,
+                    })
+                    .await;
+            }
+            Err(err) => {
+                error!(%err, "Read cached media error");
+                return Ok(());
+            }
+        };
+        let choice = match input.data.action {
+            Action::Choose(choice) => {
+                let checked = (input.checked != Some(choice) && resolve_choice(&media, choice).is_some()).then_some(choice);
+                return self.edit(&input, &view::render(&media, session, None, checked, locale)).await;
+            }
+            Action::Page(page) => {
+                return self.edit(&input, &view::render(&media, session, Some(page), None, locale)).await;
+            }
+            Action::Confirm(choice) => resolve_choice(&media, choice),
+            Action::Cancel => return Ok(()),
+        };
+        let Some((media_type, selected_format)) = choice else {
+            return self.edit(&input, &view::render(&media, session, None, None, locale)).await;
+        };
+        let Some(mut selection) = self.cache.take(input.user_id, session).await.map_err(HandlerError::new)? else {
+            return Ok(());
+        };
+        selection.job.media_type = media_type;
+        selection.job.selected_format = selected_format;
+        progress::is_preparing(self.messenger.as_ref(), input.chat_id, input.message_id, locale.as_str(), None).await?;
+        if let Err(err) = self.queue.enqueue(&selection.job).await {
+            error!(%err, "Enqueue format download error");
+            if let Some(url) = &selection.job.url {
+                edit_notice(
+                    self.messenger.as_ref(),
+                    input.chat_id,
+                    input.message_id,
+                    "download.error_queue",
+                    url,
+                    locale,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<Messenger> Select<Messenger>
+where
+    Messenger: MessengerPort,
+{
+    async fn answer(&self, input: &SelectInput<'_>, key: Option<&str>) -> Result<(), HandlerError> {
+        let text = key.map(|key| t!(key, locale = input.locale.as_str()));
+        self.messenger
+            .answer_callback(AnswerCallbackRequest {
+                callback_id: input.callback_id,
+                text: text.as_deref(),
+            })
+            .await
+            .map_err(HandlerError::new)
+    }
+
+    async fn edit(&self, input: &SelectInput<'_>, blocks: &[RichBlock]) -> Result<(), HandlerError> {
+        self.messenger
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: input.chat_id,
+                message_id: input.message_id,
+                blocks,
+            })
+            .await
+            .map_err(HandlerError::new)
+    }
+}
+
+fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Option<SelectedFormat>)> {
+    match choice {
+        Choice::Format(id) => {
+            let entry = media.formats.iter().find(|entry| entry.id == id)?;
+            Some((entry.media_type, Some(entry.selected_format()?)))
+        }
+        Choice::BestVideo if media.formats.iter().any(|entry| entry.media_type == MediaType::Video) => Some((MediaType::Video, None)),
+        Choice::BestAudio if media.formats.iter().any(|entry| entry.media_type == MediaType::Audio) => Some((MediaType::Audio, None)),
+        _ => None,
+    }
+}
+
+async fn edit_notice(
+    messenger: &impl MessengerPort,
+    chat_id: i64,
+    message_id: i64,
+    key: &str,
+    url: &Url,
+    locale: Locale,
+) -> Result<(), HandlerError> {
+    let target = EditTarget::ChatMessage { chat_id, message_id };
+    let text = progress::with_link(&t!(key, locale = locale.as_str()), url, Some(TextFormat::Html));
+    messenger
+        .edit_text(EditTextRequest {
+            is_progress: false,
+            target,
+            text: &text,
+            format: Some(TextFormat::Html),
+            disable_link_preview: true,
+            clear_inline_keyboard: false,
+        })
+        .await
+        .map_err(HandlerError::new)
+}
+
+fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, max_file_size: i64) -> Option<CachedMedia> {
+    if !response.format_selection_supported || response.entries.len() != 1 {
+        return None;
+    }
+    let entry = response.entries.into_iter().next()?;
+    let mut ids = HashSet::new();
+    let mut formats = vec![];
+    for format in entry.formats {
+        let media_type = match format.media_type.as_str() {
+            "video" => MediaType::Video,
+            "audio" => MediaType::Audio,
+            _ => continue,
+        };
+        let entry = CachedMediaFormat {
+            id: 0,
+            media_type,
+            format: format.into(),
+        };
+        if entry.selected_format().is_some() && ids.insert((media_type, entry.format.format_id.clone())) {
+            formats.push(entry);
+        }
+    }
+    if formats.is_empty() {
+        return None;
+    }
+    Some(CachedMedia {
+        id: Uuid::now_v7(),
+        url: url.to_string(),
+        audio_language: audio_language.to_owned(),
+        max_file_size,
+        title: entry.title.unwrap_or(entry.id),
+        description: entry.description,
+        updated_at: OffsetDateTime::now_utc(),
+        formats,
+    })
+}

@@ -1,9 +1,8 @@
 #![allow(dead_code)]
 
-use crate::value_objects::VideoQuality;
-
 use bytes::Bytes;
 use futures_util::Stream;
+use proto::downloader::MediaFormatEntry;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -35,20 +34,12 @@ pub struct MediaFormat {
     pub fps: Option<f64>,
     pub vcodec: Option<String>,
     pub acodec: Option<String>,
+    pub abr: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
 }
 
 impl MediaFormat {
-    pub fn video_quality(&self) -> Option<VideoQuality> {
-        let mut quality = VideoQuality::new(self.width, self.height, self.fps)?;
-        quality.format_id = Some(self.format_id.clone());
-        quality.ext = Some(self.ext.clone());
-        quality.vcodec.clone_from(&self.vcodec);
-        quality.acodec.clone_from(&self.acodec);
-        Some(quality)
-    }
-
     #[inline]
     pub fn aspect_ratio_kind(&self) -> Option<AspectKind> {
         self.aspect_ratio.map(AspectKind::new)
@@ -382,8 +373,27 @@ impl From<MediaWithFormat> for MediaFormat {
             fps,
             vcodec: None,
             acodec: None,
+            abr: None,
             aspect_ratio,
             filesize_approx,
+        }
+    }
+}
+
+impl From<MediaFormatEntry> for MediaFormat {
+    fn from(format: MediaFormatEntry) -> Self {
+        Self {
+            format_id: format.format_id,
+            format_note: None,
+            ext: format.ext,
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            vcodec: format.vcodec,
+            acodec: format.acodec,
+            abr: format.abr,
+            aspect_ratio: format.aspect_ratio,
+            filesize_approx: format.filesize_approx,
         }
     }
 }

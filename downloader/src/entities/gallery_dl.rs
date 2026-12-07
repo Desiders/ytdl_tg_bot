@@ -56,6 +56,7 @@ impl From<RawPhotoInfo> for MediaWithFormat {
             protocol: None,
             vcodec: None,
             acodec: None,
+            abr: None,
             direct_fetch: false,
         }
     }

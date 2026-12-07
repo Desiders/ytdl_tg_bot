@@ -7,25 +7,27 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "downloaded_media")]
 pub struct Model {
-    #[sea_orm(primary_key, auto_increment = false)]
+    #[sea_orm(primary_key)]
+    pub cache_id: i64,
+    #[sea_orm(unique_key = "idx_downloaded_media_file_id_format_key")]
     pub file_id: String,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
-    #[sea_orm(primary_key, auto_increment = false)]
-    pub video_quality: String,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_file_id_format_key")]
+    pub format_key: String,
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub domain: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub media_type: MediaType,
     pub created_at: TimeDateTimeWithTimeZone,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub audio_language: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub crop_start_time: Option<i32>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_quality")]
+    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
     pub crop_end_time: Option<i32>,
 }
 

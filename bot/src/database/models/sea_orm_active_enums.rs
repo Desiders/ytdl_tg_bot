@@ -14,7 +14,7 @@ pub enum ChatType {
     #[sea_orm(string_value = "channel")]
     Channel,
 }
-#[derive(Debug, Clone, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum)]
 #[sea_orm(rs_type = "Enum", db_type = "Enum", enum_name = "media_type")]
 pub enum MediaType {
     #[sea_orm(string_value = "video")]

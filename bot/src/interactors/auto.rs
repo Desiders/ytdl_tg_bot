@@ -159,7 +159,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            video_quality: String::new(),
+                            format_key: String::new(),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),
@@ -292,7 +292,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            video_quality: String::new(),
+                            format_key: String::new(),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: Language::default(),
                             sections: None,
@@ -497,7 +497,7 @@ async fn probe_video(
             audio_language,
             sections,
             overwrite_cache,
-            video_quality: None,
+            selected_format: None,
         })
         .await
         .ok()?
@@ -525,7 +525,7 @@ async fn probe_audio(
             audio_language,
             sections,
             overwrite_cache,
-            video_quality: None,
+            selected_format: None,
         })
         .await
         .ok()?
@@ -551,7 +551,7 @@ async fn probe_photo(
             audio_language: &Language::default(),
             sections: None,
             overwrite_cache,
-            video_quality: None,
+            selected_format: None,
         })
         .await
         .ok()?;
@@ -717,30 +717,28 @@ where
                     chat_cfg: input.chat_cfg,
                     link_is_visible: input.link_is_visible,
                     prefetched,
-                    video_quality: None,
+                    selected_format: None,
                     progress_message_id: None,
                 })
                 .await
-                .map(|result| match result {
-                    super::video::DownloadResult::Sent(message) => message,
-                    super::video::DownloadResult::FormatUnavailable => None,
-                }),
-            MediaType::Audio => {
-                self.audio
-                    .execute(super::audio::DownloadInput {
-                        current_message: input.current_message,
-                        message_id: input.message_id,
-                        chat_id: input.chat_id,
-                        params: input.params,
-                        url: input.url,
-                        chat_cfg: input.chat_cfg,
-                        link_is_visible: input.link_is_visible,
-                        progress_message_id: None,
-                        base_text: None,
-                        prefetched,
-                    })
-                    .await
-            }
+                .map(super::DownloadResult::sent_message),
+            MediaType::Audio => self
+                .audio
+                .execute(super::audio::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    progress_message_id: None,
+                    base_text: None,
+                    prefetched,
+                    selected_format: None,
+                })
+                .await
+                .map(super::DownloadResult::sent_message),
             MediaType::Photo => {
                 self.photo
                     .execute(super::photo::DownloadInput {
@@ -808,6 +806,7 @@ mod tests {
             fps: None,
             vcodec: None,
             acodec: None,
+            abr: None,
             aspect_ratio: None,
             filesize_approx: None,
         };

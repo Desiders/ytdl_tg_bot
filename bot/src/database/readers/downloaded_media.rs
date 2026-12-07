@@ -1,6 +1,11 @@
 use async_trait::async_trait;
 use sea_orm::{
-    prelude::Expr, ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
+    prelude::Expr,
+    sea_query::{
+        extension::postgres::{PgBinOper, PgExpr as _},
+        Func,
+    },
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
     QuerySelect as _,
 };
 use std::convert::Infallible;
@@ -16,13 +21,32 @@ use crate::{
     value_objects::MediaType,
 };
 
-const DOMAIN_MATCHES: &str = "(lower(domain) = lower($1) OR right(lower($1), length(domain) + 1) = ('.' || lower(domain)))";
+fn domain_matches(domain: &str) -> Expr {
+    let stored = Expr::col(downloaded_media::Column::Domain);
+    let lower_domain = Func::lower(stored.clone());
+    let lower_search = Func::lower(domain);
+    let length = Func::char_length(stored).add(1);
+    let suffix = Func::cust("right").arg(lower_search.clone()).arg(length);
+    lower_domain
+        .clone()
+        .eq(lower_search)
+        .or(suffix.eq(Expr::val(".").concat(lower_domain)))
+}
 
-// ids are free text (generic-extractor ids carry file names), so escape them before use as a regex
-fn url_contains_token(column: &str) -> String {
-    format!(
-        r"({column} <> '' AND strpos($1, {column}) > 0 AND $1 ~ ('(^|[/?&=])' || regexp_replace({column}, '([\[\]\\.^$*+?(){{}}|])', '\\\1', 'g') || '([&?/#]|$)'))"
-    )
+fn url_contains_token(search: &str, column: downloaded_media::Column) -> Expr {
+    let token = Expr::col(column);
+    // Generic extractor IDs can contain regex metacharacters.
+    let escaped = Func::cust("regexp_replace")
+        .arg(token.clone())
+        .arg(r"([\[\]\\.^$*+?(){}|])")
+        .arg(r"\\\1")
+        .arg("g");
+    let pattern = Expr::val("(^|[/?&=])").concat(escaped).concat("([&?/#]|$)");
+    token
+        .clone()
+        .ne("")
+        .and(Func::cust("strpos").arg(search).arg(token).gt(0))
+        .and(Expr::val(search).binary(PgBinOper::Regex, pattern))
 }
 
 pub struct SeaOrmDownloadedMediaReader<'a, Conn> {
@@ -45,30 +69,30 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         media_type: MediaType,
         crop_start_time: Option<i32>,
         crop_end_time: Option<i32>,
-        video_quality: &str,
+        format_key: &str,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, Id, MediaType, VideoQuality},
+            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, FormatKey, Id, MediaType},
             Entity,
         };
 
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
-            .filter(VideoQuality.eq(video_quality))
+            .filter(FormatKey.eq(format_key))
             .filter(
                 // if `search` is ID
                 Expr::col(Id)
                     .eq(search)
                     .or(Expr::col(DisplayId).eq(search))
                     // if `search` is URL
-                    .or(Expr::cust_with_values(url_contains_token("id"), [search]))
-                    .or(Expr::cust_with_values(url_contains_token("display_id"), [search])),
+                    .or(url_contains_token(search, Id))
+                    .or(url_contains_token(search, DisplayId)),
             );
         if let Some(lang) = audio_language {
             query = query.filter(AudioLanguage.eq(lang));
         }
         query = match domain {
-            Some(domain) => query.filter(Expr::cust_with_values(DOMAIN_MATCHES, [domain])),
+            Some(domain) => query.filter(domain_matches(domain)),
             None => query.filter(Domain.is_null()),
         };
         if let Some(time) = crop_start_time {
@@ -99,7 +123,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         Ok(Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
             .filter(Domain.is_in(domains))
-            .order_by_desc(Expr::cust("RANDOM()"))
+            .order_by_desc(Expr::from(Func::random()))
             .limit(limit)
             .all(self.conn)
             .await?
@@ -253,7 +277,7 @@ mod tests {
     fn video(file_id: &str, id: &str, display_id: Option<&str>, domain: Option<&str>) -> DownloadedMedia {
         DownloadedMedia {
             description: None,
-            video_quality: String::new(),
+            format_key: String::new(),
             file_id: file_id.to_owned(),
             id: id.to_owned(),
             display_id: display_id.map(ToOwned::to_owned),
@@ -271,12 +295,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_quality_does_not_replace_the_automatic_cache_or_another_frame_rate() {
+    async fn selected_formats_have_separate_cache_entries() {
         let automatic = video("automatic", "synthetic-id", None, EXAMPLE);
         let mut hd30 = video("hd30", "synthetic-id", None, EXAMPLE);
-        hd30.video_quality = "1276x718@30".into();
+        hd30.format_key = "video-30".into();
         let mut hd60 = video("automatic", "synthetic-id", None, EXAMPLE);
-        hd60.video_quality = "1276x718@59.94".into();
+        hd60.format_key = "video-60".into();
         let mut rows = vec![automatic, hd30, hd60];
         for row in &mut rows {
             row.audio_language = Some("en".into());
@@ -285,14 +309,14 @@ mod tests {
         }
         let db = Db::with_rows(rows).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (quality, expected) in [("", "automatic"), ("1276x718@30", "hd30"), ("1276x718@59.94", "automatic")] {
+        for (format_key, expected) in [("", "automatic"), ("video-30", "hd30"), ("video-60", "automatic")] {
             let cached = reader
-                .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), quality)
+                .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), format_key)
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(cached.file_id, expected);
-            assert_eq!(cached.video_quality, quality);
+            assert_eq!(cached.format_key, format_key);
         }
         assert!(reader
             .get(
@@ -302,7 +326,7 @@ mod tests {
                 MediaType::Video,
                 Some(0),
                 Some(10),
-                "1920x1080@30"
+                "video-1080"
             )
             .await
             .unwrap()
@@ -316,18 +340,38 @@ mod tests {
             .unwrap();
         assert_eq!(automatic.file_id, "automatic");
         assert!(reader
-            .get(
-                "synthetic-id",
-                EXAMPLE,
-                Some("en"),
-                MediaType::Video,
-                Some(0),
-                Some(10),
-                "1276x718@30"
-            )
+            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), "video-30")
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn replacing_a_selected_audio_format_with_no_language_or_section_updates_its_cache_entry() {
+        let mut automatic = video("automatic", "synthetic-id", None, EXAMPLE);
+        automatic.media_type = MediaType::Audio;
+        let mut selected = video("selected", "synthetic-id", None, EXAMPLE);
+        selected.media_type = MediaType::Audio;
+        selected.format_key = "audio-128".into();
+        let db = Db::with_rows(vec![automatic, selected]).await;
+
+        let mut replacement = video("replacement", "synthetic-id", None, EXAMPLE);
+        replacement.media_type = MediaType::Audio;
+        replacement.format_key = "audio-128".into();
+        SeaOrmDownloadedMediaRepo::new(&db.conn)
+            .insert_or_replace(replacement)
+            .await
+            .unwrap();
+
+        let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
+        for (key, file_id) in [("", "automatic"), ("audio-128", "replacement")] {
+            let cached = reader
+                .get("synthetic-id", EXAMPLE, None, MediaType::Audio, None, None, key)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cached.file_id, file_id);
+        }
     }
 
     #[tokio::test]

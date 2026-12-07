@@ -21,6 +21,7 @@ use crate::{
 };
 
 const MEDIA_STREAM_CHANNEL_CAPACITY: usize = 4;
+pub const AUDIO_EXT: &str = "m4a";
 
 #[derive(thiserror::Error, Debug)]
 pub enum DownloadMediaErrorKind {
@@ -186,7 +187,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                 format_id: format.format_id.clone(),
                 raw_info_json: raw,
                 media_type: "audio".to_owned(),
-                audio_ext: "m4a".to_owned(),
+                audio_ext: AUDIO_EXT.to_owned(),
                 section: sections.map(|sections| Section {
                     start: sections.start,
                     end: sections.end,

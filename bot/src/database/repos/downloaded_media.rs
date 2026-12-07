@@ -1,5 +1,9 @@
 use async_trait::async_trait;
-use sea_orm::{sea_query::OnConflict, ActiveValue::Set, ConnectionTrait, EntityTrait as _};
+use sea_orm::{
+    sea_query::{Expr, ExprTrait as _, OnConflict},
+    ActiveValue::{NotSet, Set},
+    ConnectionTrait, EntityTrait as _,
+};
 use std::convert::Infallible;
 
 use crate::{
@@ -28,7 +32,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             domain,
             display_id,
             description,
-            video_quality,
+            format_key,
             media_type,
             created_at,
             audio_language,
@@ -36,18 +40,15 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             crop_end_time,
         }: DownloadedMedia,
     ) -> Result<(), ErrorKind<Infallible>> {
-        use downloaded_media::{
-            ActiveModel,
-            Column::{AudioLanguage, CropEndTime, CropStartTime, Domain, Id, MediaType, VideoQuality},
-            Entity,
-        };
+        use downloaded_media::{ActiveModel, Entity};
 
         let model = ActiveModel {
+            cache_id: NotSet,
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
             description: Set(description),
-            video_quality: Set(video_quality),
+            format_key: Set(format_key),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),
@@ -57,11 +58,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         };
 
         Entity::insert(model)
-            .on_conflict(
-                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime, VideoQuality])
-                    .do_nothing()
-                    .to_owned(),
-            )
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
             .exec_without_returning(self.conn)
             .await
             .map(|_| ())
@@ -76,7 +73,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             domain,
             display_id,
             description,
-            video_quality,
+            format_key,
             media_type,
             created_at,
             audio_language,
@@ -87,17 +84,18 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         use downloaded_media::{
             ActiveModel,
             Column::{
-                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaType, VideoQuality,
+                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, FormatKey, Id, MediaType,
             },
             Entity,
         };
 
         let model = ActiveModel {
+            cache_id: NotSet,
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
             description: Set(description),
-            video_quality: Set(video_quality),
+            format_key: Set(format_key),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),
@@ -108,7 +106,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
 
         Entity::insert(model)
             .on_conflict(
-                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime, VideoQuality])
+                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime, FormatKey])
+                    .target_and_where(Expr::col(FormatKey).ne(Expr::Constant("".into())))
                     .update_columns([FileId, DisplayId, CreatedAt, Description])
                     .to_owned(),
             )

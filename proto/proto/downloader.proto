@@ -20,18 +20,10 @@ message MediaInfoRequest {
   Range playlist_range = 3;
   string media_type = 4;
   uint64 max_file_size = 5;
-  bool list_video_formats = 6;
-  VideoQuality video_quality = 7;
-}
-
-message VideoQuality {
-  int64 width = 1;
-  int64 height = 2;
-  optional double fps = 3;
-  optional string format_id = 4;
-  optional string ext = 5;
-  optional string vcodec = 6;
-  optional string acodec = 7;
+  // Lists video and audio variants for one item without returning download payloads.
+  bool list_formats = 6;
+  // Resolves an exact native ID for the requested media type.
+  optional string format_id = 7;
 }
 
 message MediaFormatEntry {
@@ -47,6 +39,9 @@ message MediaFormatEntry {
   optional double fps = 9;
   optional string vcodec = 10;
   optional string acodec = 11;
+  // Source audio bitrate in kilobits per second.
+  optional double abr = 12;
+  string media_type = 13;
 }
 
 message MediaEntry {
@@ -73,10 +68,11 @@ message PostEntry {
 }
 
 message MediaInfoResponse {
+  reserved 3;
+
   repeated MediaEntry entries = 1;
   repeated PostEntry posts = 2;
-  bool video_quality_supported = 3;
-  bool video_format_selection_supported = 4;
+  bool format_selection_supported = 4;
 }
 
 message DownloadRequest {

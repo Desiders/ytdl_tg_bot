@@ -3,7 +3,7 @@ use crate::{
     entities::{language::Language, Playlist, Range, Sections},
     utils::{process_exit_error, ProcessGroup},
 };
-use proto::{downloader::VideoQuality, VIDEO_FORMAT_UNAVAILABLE};
+use proto::FORMAT_UNAVAILABLE;
 
 use serde::de::DeserializeOwned;
 use std::{
@@ -19,6 +19,8 @@ use tracing::{debug, error, instrument, trace, warn};
 
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const VIDEO_FORMAT_SORT: &str = "quality,height,ext,codec,source,lang";
+const FORMAT_CATALOG_TEMPLATE: &str = "%(.{id,display_id,description,webpage_url,title,language,uploader,duration,live_status,is_live,\
+format_id,ext,width,height,fps,vcodec,acodec,abr,filesize,filesize_approx,playlist_index,requested_formats})j";
 
 pub enum StreamItem {
     Data(Vec<u8>),
@@ -29,6 +31,12 @@ pub enum StreamItem {
 pub enum FormatStrategy {
     VideoAndAudio,
     AudioOnly { audio_ext: String },
+}
+
+pub enum FormatSelection<'a> {
+    Default(FormatStrategy),
+    List,
+    Exact(&'a str),
 }
 
 impl FormatStrategy {
@@ -66,7 +74,7 @@ pub enum ParseJsonErrorKind {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GetInfoErrorKind {
-    #[error("Requested video format is unavailable")]
+    #[error("Requested format is unavailable")]
     FormatUnavailable,
     #[error(transparent)]
     Ndjson(#[from] ParseJsonErrorKind),
@@ -80,7 +88,7 @@ impl From<GetInfoErrorKind> for Status {
     fn from(err: GetInfoErrorKind) -> Self {
         match err {
             GetInfoErrorKind::Retryable(kind) => Status::aborted(kind.to_string()),
-            GetInfoErrorKind::FormatUnavailable => Status::not_found(VIDEO_FORMAT_UNAVAILABLE),
+            GetInfoErrorKind::FormatUnavailable => Status::not_found(FORMAT_UNAVAILABLE),
             err => Status::internal(err.to_string()),
         }
     }
@@ -253,33 +261,21 @@ fn format_id_selector(format_id: &str) -> String {
         .join("+")
 }
 
-pub fn video_quality_formats(quality: Option<&VideoQuality>, audio_language: &Language) -> String {
-    if let Some(format_id) = quality.and_then(|quality| quality.format_id.as_ref()) {
-        return format_id_selector(format_id);
-    }
-    let video = if let Some(quality) = quality {
-        let fps = quality.fps.map_or_else(|| "[fps<=?0]".to_owned(), |fps| format!("[fps={fps}]"));
-        format!("[width={}][height={}]{fps}[vcodec!*=av01]", quality.width, quality.height)
-    } else {
-        "[vcodec!=none][vcodec!*=av01]".to_owned()
-    };
-    let (selector, fallback) = if quality.is_some() {
-        ("bv", format!("b{video}/bv{video}"))
-    } else {
-        ("all", format!("all{video}"))
-    };
+fn catalog_format_selector(audio_language: &Language) -> String {
+    const VIDEO: &str = "all[vcodec!=none][vcodec!*=av01]";
+    const AUDIO: &str = "all[vcodec=none][acodec!=?none]/all[vcodec!=?none][acodec!=?none]";
     let preferred_audio = audio_language
         .language
         .as_deref()
-        .map_or_else(String::new, |lang| format!("{selector}{video}+ba[language^={lang}]/"));
-    format!("{preferred_audio}{selector}{video}+ba/{fallback}")
+        .map_or_else(String::new, |lang| format!("{VIDEO}+ba[language^={lang}]/"));
+    format!("{preferred_audio}{VIDEO}+ba/{VIDEO},{AUDIO}")
 }
 
 #[instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub async fn get_media_info(
     search: &str,
-    strategy: &FormatStrategy,
+    selection: FormatSelection<'_>,
     audio_language: &Language,
     yt_dlp_cfg: &YtDlpConfig,
     pot_provider_url: &str,
@@ -288,7 +284,6 @@ pub async fn get_media_info(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
-    video_formats: Option<&str>,
 ) -> Result<Playlist, GetInfoErrorKind> {
     use tokio::time;
 
@@ -296,13 +291,23 @@ pub async fn get_media_info(
     let extractor_arg = format!("youtubepot-bgutilhttp:base_url={pot_provider_url}");
 
     let heights = [2160, 1440, 1080, 720, 480, 360, 240, 144];
-    let formats = video_formats.map_or_else(|| build_formats_string(strategy, &heights, audio_language), ToOwned::to_owned);
+    let formats = match &selection {
+        FormatSelection::Default(strategy) => build_formats_string(strategy, &heights, audio_language),
+        FormatSelection::List => catalog_format_selector(audio_language),
+        FormatSelection::Exact(format_id) => format_id_selector(format_id),
+    };
+    // The catalog has no download payload. Omit the full formats and subtitles from each row.
+    let template = if matches!(selection, FormatSelection::List) {
+        FORMAT_CATALOG_TEMPLATE
+    } else {
+        "%()j"
+    };
 
     let mut args = vec![
         "--js-runtimes",
         "deno:deno",
         "--print",
-        "%()j",
+        template,
         "--socket-timeout",
         "5",
         "--no-write-comments",
@@ -373,7 +378,7 @@ pub async fn get_media_info(
                 }
             } else {
                 error!("{stderr}");
-                if video_formats.is_some() && stderr.contains("Requested format is not available") {
+                if !matches!(selection, FormatSelection::Default(_)) && stderr.contains("Requested format is not available") {
                     return Err(GetInfoErrorKind::FormatUnavailable);
                 }
                 if let Some(kind) = classify_retryable_error(&stderr) {

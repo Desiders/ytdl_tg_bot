@@ -1,8 +1,14 @@
 use sea_orm_migration::{
     async_trait::async_trait,
     prelude::*,
-    schema::{big_integer, big_integer_null, double_null, integer, string, string_null, text, text_null, timestamp_with_time_zone, uuid},
+    schema::{
+        big_integer, big_integer_null, double_null, enumeration, integer, string, string_null, text, text_null, timestamp_with_time_zone,
+        uuid,
+    },
+    sea_orm::Iterable as _,
 };
+
+use crate::m20220101_000001_create_table::MediaTypeVariants;
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -39,11 +45,13 @@ impl MigrationTrait for Migration {
                     .col(big_integer(MediaFormats::Id).auto_increment().primary_key())
                     .col(uuid(MediaFormats::MediaId))
                     .col(text(MediaFormats::FormatId))
+                    .col(enumeration(MediaFormats::MediaType, MediaType, MediaTypeVariants::iter()))
                     .col(integer(MediaFormats::Position))
                     .col(string(MediaFormats::Ext))
-                    .col(big_integer(MediaFormats::Width))
-                    .col(big_integer(MediaFormats::Height))
+                    .col(big_integer_null(MediaFormats::Width))
+                    .col(big_integer_null(MediaFormats::Height))
                     .col(double_null(MediaFormats::Fps))
+                    .col(double_null(MediaFormats::Abr))
                     .col(string_null(MediaFormats::Vcodec))
                     .col(string_null(MediaFormats::Acodec))
                     .col(big_integer_null(MediaFormats::FilesizeApprox))
@@ -51,6 +59,7 @@ impl MigrationTrait for Migration {
                         Index::create()
                             .name("idx_media_formats_media_format")
                             .col(MediaFormats::MediaId)
+                            .col(MediaFormats::MediaType)
                             .col(MediaFormats::FormatId)
                             .unique(),
                     )
@@ -88,16 +97,21 @@ enum Media {
 }
 
 #[derive(DeriveIden)]
+struct MediaType;
+
+#[derive(DeriveIden)]
 enum MediaFormats {
     Table,
     Id,
     MediaId,
     FormatId,
+    MediaType,
     Position,
     Ext,
     Width,
     Height,
     Fps,
+    Abr,
     Vcodec,
     Acodec,
     FilesizeApprox,

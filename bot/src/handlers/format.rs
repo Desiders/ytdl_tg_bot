@@ -1,5 +1,6 @@
 use froodi::Inject;
 use telers::{
+    callback_data::CallbackData as _,
     enums::ChatType,
     event::{telegram::HandlerResult, EventReturn},
     types::{CallbackQuery, Message},
@@ -10,21 +11,24 @@ use url::Url;
 
 use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
-    interactors::{quality, Interactor as _},
-    services::messenger::MessengerPort,
-    value_objects::quality::SelectQuality,
+    interactors::{format, Interactor as _},
+    services::messenger::{telegram::checked_menu_button, MessengerPort},
+    value_objects::format::{Action, SelectFormat},
 };
 
 #[instrument(skip_all)]
-pub async fn open<Messenger: MessengerPort>(
+pub async fn open<Messenger>(
     message: Message,
     params: Params,
     url: Option<Extension<Url>>,
     Extension(chat_cfg): Extension<ChatConfig>,
-    Inject(interactor): Inject<quality::Open<Messenger>>,
-) -> HandlerResult {
+    Inject(interactor): Inject<format::Open<Messenger>>,
+) -> HandlerResult
+where
+    Messenger: MessengerPort,
+{
     interactor
-        .execute(quality::OpenInput {
+        .execute(format::OpenInput {
             chat_id: message.chat().id(),
             message_id: message.message_id(),
             is_private: ChatType::from(message.chat()) == ChatType::Private,
@@ -39,25 +43,36 @@ pub async fn open<Messenger: MessengerPort>(
 }
 
 #[instrument(skip_all)]
-pub async fn select<Messenger: MessengerPort>(
+pub async fn select<Messenger>(
     query: CallbackQuery,
-    data: SelectQuality,
+    data: SelectFormat,
     Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
-    Inject(interactor): Inject<quality::Select<Messenger>>,
-) -> HandlerResult {
+    Inject(interactor): Inject<format::Select<Messenger>>,
+) -> HandlerResult
+where
+    Messenger: MessengerPort,
+{
     let Some(message) = query.message.as_deref() else {
         return Ok(EventReturn::Finish);
     };
     let Some(chat_cfg) = chat_cfg else {
         return Ok(EventReturn::Finish);
     };
+    let checked = checked_menu_button(message)
+        .and_then(|value| SelectFormat::unpack(value).ok())
+        .filter(|checked| checked.session == data.session)
+        .and_then(|checked| match checked.action {
+            Action::Choose(choice) => Some(choice),
+            _ => None,
+        });
     interactor
-        .execute(quality::SelectInput {
+        .execute(format::SelectInput {
             chat_id: message.chat().id(),
             user_id: query.from.id,
             message_id: message.message_id(),
             callback_id: &query.id,
             data: &data,
+            checked,
             locale: chat_cfg.locale(),
         })
         .await?;
