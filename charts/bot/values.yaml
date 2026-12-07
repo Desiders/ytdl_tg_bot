@@ -58,7 +58,7 @@ valkey:
 telegramBotApi:
   image:
     repository: aiogram/telegram-bot-api
-    tag: "10.3"
+    tag: "10.5"
     pullPolicy: IfNotPresent
   dataDir: /var/lib/telegram-bot-api
   verbosity: 2

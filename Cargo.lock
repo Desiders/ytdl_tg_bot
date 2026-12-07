@@ -1268,9 +1268,9 @@ dependencies = [
 
 [[package]]
 name = "deser"
-version = "0.9.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73f38758df3495e682a29dd0c1a6326fed4ad46a274b85ea36799884127202bf"
+checksum = "d76d6df21374422dad94c9ee880dcb7b7038fa853d8c98677cc6d17b01866945"
 dependencies = [
  "deser-core",
  "deser-derive",
@@ -1278,9 +1278,9 @@ dependencies = [
 
 [[package]]
 name = "deser-core"
-version = "0.9.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12bd36a68e8d14a98ad4107016d65f3af3e851185f3176f05d873aaec9328472"
+checksum = "02f55809b557fd7b0edb219ea51b4368ed8bc03794d4850ffc20c7152139e7b0"
 dependencies = [
  "bigdecimal",
  "indexmap 2.14.2",
@@ -1291,9 +1291,9 @@ dependencies = [
 
 [[package]]
 name = "deser-derive"
-version = "0.9.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eca8164527abd9115827cc18284c01ebf597b2f5cf4b2e87f0e56b7654fb1c01"
+checksum = "27b603a9e0a47996eb048e2e3a74cf505c283e94fa9f4bcb6efa9bc7824dd879"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1302,20 +1302,21 @@ dependencies = [
 
 [[package]]
 name = "deser-json"
-version = "0.9.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f11fb5ad1e6dd92b89f2083154047651a2cb950f35019e8385a8681352ca6f2"
+checksum = "7b2e6b0b2ca4daf985f1de5554bf586290e2eab7f954858cf6a98466e942ba27"
 dependencies = [
  "deser-core",
+ "itoa",
  "simdutf8",
  "zmij",
 ]
 
 [[package]]
 name = "deser-value"
-version = "0.9.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d92341b8f09ca41e6a5e9f5eed1f7f2c8025cd11922ce9b1cdb2bbe90e5faf7"
+checksum = "8dce5a64c8cb0da3fcc7881bf0e0ef6b41d77c7f2d1588f6d31248716e41ef99"
 dependencies = [
  "deser-core",
  "indexmap 2.14.2",
@@ -4830,9 +4831,9 @@ checksum = "20f34339676cdcab560c9a82300c4c2581f68b9369aedf0fae86f2ff9565ff3e"
 
 [[package]]
 name = "telers"
-version = "1.0.0-beta.10"
+version = "1.0.0-beta.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b81be11442e07ab8eaa3549c02e7537969f4f187ccced7523d336c6a3ab3c4ac"
+checksum = "54c434c11d6c933c7a782a42347e11a2dd1871071e3e09d1d7cab664f3de1afb"
 dependencies = [
  "anyhow",
  "backoff",
@@ -4840,7 +4841,6 @@ dependencies = [
  "bytes",
  "deser",
  "deser-json",
- "deser-value",
  "futures-util",
  "paste",
  "pathdiff",
@@ -4849,18 +4849,18 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "serde_stacker",
  "serde_with",
  "strum",
  "strum_macros",
  "takecell",
  "telers-macros",
+ "telers-methods",
+ "telers-types",
  "thiserror",
  "tokio",
  "tokio-util",
  "tower",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4873,6 +4873,45 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "telers-methods"
+version = "10.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfecaaec585697b76e50d088b34da9754d5cd3f1960b1cfc95878657f040fc3"
+dependencies = [
+ "anyhow",
+ "deser",
+ "deser-json",
+ "serde",
+ "serde_json",
+ "serde_stacker",
+ "telers-types",
+ "tracing",
+]
+
+[[package]]
+name = "telers-types"
+version = "10.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc4ffa7c628044332b618e9bd3278b4288773329642733d359d387999947dd34"
+dependencies = [
+ "bytes",
+ "deser",
+ "deser-json",
+ "deser-value",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "strum",
+ "strum_macros",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

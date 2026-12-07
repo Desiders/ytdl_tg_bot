@@ -132,7 +132,7 @@ impl From<SessionErrorKind> for MessengerError {
 
 impl MessengerPort for TelegramMessenger {
     async fn username(&self) -> Result<String, MessengerError> {
-        let me = with_retries(self, GetMe {}, 0, None).await?;
+        let me = with_retries(self, GetMe::new(), 0, None).await?;
         Ok(me.username.expect("Bots always have a username").into())
     }
 
@@ -156,13 +156,14 @@ impl MessengerPort for TelegramMessenger {
     async fn send_text(&self, request: SendTextRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            SendMessage::new(request.chat_id, request.text)
+            SendMessage::new(request.text)
+                .chat_id(request.chat_id)
                 .parse_mode_option(request.format.map(ParseMode::from))
                 .link_preview_options(LinkPreviewOptions::new().is_disabled(request.disable_link_preview))
                 .ephemeral_message_parameters_option(
                     request
                         .ephemeral
-                        .map(|target| EphemeralMessageParameters::new(target.receiver_user_id)),
+                        .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
                 .reply_parameters_option(match request.ephemeral {
                     Some(target) => target
@@ -246,13 +247,14 @@ impl MessengerPort for TelegramMessenger {
     async fn send_menu(&self, request: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         with_retries(
             self,
-            SendMessage::new(request.chat_id, request.text)
+            SendMessage::new(request.text)
+                .chat_id(request.chat_id)
                 .parse_mode(ParseMode::HTML)
                 .link_preview_options(LinkPreviewOptions::new().is_disabled(true))
                 .ephemeral_message_parameters_option(
                     request
                         .ephemeral
-                        .map(|target| EphemeralMessageParameters::new(target.receiver_user_id)),
+                        .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
                 .reply_parameters_option(
                     request
@@ -371,7 +373,8 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendVideo::new(chat_id, video)
+        let method = methods::SendVideo::new(video)
+            .chat_id(chat_id)
             .width_option(width)
             .height_option(height)
             .supports_streaming(true)
@@ -421,7 +424,8 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendAudio::new(chat_id, audio)
+        let method = methods::SendAudio::new(audio)
+            .chat_id(chat_id)
             .title_option(title)
             .duration_option(duration)
             .disable_notification(true)
@@ -467,7 +471,8 @@ impl MessengerPort for TelegramMessenger {
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream), &send_name);
-        let method = methods::SendPhoto::new(chat_id, photo)
+        let method = methods::SendPhoto::new(photo)
+            .chat_id(chat_id)
             .disable_notification(true)
             .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
             .parse_mode(ParseMode::HTML)
@@ -500,7 +505,8 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_is_visible,
         } = request;
-        let method = methods::SendPhoto::new(chat_id, InputFile::url(photo_url.as_str()))
+        let method = methods::SendPhoto::new(InputFile::url(photo_url.as_str()))
+            .chat_id(chat_id)
             .disable_notification(true)
             .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
             .parse_mode(ParseMode::HTML)
@@ -525,7 +531,8 @@ impl MessengerPort for TelegramMessenger {
     async fn send_video_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendVideo::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendVideo::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
@@ -551,7 +558,8 @@ impl MessengerPort for TelegramMessenger {
     async fn send_audio_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendAudio::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendAudio::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
@@ -576,7 +584,8 @@ impl MessengerPort for TelegramMessenger {
     async fn send_photo_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendPhoto::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendPhoto::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
@@ -1508,6 +1517,36 @@ mod rate_limit_tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn reads_the_username_from_bot_full_info() {
+        let fixture = Fixture::new().await;
+        let body = json!({
+            "ok": true,
+            "result": {
+                "id": 123,
+                "is_bot": true,
+                "first_name": "Synthetic bot",
+                "username": "synthetic_bot",
+                "can_join_groups": true,
+                "can_read_all_group_messages": true,
+                "supports_guest_queries": true,
+                "supports_inline_queries": true,
+                "needs_inline_query_location": false,
+                "can_connect_to_business": false,
+                "has_main_web_app": false,
+                "has_topics_enabled": false,
+                "allows_users_to_create_topics": false,
+                "has_topic_sidebar": false,
+                "can_manage_bots": false,
+                "supports_join_request_queries": false
+            }
+        });
+        let server = reply_once("200 OK", &body.to_string()).await;
+        let username = test_messenger(server.address, &fixture).username().await.unwrap();
+        assert_eq!(username, "synthetic_bot");
+        assert!(server.request.await.unwrap().contains("/getMe "));
     }
 
     #[tokio::test]
