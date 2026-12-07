@@ -77,9 +77,10 @@ A bare link in a private chat is downloaded automatically with media-type detect
 
 Use `/format <url>` or `/f <url>` in a private chat. A Telegram Rich Message shows
 video and audio together. Expand a video resolution to see the variants. Tap a format's
-label to check it, then use **Download** to confirm. Audio options show source container,
-codec and bitrate when known. The bot sends audio as M4A. **Best available** uses the usual
-automatic selection for that media type. Open the menu in a client that supports Rich Messages.
+label to select it, then use **Download** to confirm. The filled circle marks the one
+selected format. Audio options show the source container, codec and bitrate when known.
+The bot sends audio as M4A. **Best available** uses the usual automatic selection for
+that media type. Open the menu in a client that supports Rich Messages.
 
 The format list and choice menu expire after fifteen minutes. Use `overwrite=true` to
 refresh the list. If the selected format disappears, the bot updates the menu and waits for

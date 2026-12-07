@@ -130,13 +130,11 @@ pub enum RichBlock {
         blocks: Vec<RichBlock>,
         is_open: bool,
     },
-    Choices(Vec<RichChoice>),
+    Choice {
+        button: Button,
+        selected: bool,
+    },
     Buttons(Vec<Button>),
-}
-
-pub struct RichChoice {
-    pub button: Button,
-    pub checked: bool,
 }
 
 pub struct EditRichMenuRequest<'a> {

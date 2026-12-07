@@ -215,10 +215,10 @@ btn_help_inline = "🔎 Inline-режим"
 btn_help_guest = "👋 Гостьовий режим"
 
 [format]
-choose_format = "Обери формат для завантаження."
+choose_format = "Обери один формат для завантаження."
 audio_output = "Аудіо буде надіслано у форматі M4A."
 confirm = "Завантажити"
-choice_changed = "Підтвердь формат, який зараз позначено."
+choice_changed = "Підтвердь вибраний формат."
 video = "Відео"
 audio = "Аудіо"
 best = "Найкраще доступне"

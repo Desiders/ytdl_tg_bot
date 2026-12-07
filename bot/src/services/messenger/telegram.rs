@@ -28,9 +28,9 @@ use telers::{
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
-        InputRichBlockButtons, InputRichBlockDetails, InputRichBlockList, InputRichBlockListItem, InputRichBlockParagraph,
-        InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, MaybeInaccessibleMessage, Message,
-        ReplyParameters, RichBlock as TelegramRichBlock, RichMessageButton, RichTextButton,
+        InputRichBlockButtons, InputRichBlockDetails, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage,
+        InputTextMessageContent, LinkPreviewOptions, MaybeInaccessibleMessage, Message, ReplyParameters, RichBlock as TelegramRichBlock,
+        RichMessageButton, RichText, RichTextButton,
     },
     Bot,
 };
@@ -853,6 +853,9 @@ impl From<&Button> for RichMessageButton {
     }
 }
 
+const SELECTED_CHOICE_PREFIX: &str = "◉ ";
+const UNSELECTED_CHOICE_PREFIX: &str = "○ ";
+
 impl From<&RichBlock> for InputRichBlock {
     fn from(block: &RichBlock) -> Self {
         match block {
@@ -861,46 +864,46 @@ impl From<&RichBlock> for InputRichBlock {
             RichBlock::Details { summary, blocks, is_open } => InputRichBlockDetails::new(summary.as_str(), blocks.iter().map(Self::from))
                 .is_open(*is_open)
                 .into(),
-            RichBlock::Choices(choices) => InputRichBlockList::new(choices.iter().map(|choice| {
-                let mut button = RichMessageButton::from(&choice.button);
-                if button.callback_data.is_some() {
-                    button = button.style("link");
+            RichBlock::Choice { button, selected } => {
+                let prefix = if *selected {
+                    SELECTED_CHOICE_PREFIX
+                } else {
+                    UNSELECTED_CHOICE_PREFIX
+                };
+                let label = format!("{prefix}{}", button.text);
+                let mut rich_button = RichMessageButton::from(button).text(label);
+                if rich_button.callback_data.is_some() {
+                    rich_button = rich_button.style("link");
                 }
-                let paragraph = InputRichBlockParagraph::new(RichTextButton::new(button));
-                InputRichBlockListItem::new([paragraph])
-                    .has_checkbox(true)
-                    .is_checked(choice.checked)
-            }))
-            .into(),
+                InputRichBlockParagraph::new(RichTextButton::new(rich_button)).into()
+            }
             RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
         }
     }
 }
 
 #[must_use]
-pub fn checked_menu_button(message: &MaybeInaccessibleMessage) -> Option<&str> {
+pub fn selected_menu_button(message: &MaybeInaccessibleMessage) -> Option<&str> {
     let mut selected = None;
-    find_checked_menu_button(&message.rich_message()?.blocks, &mut selected)?;
+    find_selected_menu_button(&message.rich_message()?.blocks, &mut selected)?;
     selected
 }
 
-fn find_checked_menu_button<'a>(blocks: &'a [TelegramRichBlock], selected: &mut Option<&'a str>) -> Option<()> {
+fn find_selected_menu_button<'a>(blocks: &'a [TelegramRichBlock], selected: &mut Option<&'a str>) -> Option<()> {
     for block in blocks {
-        if let Some(items) = block.items() {
-            for item in items {
-                if item.has_checkbox != Some(true) || item.is_checked != Some(true) {
+        match block {
+            TelegramRichBlock::Paragraph(paragraph) => {
+                let Some(button) = paragraph.text.button() else {
                     continue;
-                }
-                let [TelegramRichBlock::Paragraph(paragraph)] = item.blocks.as_ref() else {
-                    return None;
                 };
-                let callback = paragraph.text.button()?.callback_data.as_deref()?;
-                if selected.replace(callback).is_some() {
+                if matches!(button.text.as_ref(), RichText::Plain(label) if label.starts_with(SELECTED_CHOICE_PREFIX))
+                    && selected.replace(button.callback_data.as_deref()?).is_some()
+                {
                     return None;
                 }
             }
-        } else if let Some(blocks) = block.blocks() {
-            find_checked_menu_button(blocks, selected)?;
+            TelegramRichBlock::Details(details) => find_selected_menu_button(&details.blocks, selected)?,
+            _ => {}
         }
     }
     Some(())
@@ -1838,22 +1841,24 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
-    async fn rich_menu_edits_send_native_controls_and_checkbox_state() {
-        use crate::services::messenger::RichChoice;
-
+    async fn rich_menu_edits_send_native_buttons_with_radio_indicators() {
         let fixture = Fixture::new().await;
         let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let choice = |text: &str, callback: &str, selected| RichBlock::Choice {
+            button: Button {
+                text: text.into(),
+                action: ButtonAction::Callback(callback.into()),
+            },
+            selected,
+        };
         let blocks = [
             RichBlock::Heading("Synthetic title".into()),
             RichBlock::Details {
                 summary: "Audio".into(),
-                blocks: vec![RichBlock::Choices(vec![RichChoice {
-                    button: Button {
-                        text: "WebM · opus".into(),
-                        action: ButtonAction::Callback("format:synthetic:select".into()),
-                    },
-                    checked: true,
-                }])],
+                blocks: vec![
+                    choice("WebM · opus", "format:synthetic:select", true),
+                    choice("M4A · AAC", "format:synthetic:other", false),
+                ],
                 is_open: true,
             },
             RichBlock::Buttons(vec![Button {
@@ -1878,20 +1883,22 @@ mod rate_limit_tests {
         let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
         let mut payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
         assert_eq!(payload["blocks"][1]["is_open"], true);
-        let item = &payload["blocks"][1]["blocks"][0]["items"][0];
-        assert_eq!(item["has_checkbox"], true);
-        assert_eq!(item["is_checked"], true);
         assert_eq!(
-            item["blocks"][0]["text"],
-            json!({
-                "type": "button",
-                "button": {"text": "WebM · opus", "callback_data": "format:synthetic:select", "style": "link"}
-            })
+            payload["blocks"][1]["blocks"],
+            json!([
+                {"type": "paragraph", "text": {
+                    "type": "button",
+                    "button": {"text": "◉ WebM · opus", "callback_data": "format:synthetic:select", "style": "link"}
+                }},
+                {"type": "paragraph", "text": {
+                    "type": "button",
+                    "button": {"text": "○ M4A · AAC", "callback_data": "format:synthetic:other", "style": "link"}
+                }},
+            ])
         );
         assert_eq!(payload["blocks"][2]["buttons"][0]["callback_data"], "format:synthetic:confirm");
 
         payload.as_object_mut().unwrap().remove("skip_entity_detection");
-        payload["blocks"][1]["blocks"][0]["items"][0]["label"] = json!("");
         let response = json!({
             "ok": true,
             "result": [{
@@ -1920,26 +1927,22 @@ mod rate_limit_tests {
         let query = update.callback_query().unwrap();
         assert_eq!(query.data.as_deref(), Some("format:synthetic:confirm"));
         assert_eq!(
-            query.message.as_deref().and_then(checked_menu_button),
+            query.message.as_deref().and_then(selected_menu_button),
             Some("format:synthetic:select")
         );
         assert!(server.request.await.unwrap().contains("/getUpdates "));
     }
 
     #[test]
-    fn rich_menu_reads_one_checked_callback_from_the_message() {
-        use telers::types::{
-            ChatPrivate, InaccessibleMessage, MessageRichMessage, RichBlockDetails, RichBlockList, RichBlockListItem, RichBlockParagraph,
-            RichMessage,
-        };
+    fn rich_menu_reads_one_selected_callback_from_the_message() {
+        use telers::types::{ChatPrivate, InaccessibleMessage, MessageRichMessage, RichBlockDetails, RichBlockParagraph, RichMessage};
 
-        let item = |callback, checked| {
-            let button = RichTextButton::new(RichMessageButton::new("Synthetic option").callback_data(callback));
-            RichBlockListItem::new("", [RichBlockParagraph::new(button)])
-                .has_checkbox(true)
-                .is_checked(checked)
+        let item = |callback, selected| {
+            let label = if selected { "◉ Synthetic option" } else { "○ Synthetic option" };
+            let button = RichTextButton::new(RichMessageButton::new(label).callback_data(callback).style("link"));
+            RichBlockParagraph::new(button)
         };
-        let details = |item| RichBlockDetails::new("Audio", [RichBlockList::new([item])]);
+        let details = |item| RichBlockDetails::new("Audio", [item]);
         let message = |first, second| {
             <Message as From<_>>::from(MessageRichMessage::new(
                 42,
@@ -1952,11 +1955,11 @@ mod rate_limit_tests {
             ))
             .into()
         };
-        assert_eq!(checked_menu_button(&message(false, true)), Some("format:synthetic:second"));
-        assert_eq!(checked_menu_button(&message(true, true)), None);
-        assert_eq!(checked_menu_button(&message(false, false)), None);
+        assert_eq!(selected_menu_button(&message(false, true)), Some("format:synthetic:second"));
+        assert_eq!(selected_menu_button(&message(true, true)), None);
+        assert_eq!(selected_menu_button(&message(false, false)), None);
         assert_eq!(
-            checked_menu_button(&InaccessibleMessage::new(ChatPrivate::new(1), 42, 0).into()),
+            selected_menu_button(&InaccessibleMessage::new(ChatPrivate::new(1), 42, 0).into()),
             None
         );
     }

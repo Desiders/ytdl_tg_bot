@@ -215,10 +215,10 @@ btn_help_inline = "🔎 Inline mode"
 btn_help_guest = "👋 Guest mode"
 
 [format]
-choose_format = "Choose a format to download."
+choose_format = "Choose one format to download."
 audio_output = "Audio is sent as M4A."
 confirm = "Download"
-choice_changed = "Confirm the currently checked format."
+choice_changed = "Confirm the currently selected format."
 video = "Video"
 audio = "Audio"
 best = "Best available"

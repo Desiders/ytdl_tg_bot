@@ -6,19 +6,18 @@ use telers::callback_data::CallbackData as _;
 use crate::{
     entities::{CachedMedia, CachedMediaFormat},
     locale::Locale,
-    services::messenger::{Button, ButtonAction, RichBlock, RichChoice},
+    services::messenger::{Button, ButtonAction, RichBlock},
     value_objects::{
         format::{Action, Choice, SelectFormat},
         MediaType,
     },
 };
 
-// Each option adds a list item and a paragraph. Video can also add a details block and a list
-// for every resolution. Keep both sections within Telegram's rich message size limits.
+// Limit the number of options in a page so both sections fit Telegram's rich message limits.
 const VIDEO_PAGE_SIZE: usize = 16;
 const AUDIO_PAGE_SIZE: usize = 8;
 
-pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, checked: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
+pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
     let mut video = media
         .formats
         .iter()
@@ -40,7 +39,7 @@ pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, chec
         .max(audio.len().div_ceil(AUDIO_PAGE_SIZE))
         .saturating_sub(1);
     let last_page = u16::try_from(last_page).unwrap_or(u16::MAX);
-    let chosen_page = if let Some(Choice::Format(id)) = checked {
+    let chosen_page = if let Some(Choice::Format(id)) = selected {
         video
             .iter()
             .position(|(_, entry)| entry.id == id)
@@ -55,7 +54,7 @@ pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, chec
         .min(last_page);
     let video_page = video.chunks(VIDEO_PAGE_SIZE).nth(usize::from(page)).unwrap_or_default();
     let audio_page = audio.chunks(AUDIO_PAGE_SIZE).nth(usize::from(page)).unwrap_or_default();
-    let checked = checked.filter(|choice| match *choice {
+    let selected = selected.filter(|choice| match *choice {
         Choice::BestVideo => !video.is_empty(),
         Choice::BestAudio => !audio.is_empty(),
         Choice::Format(id) => video_page.iter().any(|(_, entry)| entry.id == id) || audio_page.iter().any(|entry| entry.id == id),
@@ -72,38 +71,28 @@ pub(super) fn render(media: &CachedMedia, session: &str, page: Option<u16>, chec
     let best = t!("format.best", locale = locale);
     if !video.is_empty() {
         blocks.push(RichBlock::Heading(t!("format.video", locale = locale).into_owned()));
-        blocks.push(RichBlock::Choices(vec![choice(
-            best.to_string(),
-            session,
-            Choice::BestVideo,
-            checked,
-        )]));
+        blocks.push(choice(best.to_string(), session, Choice::BestVideo, selected));
         for group in video_page.chunk_by(|(first, _), (second, _)| first == second) {
             let ((width, height), _) = group[0];
-            let variants = group
-                .iter()
-                .map(|(_, entry)| format_choice(entry, session, checked))
-                .collect::<Vec<_>>();
             blocks.push(RichBlock::Details {
                 summary: format!("{width}×{height}"),
-                is_open: variants.iter().any(|variant| variant.checked),
-                blocks: vec![RichBlock::Choices(variants)],
+                is_open: group.iter().any(|(_, entry)| selected == Some(Choice::Format(entry.id))),
+                blocks: group.iter().map(|(_, entry)| format_choice(entry, session, selected)).collect(),
             });
         }
     }
     if !audio.is_empty() {
         blocks.push(RichBlock::Heading(t!("format.audio", locale = locale).into_owned()));
         blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
-        let mut variants = vec![choice(best.into_owned(), session, Choice::BestAudio, checked)];
-        variants.extend(audio_page.iter().map(|entry| format_choice(entry, session, checked)));
-        blocks.push(RichBlock::Choices(variants));
+        blocks.push(choice(best.into_owned(), session, Choice::BestAudio, selected));
+        blocks.extend(audio_page.iter().map(|entry| format_choice(entry, session, selected)));
     }
 
-    blocks.extend(controls(session, page, last_page, checked, locale));
+    blocks.extend(controls(session, page, last_page, selected, locale));
     blocks
 }
 
-fn controls(session: &str, page: u16, last_page: u16, checked: Option<Choice>, locale: &str) -> Vec<RichBlock> {
+fn controls(session: &str, page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
     let mut pages = vec![];
     if page > 0 {
         pages.push(button(
@@ -124,7 +113,7 @@ fn controls(session: &str, page: u16, last_page: u16, checked: Option<Choice>, l
         blocks.push(RichBlock::Buttons(pages));
     }
     let mut actions = vec![];
-    if let Some(choice) = checked {
+    if let Some(choice) = selected {
         actions.push(button(
             t!("format.confirm", locale = locale).into_owned(),
             session,
@@ -136,7 +125,7 @@ fn controls(session: &str, page: u16, last_page: u16, checked: Option<Choice>, l
     blocks
 }
 
-fn format_choice(entry: &CachedMediaFormat, session: &str, checked: Option<Choice>) -> RichChoice {
+fn format_choice(entry: &CachedMediaFormat, session: &str, selected: Option<Choice>) -> RichBlock {
     let format = &entry.format;
     let mut label = format.ext.to_uppercase();
     match entry.media_type {
@@ -164,13 +153,13 @@ fn format_choice(entry: &CachedMediaFormat, session: &str, checked: Option<Choic
     if let Some(size) = format.filesize_approx {
         let _ = write!(label, " · ≈{} MB", size.div_ceil(1024 * 1024));
     }
-    choice(label.chars().take(96).collect(), session, Choice::Format(entry.id), checked)
+    choice(label.chars().take(96).collect(), session, Choice::Format(entry.id), selected)
 }
 
-fn choice(text: String, session: &str, choice: Choice, checked: Option<Choice>) -> RichChoice {
-    RichChoice {
+fn choice(text: String, session: &str, choice: Choice, selected: Option<Choice>) -> RichBlock {
+    RichBlock::Choice {
         button: button(text, session, Action::Choose(choice)),
-        checked: checked == Some(choice),
+        selected: selected == Some(choice),
     }
 }
 
@@ -264,12 +253,10 @@ mod tests {
             RichBlock::Details { blocks, is_open: true, .. } => Some(blocks),
             _ => None,
         });
-        let Some([RichBlock::Choices(choices)]) = details.map(Vec::as_slice) else {
-            panic!("Selected resolution has no choices");
+        let Some([RichBlock::Choice { button, selected: true }]) = details.map(Vec::as_slice) else {
+            panic!("Selected resolution does not contain the selected format");
         };
-        assert_eq!(choices.len(), 1);
-        assert!(choices[0].checked);
-        assert_eq!(button_action(&choices[0].button), Action::Choose(chosen));
+        assert_eq!(button_action(button), Action::Choose(chosen));
     }
 
     fn footer_actions(blocks: &[RichBlock]) -> Vec<Action> {

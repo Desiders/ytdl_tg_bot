@@ -241,7 +241,7 @@ pub struct SelectInput<'a> {
     pub message_id: i64,
     pub callback_id: &'a str,
     pub data: &'a SelectFormat,
-    pub checked: Option<Choice>,
+    pub current_choice: Option<Choice>,
     pub locale: Locale,
 }
 
@@ -267,7 +267,7 @@ where
             }
         };
         if let Action::Confirm(choice) = input.data.action {
-            if input.checked != Some(choice) {
+            if input.current_choice != Some(choice) {
                 return self.answer(&input, Some("format.choice_changed")).await;
             }
         }
@@ -314,8 +314,8 @@ where
         };
         let choice = match input.data.action {
             Action::Choose(choice) => {
-                let checked = (input.checked != Some(choice) && resolve_choice(&media, choice).is_some()).then_some(choice);
-                return self.edit(&input, &view::render(&media, session, None, checked, locale)).await;
+                let selected = resolve_choice(&media, choice).is_some().then_some(choice);
+                return self.edit(&input, &view::render(&media, session, None, selected, locale)).await;
             }
             Action::Page(page) => {
                 return self.edit(&input, &view::render(&media, session, Some(page), None, locale)).await;

@@ -12,7 +12,7 @@ use url::Url;
 use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
     interactors::{format, Interactor as _},
-    services::messenger::{telegram::checked_menu_button, MessengerPort},
+    services::messenger::{telegram::selected_menu_button, MessengerPort},
     value_objects::format::{Action, SelectFormat},
 };
 
@@ -58,10 +58,10 @@ where
     let Some(chat_cfg) = chat_cfg else {
         return Ok(EventReturn::Finish);
     };
-    let checked = checked_menu_button(message)
+    let current_choice = selected_menu_button(message)
         .and_then(|value| SelectFormat::unpack(value).ok())
-        .filter(|checked| checked.session == data.session)
-        .and_then(|checked| match checked.action {
+        .filter(|selected| selected.session == data.session)
+        .and_then(|selected| match selected.action {
             Action::Choose(choice) => Some(choice),
             _ => None,
         });
@@ -72,7 +72,7 @@ where
             message_id: message.message_id(),
             callback_id: &query.id,
             data: &data,
-            checked,
+            current_choice,
             locale: chat_cfg.locale(),
         })
         .await?;

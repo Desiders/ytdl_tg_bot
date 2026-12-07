@@ -218,10 +218,10 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
                 lines.push(summary.clone());
                 rich_blocks(blocks, lines);
             }
-            RichBlock::Choices(choices) => lines.extend(choices.iter().map(|choice| {
-                let checkbox = if choice.checked { "[x]" } else { "[ ]" };
-                format!("{checkbox} {}", button_data(&choice.button))
-            })),
+            RichBlock::Choice { button, selected } => {
+                let marker = if *selected { "◉" } else { "○" };
+                lines.push(format!("{marker} {}", button_data(button)));
+            }
             RichBlock::Buttons(buttons) => lines.extend(buttons.iter().map(button_data)),
         }
     }
@@ -914,7 +914,7 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 }
 
 #[tokio::test]
-async fn rich_format_checks_and_confirms_one_current_choice() {
+async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
         entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
         interactors::format::{Open, OpenInput, Select, SelectInput},
@@ -1030,7 +1030,8 @@ async fn rich_format_checks_and_confirms_one_current_choice() {
     assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
     assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
     assert!(menu.contains("WEBM · opus · 128 kbps"));
-    assert!(!menu.contains("[Download"));
+    assert!(menu.contains("Choose one format to download."));
+    assert!(!menu.contains("◉") && !menu.contains("[Download"));
     let action = menu
         .split_whitespace()
         .find_map(|part| SelectFormat::unpack(part.strip_suffix(']')?).ok())
@@ -1057,55 +1058,48 @@ async fn rich_format_checks_and_confirms_one_current_choice() {
         message_id: 3,
         callback_id: CALLBACK_ID,
         data: &data,
-        checked: Some(audio),
+        current_choice: Some(audio),
         locale: Locale::En,
     };
-    let check_video = SelectFormat {
+    let choose_video = SelectFormat {
         action: Action::Choose(video),
         ..data.clone()
     };
     interactor
         .execute(SelectInput {
-            data: &check_video,
-            checked: None,
+            data: &choose_video,
+            current_choice: None,
             ..input(CHAT_ID)
         })
         .await
         .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.contains("[x] [WEBM · vp9") && menu.contains("[Download"));
-    let check_audio = SelectFormat {
+    assert!(menu.contains("◉ [WEBM · vp9") && menu.contains("[Download"));
+    let choose_audio = SelectFormat {
         action: Action::Choose(audio),
         ..data.clone()
     };
     interactor
         .execute(SelectInput {
-            data: &check_audio,
-            checked: Some(video),
+            data: &choose_audio,
+            current_choice: Some(video),
             ..input(CHAT_ID)
         })
         .await
         .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.contains("[x] [WEBM · opus · 128 kbps"));
-    assert_eq!(menu.matches("[x]").count(), 1);
+    assert!(menu.contains("◉ [WEBM · opus · 128 kbps"));
+    assert_eq!(menu.matches("◉").count(), 1);
     interactor
         .execute(SelectInput {
-            data: &check_audio,
+            data: &choose_audio,
             ..input(CHAT_ID)
         })
         .await
         .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(!menu.contains("[x]") && !menu.contains("[Download"));
-    interactor
-        .execute(SelectInput {
-            data: &check_audio,
-            checked: None,
-            ..input(CHAT_ID)
-        })
-        .await
-        .unwrap();
+    assert!(menu.contains("◉ [WEBM · opus · 128 kbps") && menu.contains("[Download"));
+    assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
     assert!(cache.get(CHAT_ID, session).await.unwrap().unwrap().job.selected_format.is_none());
 
@@ -1120,7 +1114,7 @@ async fn rich_format_checks_and_confirms_one_current_choice() {
         })
         .await
         .unwrap();
-    assert!(events.lock().unwrap().last().unwrap().contains("checked format"));
+    assert!(events.lock().unwrap().last().unwrap().contains("selected format"));
     interactor
         .execute(SelectInput {
             message_id: 20,
@@ -1190,7 +1184,7 @@ async fn rich_format_checks_and_confirms_one_current_choice() {
     assert_eq!(refreshed.formats[0].id, media.formats[1].id);
     let video_input = || SelectInput {
         data: &confirm_video,
-        checked: Some(video),
+        current_choice: Some(video),
         ..input(CHAT_ID)
     };
     interactor.execute(video_input()).await.unwrap();
@@ -1211,7 +1205,7 @@ async fn rich_format_checks_and_confirms_one_current_choice() {
     assert_ne!(changed.formats[0].id, media.formats[1].id);
     interactor.execute(video_input()).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("[x]"));
+    assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("◉"));
     assert!(cache.get(CHAT_ID, session).await.unwrap().is_some());
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
 }
