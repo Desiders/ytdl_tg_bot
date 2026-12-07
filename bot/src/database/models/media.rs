@@ -6,11 +6,11 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
-    #[sea_orm(unique_key = "idx_media_url_lang_size")]
+    #[sea_orm(unique_key = "idx_media_source")]
     pub url: String,
-    #[sea_orm(unique_key = "idx_media_url_lang_size")]
+    #[sea_orm(unique_key = "idx_media_source")]
     pub audio_language: String,
-    #[sea_orm(unique_key = "idx_media_url_lang_size")]
+    #[sea_orm(unique_key = "idx_media_source")]
     pub max_file_size: i64,
     pub title: String,
     pub description: Option<String>,

@@ -9,25 +9,25 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key)]
     pub cache_id: i64,
-    #[sea_orm(unique_key = "idx_downloaded_media_file_id_format_key")]
+    #[sea_orm(unique_key = "idx_downloaded_media_file_format")]
     pub file_id: String,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
-    #[sea_orm(unique_key = "idx_downloaded_media_file_id_format_key")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
+    #[sea_orm(unique_key = "idx_downloaded_media_file_format")]
     pub format_key: String,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub domain: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub media_type: MediaType,
     pub created_at: TimeDateTimeWithTimeZone,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub audio_language: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub crop_start_time: Option<i32>,
-    #[sea_orm(unique_key = "idx_downloaded_media_id_domain_type_lang_sections_format")]
+    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub crop_end_time: Option<i32>,
 }
 

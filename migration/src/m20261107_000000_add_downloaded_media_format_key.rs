@@ -6,8 +6,8 @@ use sea_orm_migration::{
 
 use crate::downloaded_media::{DownloadedMedia, INDEX_BY_SECTION, drop_cache_index};
 
-const FORMAT_INDEX: &str = "idx_downloaded_media_id_domain_type_lang_sections_format";
-const FILE_INDEX: &str = "idx_downloaded_media_file_id_format_key";
+const FORMAT_INDEX: &str = "idx_downloaded_media_lookup";
+const FILE_INDEX: &str = "idx_downloaded_media_file_format";
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -58,7 +58,7 @@ impl MigrationTrait for Migration {
             .create_index(
                 Index::create()
                     .table(DownloadedMedia::Table)
-                    .name("idx_downloaded_media_selected_format")
+                    .name("idx_downloaded_media_exact")
                     .col(DownloadedMedia::Id)
                     .col(DownloadedMedia::Domain)
                     .col(DownloadedMedia::MediaType)

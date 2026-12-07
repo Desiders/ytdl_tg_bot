@@ -7,11 +7,11 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
-    #[sea_orm(unique_key = "idx_media_formats_media_format")]
+    #[sea_orm(unique_key = "idx_media_formats_native")]
     pub media_id: Uuid,
-    #[sea_orm(unique_key = "idx_media_formats_media_format")]
+    #[sea_orm(unique_key = "idx_media_formats_native")]
     pub format_id: String,
-    #[sea_orm(unique_key = "idx_media_formats_media_format")]
+    #[sea_orm(unique_key = "idx_media_formats_native")]
     pub media_type: MediaType,
     pub position: i32,
     pub ext: String,

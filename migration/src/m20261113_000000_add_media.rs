@@ -29,7 +29,7 @@ impl MigrationTrait for Migration {
                     .col(timestamp_with_time_zone(Media::UpdatedAt))
                     .index(
                         Index::create()
-                            .name("idx_media_url_lang_size")
+                            .name("idx_media_source")
                             .col(Media::Url)
                             .col(Media::AudioLanguage)
                             .col(Media::MaxFileSize)
@@ -57,7 +57,7 @@ impl MigrationTrait for Migration {
                     .col(big_integer_null(MediaFormats::FilesizeApprox))
                     .index(
                         Index::create()
-                            .name("idx_media_formats_media_format")
+                            .name("idx_media_formats_native")
                             .col(MediaFormats::MediaId)
                             .col(MediaFormats::MediaType)
                             .col(MediaFormats::FormatId)
