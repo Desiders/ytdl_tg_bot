@@ -1,14 +1,19 @@
 use sea_orm_migration::{async_trait::async_trait, prelude::*, schema::string_null};
 
-use crate::downloaded_media::{DownloadedMedia, INDEX_BY_ID, INDEX_BY_LANGUAGE, drop_cache_index};
-
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
 #[async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        drop_cache_index(manager, INDEX_BY_ID).await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(DownloadedMedia::Table)
+                    .drop_foreign_key("idx_downloaded_media_id_domain_type")
+                    .to_owned(),
+            )
+            .await?;
 
         manager
             .alter_table(
@@ -20,22 +25,23 @@ impl MigrationTrait for Migration {
             .await?;
 
         manager
-            .create_index(
-                Index::create()
-                    .table(DownloadedMedia::Table)
-                    .name(INDEX_BY_LANGUAGE)
-                    .col(DownloadedMedia::Id)
-                    .col(DownloadedMedia::Domain)
-                    .col(DownloadedMedia::MediaType)
-                    .col(DownloadedMedia::AudioLanguage)
-                    .unique()
-                    .to_owned(),
-            )
-            .await
+            .get_connection()
+            .execute_unprepared(
+                "ALTER TABLE downloaded_media ADD CONSTRAINT idx_downloaded_media_id_domain_type_lang UNIQUE (id, domain, media_type, audio_language)"
+            ).await?;
+
+        Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        drop_cache_index(manager, INDEX_BY_LANGUAGE).await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(DownloadedMedia::Table)
+                    .drop_foreign_key(Alias::new("idx_downloaded_media_id_domain_type_lang"))
+                    .to_owned(),
+            )
+            .await?;
 
         manager
             .alter_table(
@@ -47,16 +53,18 @@ impl MigrationTrait for Migration {
             .await?;
 
         manager
-            .create_index(
-                Index::create()
-                    .table(DownloadedMedia::Table)
-                    .name(INDEX_BY_ID)
-                    .col(DownloadedMedia::Id)
-                    .col(DownloadedMedia::Domain)
-                    .col(DownloadedMedia::MediaType)
-                    .unique()
-                    .to_owned(),
+            .get_connection()
+            .execute_unprepared(
+                "ALTER TABLE downloaded_media ADD CONSTRAINT idx_downloaded_media_id_domain_type UNIQUE (id, domain, media_type)",
             )
-            .await
+            .await?;
+
+        Ok(())
     }
+}
+
+#[derive(DeriveIden)]
+enum DownloadedMedia {
+    Table,
+    AudioLanguage,
 }
