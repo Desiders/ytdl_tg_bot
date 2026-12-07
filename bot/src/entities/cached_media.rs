@@ -1,10 +1,7 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{
-    entities::MediaFormat,
-    value_objects::{MediaType, SelectedFormat},
-};
+use crate::{entities::MediaFormat, value_objects::MediaType};
 
 #[derive(Debug, Clone)]
 pub struct CachedMedia {
@@ -23,10 +20,4 @@ pub struct CachedMediaFormat {
     pub id: i64,
     pub media_type: MediaType,
     pub format: MediaFormat,
-}
-
-impl CachedMediaFormat {
-    pub fn selected_format(&self) -> Option<SelectedFormat> {
-        SelectedFormat::new(&self.format, self.media_type)
-    }
 }

@@ -921,7 +921,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         services::{format_selection_cache::FormatSelectionCache, media_cache::MediaCache},
         value_objects::{
             format::{Action, Choice, SelectFormat},
-            MediaType,
+            MediaType, SelectedFormat,
         },
     };
 
@@ -1136,7 +1136,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap()
         .job;
     assert_eq!(job.media_type, MediaType::Audio);
-    assert_eq!(job.selected_format, media.formats[2].selected_format());
+    assert_eq!(job.selected_format, SelectedFormat::new(&media.formats[2].format, MediaType::Audio));
     assert_eq!(job.progress_message_id, Some(3));
     assert!(matches!(
         job.target,
@@ -1197,7 +1197,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap()
         .job;
     assert_eq!(reordered_job.media_type, MediaType::Video);
-    assert_eq!(reordered_job.selected_format, media.formats[1].selected_format());
+    assert_eq!(
+        reordered_job.selected_format,
+        SelectedFormat::new(&media.formats[1].format, MediaType::Video)
+    );
 
     cache.set(CHAT_ID, session, &selection).await.unwrap();
     let mut changed = refreshed;

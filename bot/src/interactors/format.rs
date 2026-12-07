@@ -380,7 +380,8 @@ fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Opt
     match choice {
         Choice::Format(id) => {
             let entry = media.formats.iter().find(|entry| entry.id == id)?;
-            Some((entry.media_type, Some(entry.selected_format()?)))
+            let selected_format = SelectedFormat::new(&entry.format, entry.media_type)?;
+            Some((entry.media_type, Some(selected_format)))
         }
         Choice::BestVideo if media.formats.iter().any(|entry| entry.media_type == MediaType::Video) => Some((MediaType::Video, None)),
         Choice::BestAudio if media.formats.iter().any(|entry| entry.media_type == MediaType::Audio) => Some((MediaType::Audio, None)),
@@ -429,7 +430,7 @@ fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, ma
             media_type,
             format: format.into(),
         };
-        if entry.selected_format().is_some() && ids.insert((media_type, entry.format.format_id.clone())) {
+        if SelectedFormat::new(&entry.format, media_type).is_some() && ids.insert((media_type, entry.format.format_id.clone())) {
             formats.push(entry);
         }
     }

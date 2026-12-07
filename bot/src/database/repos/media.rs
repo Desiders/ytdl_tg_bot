@@ -11,7 +11,7 @@ use crate::{
         interfaces::media::MediaRepo,
         models::{media, media_formats},
     },
-    entities::{CachedMedia, MediaFormat},
+    entities::CachedMedia,
     errors::ErrorKind,
     value_objects::MediaType,
 };
@@ -24,17 +24,6 @@ impl<'a, Conn> SeaOrmMediaRepo<'a, Conn> {
     pub const fn new(conn: &'a Conn) -> Self {
         Self { conn }
     }
-}
-
-#[allow(clippy::float_cmp)]
-fn same_format(row: &media_formats::Model, format: &MediaFormat) -> bool {
-    row.ext == format.ext
-        && row.width == format.width
-        && row.height == format.height
-        && row.fps == format.fps
-        && row.abr == format.abr
-        && row.vcodec == format.vcodec
-        && row.acodec == format.acodec
 }
 
 #[async_trait]
@@ -70,10 +59,19 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
             .iter()
             .map(|entry| ((entry.media_type, entry.format.format_id.as_str()), &entry.format))
             .collect();
+        #[allow(clippy::float_cmp)]
         let retained_ids = current_formats.into_iter().filter_map(|row| {
             new_formats
                 .get(&(MediaType::from(row.media_type.clone()), row.format_id.as_str()))
-                .filter(|format| same_format(&row, format))
+                .filter(|format| {
+                    row.ext == format.ext
+                        && row.width == format.width
+                        && row.height == format.height
+                        && row.fps == format.fps
+                        && row.abr == format.abr
+                        && row.vcodec == format.vcodec
+                        && row.acodec == format.acodec
+                })
                 .map(|_| row.id)
         });
         media_formats::Entity::delete_many()
