@@ -71,13 +71,14 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         media_type: MediaType,
         crop_start_time: Option<i32>,
         crop_end_time: Option<i32>,
-        format_key: &str,
+        format_key: Option<&str>,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>> {
         use downloaded_media::{
             Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, FormatKey, Id, MediaType},
             Entity,
         };
 
+        let format_key = format_key.unwrap_or_default();
         let exact_format = !format_key.is_empty();
         let id_matches = Expr::col(Id).eq(search);
         let search_matches = if exact_format {
@@ -268,7 +269,7 @@ mod tests {
             crop_end_time: Option<i32>,
         ) -> Option<String> {
             SeaOrmDownloadedMediaReader::new(&self.conn)
-                .get(search, domain, audio_language, media_type, crop_start_time, crop_end_time, "")
+                .get(search, domain, audio_language, media_type, crop_start_time, crop_end_time, None)
                 .await
                 .unwrap()
                 .map(|media| media.file_id)
@@ -316,14 +317,14 @@ mod tests {
         }
         let db = Db::with_rows(rows).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (format_key, expected) in [("", "automatic"), ("video-30", "hd30"), ("video-60", "hd60")] {
+        for (format_key, expected) in [(None, "automatic"), (Some("video-30"), "hd30"), (Some("video-60"), "hd60")] {
             let cached = reader
                 .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), format_key)
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(cached.file_id, expected);
-            assert_eq!(cached.format_key, format_key);
+            assert_eq!(cached.format_key, format_key.unwrap_or_default());
         }
         for (search, domain, language, key) in [
             ("synthetic-id", EXAMPLE, Some("en"), "video-1080"),
@@ -337,7 +338,7 @@ mod tests {
             ("synthetic-id", EXAMPLE, None, "video-30"),
         ] {
             assert!(reader
-                .get(search, domain, language, MediaType::Video, Some(0), Some(10), key)
+                .get(search, domain, language, MediaType::Video, Some(0), Some(10), Some(key))
                 .await
                 .unwrap()
                 .is_none());
@@ -345,13 +346,21 @@ mod tests {
         Migrator::down(&db.conn, Some(1)).await.unwrap();
         Migrator::up(&db.conn, Some(1)).await.unwrap();
         let automatic = reader
-            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), "")
+            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(automatic.file_id, "automatic");
         assert!(reader
-            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), "video-30")
+            .get(
+                "synthetic-id",
+                EXAMPLE,
+                Some("en"),
+                MediaType::Video,
+                Some(0),
+                Some(10),
+                Some("video-30")
+            )
             .await
             .unwrap()
             .is_none());
@@ -375,7 +384,7 @@ mod tests {
             .unwrap();
 
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (key, file_id) in [("", "automatic"), ("audio-128", "replacement")] {
+        for (key, file_id) in [(None, "automatic"), (Some("audio-128"), "replacement")] {
             let cached = reader
                 .get("synthetic-id", EXAMPLE, None, MediaType::Audio, None, None, key)
                 .await
@@ -394,7 +403,7 @@ mod tests {
         let db = Db::with_rows(vec![original]).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         let mut cached = reader
-            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), "")
+            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
             .await
             .unwrap()
             .unwrap();
@@ -403,7 +412,7 @@ mod tests {
         cached.description = Some("Synthetic <description> & опис".to_owned());
         SeaOrmDownloadedMediaRepo::new(&db.conn).insert_or_replace(cached).await.unwrap();
         let cached = reader
-            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), "")
+            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
             .await
             .unwrap()
             .unwrap();

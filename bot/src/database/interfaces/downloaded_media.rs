@@ -18,7 +18,7 @@ pub trait DownloadedMediaReader: Send + Sync {
         media_type: MediaType,
         crop_start_time: Option<i32>,
         crop_end_time: Option<i32>,
-        format_key: &str,
+        format_key: Option<&str>,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>>;
     async fn get_random(
         &self,

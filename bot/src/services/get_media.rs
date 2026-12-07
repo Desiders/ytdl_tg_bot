@@ -354,7 +354,7 @@ async fn get_media_by_url(
     let domain = single_resolved.map_or(domain, |url: &Url| url.domain());
     let cache_search = single_resolved.map_or(cache_search, Url::as_str);
 
-    let format_key = selected_format.map_or_else(String::new, SelectedFormat::cache_key);
+    let format_key = selected_format.map(SelectedFormat::cache_key);
     let reader = tx_manager.downloaded_media_reader();
     let is_single_media = playlist_range.is_single_element();
     let (start, end) = if let Some(sections) = sections {
@@ -374,7 +374,7 @@ async fn get_media_by_url(
                 media_type,
                 start,
                 end,
-                &format_key,
+                None,
             )
             .await?
         {
@@ -457,7 +457,7 @@ async fn get_media_by_url(
                     media_type,
                     start,
                     end,
-                    &format_key,
+                    format_key.as_deref(),
                 )
                 .await?
             {
