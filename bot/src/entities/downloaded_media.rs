@@ -8,7 +8,7 @@ pub struct DownloadedMedia {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    pub format_key: String,
+    pub format_key: Option<String>,
     pub domain: Option<String>,
     pub media_type: MediaType,
     pub created_at: OffsetDateTime,

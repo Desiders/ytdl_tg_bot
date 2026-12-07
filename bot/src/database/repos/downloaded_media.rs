@@ -88,6 +88,15 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             Entity,
         };
 
+        let columns = [Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime];
+        let (mut conflict, format_condition) = if format_key.is_some() {
+            (
+                OnConflict::columns(columns.into_iter().chain([FormatKey])),
+                Expr::col(FormatKey).is_not_null(),
+            )
+        } else {
+            (OnConflict::columns(columns), Expr::col(FormatKey).is_null())
+        };
         let model = ActiveModel {
             file_id: Set(file_id),
             id: Set(id),
@@ -104,8 +113,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
 
         Entity::insert(model)
             .on_conflict(
-                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime, FormatKey])
-                    .target_and_where(Expr::col(FormatKey).ne(Expr::Constant("".into())))
+                conflict
+                    .target_and_where(format_condition)
                     .update_columns([FileId, DisplayId, CreatedAt, Description])
                     .to_owned(),
             )

@@ -9,24 +9,18 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub file_id: String,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub id: String,
     pub display_id: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub domain: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub media_type: MediaType,
     pub created_at: TimeDateTimeWithTimeZone,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub audio_language: Option<String>,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub crop_start_time: Option<i32>,
-    #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub crop_end_time: Option<i32>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
-    #[sea_orm(column_type = "Text", unique_key = "idx_downloaded_media_lookup")]
-    pub format_key: String,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub format_key: Option<String>,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

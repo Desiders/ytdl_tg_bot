@@ -16,7 +16,7 @@ pub struct AddMediaInput {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    pub format_key: String,
+    pub format_key: Option<String>,
     pub domain: Option<String>,
     pub audio_language: Language,
     pub sections: Option<Sections>,

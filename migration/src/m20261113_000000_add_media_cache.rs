@@ -25,7 +25,7 @@ impl MigrationTrait for Migration {
                     .table(DownloadedMedia::Table)
                     .drop_constraint(SECTIONS_CONSTRAINT)
                     .add_column(text_null(DownloadedMedia::Description))
-                    .add_column(text(DownloadedMedia::FormatKey).default(""))
+                    .add_column(text_null(DownloadedMedia::FormatKey))
                     .to_owned(),
             )
             .await?;
@@ -33,15 +33,15 @@ impl MigrationTrait for Migration {
             .create_index(
                 Index::create()
                     .table(DownloadedMedia::Table)
-                    .name("idx_downloaded_media_lookup")
+                    .name("idx_downloaded_media_auto")
                     .col(DownloadedMedia::Id)
                     .col(DownloadedMedia::Domain)
                     .col(DownloadedMedia::MediaType)
                     .col(DownloadedMedia::AudioLanguage)
                     .col(DownloadedMedia::CropStartTime)
                     .col(DownloadedMedia::CropEndTime)
-                    .col(DownloadedMedia::FormatKey)
                     .unique()
+                    .and_where(Expr::col(DownloadedMedia::FormatKey).is_null())
                     .to_owned(),
             )
             .await?;
@@ -60,7 +60,7 @@ impl MigrationTrait for Migration {
                     .col(DownloadedMedia::FormatKey)
                     .unique()
                     .nulls_not_distinct()
-                    .and_where(Expr::col(DownloadedMedia::FormatKey).ne(Expr::Constant("".into())))
+                    .and_where(Expr::col(DownloadedMedia::FormatKey).is_not_null())
                     .to_owned(),
             )
             .await?;
@@ -183,7 +183,7 @@ impl MigrationTrait for Migration {
         let rows = Query::select()
             .columns(columns)
             .from(DownloadedMediaWithFormats)
-            .and_where(Expr::col(DownloadedMedia::FormatKey).eq(""))
+            .and_where(Expr::col(DownloadedMedia::FormatKey).is_null())
             .to_owned();
         manager
             .execute(

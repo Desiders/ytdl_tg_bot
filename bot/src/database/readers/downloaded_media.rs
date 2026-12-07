@@ -78,8 +78,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             Entity,
         };
 
-        let format_key = format_key.unwrap_or_default();
-        let exact_format = !format_key.is_empty();
+        let exact_format = format_key.is_some();
         let id_matches = Expr::col(Id).eq(search);
         let search_matches = if exact_format {
             id_matches
@@ -91,7 +90,10 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
-            .filter(FormatKey.eq(format_key))
+            .filter(match format_key {
+                Some(key) => FormatKey.eq(key),
+                None => FormatKey.is_null(),
+            })
             .filter(search_matches);
         query = match audio_language {
             Some(lang) => query.filter(AudioLanguage.eq(lang)),
@@ -285,7 +287,7 @@ mod tests {
     fn video(file_id: &str, id: &str, display_id: Option<&str>, domain: Option<&str>) -> DownloadedMedia {
         DownloadedMedia {
             description: None,
-            format_key: String::new(),
+            format_key: None,
             file_id: file_id.to_owned(),
             id: id.to_owned(),
             display_id: display_id.map(ToOwned::to_owned),
@@ -306,9 +308,9 @@ mod tests {
     async fn selected_formats_have_separate_cache_entries() {
         let automatic = video("automatic", "synthetic-id", None, EXAMPLE);
         let mut hd30 = video("hd30", "synthetic-id", None, EXAMPLE);
-        hd30.format_key = "video-30".into();
+        hd30.format_key = Some("video-30".into());
         let mut hd60 = video("hd60", "synthetic-id", None, EXAMPLE);
-        hd60.format_key = "video-60".into();
+        hd60.format_key = Some("video-60".into());
         let mut rows = vec![automatic, hd30, hd60];
         for row in &mut rows {
             row.audio_language = Some("en".into());
@@ -324,7 +326,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(cached.file_id, expected);
-            assert_eq!(cached.format_key, format_key.unwrap_or_default());
+            assert_eq!(cached.format_key.as_deref(), format_key);
         }
         for (search, domain, language, key) in [
             ("synthetic-id", EXAMPLE, Some("en"), "video-1080"),
@@ -372,12 +374,12 @@ mod tests {
         automatic.media_type = MediaType::Audio;
         let mut selected = video("selected", "synthetic-id", None, EXAMPLE);
         selected.media_type = MediaType::Audio;
-        selected.format_key = "audio-128".into();
+        selected.format_key = Some("audio-128".into());
         let db = Db::with_rows(vec![automatic, selected]).await;
 
         let mut replacement = video("replacement", "synthetic-id", None, EXAMPLE);
         replacement.media_type = MediaType::Audio;
-        replacement.format_key = "audio-128".into();
+        replacement.format_key = Some("audio-128".into());
         SeaOrmDownloadedMediaRepo::new(&db.conn)
             .insert_or_replace(replacement)
             .await
