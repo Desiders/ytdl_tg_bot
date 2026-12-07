@@ -24,21 +24,8 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(DownloadedMedia::Table)
                     .drop_constraint(SECTIONS_CONSTRAINT)
-                    .drop_constraint(DOWNLOADED_MEDIA_PRIMARY_KEY)
                     .add_column(text_null(DownloadedMedia::Description))
-                    .add_column(big_integer(DownloadedMedia::CacheId).auto_increment().primary_key())
                     .add_column(text(DownloadedMedia::FormatKey).default(""))
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .create_index(
-                Index::create()
-                    .table(DownloadedMedia::Table)
-                    .name("idx_downloaded_media_file_format")
-                    .col(DownloadedMedia::FileId)
-                    .col(DownloadedMedia::FormatKey)
-                    .unique()
                     .to_owned(),
             )
             .await?;
@@ -226,7 +213,6 @@ enum DownloadedMedia {
     CropStartTime,
     CropEndTime,
     FormatKey,
-    CacheId,
 }
 
 #[derive(DeriveIden)]

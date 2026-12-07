@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use sea_orm::{
     sea_query::{Expr, ExprTrait as _, OnConflict},
-    ActiveValue::{NotSet, Set},
+    ActiveValue::Set,
     ConnectionTrait, EntityTrait as _,
 };
 use std::convert::Infallible;
@@ -43,7 +43,6 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         use downloaded_media::{ActiveModel, Entity};
 
         let model = ActiveModel {
-            cache_id: NotSet,
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
@@ -90,7 +89,6 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         };
 
         let model = ActiveModel {
-            cache_id: NotSet,
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),

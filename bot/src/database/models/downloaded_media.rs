@@ -7,7 +7,7 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "downloaded_media")]
 pub struct Model {
-    #[sea_orm(unique_key = "idx_downloaded_media_file_format")]
+    #[sea_orm(primary_key, auto_increment = false)]
     pub file_id: String,
     #[sea_orm(unique_key = "idx_downloaded_media_lookup")]
     pub id: String,
@@ -25,10 +25,7 @@ pub struct Model {
     pub crop_end_time: Option<i32>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
-    #[sea_orm(primary_key)]
-    pub cache_id: i64,
     #[sea_orm(column_type = "Text", unique_key = "idx_downloaded_media_lookup")]
-    #[sea_orm(unique_key = "idx_downloaded_media_file_format")]
     pub format_key: String,
 }
 

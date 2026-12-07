@@ -306,7 +306,7 @@ mod tests {
         let automatic = video("automatic", "synthetic-id", None, EXAMPLE);
         let mut hd30 = video("hd30", "synthetic-id", None, EXAMPLE);
         hd30.format_key = "video-30".into();
-        let mut hd60 = video("automatic", "synthetic-id", None, EXAMPLE);
+        let mut hd60 = video("hd60", "synthetic-id", None, EXAMPLE);
         hd60.format_key = "video-60".into();
         let mut rows = vec![automatic, hd30, hd60];
         for row in &mut rows {
@@ -316,7 +316,7 @@ mod tests {
         }
         let db = Db::with_rows(rows).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (format_key, expected) in [("", "automatic"), ("video-30", "hd30"), ("video-60", "automatic")] {
+        for (format_key, expected) in [("", "automatic"), ("video-30", "hd30"), ("video-60", "hd60")] {
             let cached = reader
                 .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), format_key)
                 .await
