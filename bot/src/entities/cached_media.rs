@@ -12,7 +12,7 @@ pub struct CachedMedia {
     pub url: String,
     pub audio_language: String,
     pub max_file_size: i64,
-    pub title: String,
+    pub title: Option<String>,
     pub description: Option<String>,
     pub updated_at: OffsetDateTime,
     pub formats: Vec<CachedMediaFormat>,

@@ -14,8 +14,8 @@ pub struct Model {
     pub audio_language: String,
     #[sea_orm(unique_key = "idx_media_source")]
     pub max_file_size: i64,
-    #[sea_orm(column_type = "Text")]
-    pub title: String,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub title: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
     pub updated_at: TimeDateTimeWithTimeZone,

@@ -72,7 +72,7 @@ impl MigrationTrait for Migration {
                     .col(text(Media::Url))
                     .col(string(Media::AudioLanguage))
                     .col(big_integer(Media::MaxFileSize))
-                    .col(text(Media::Title))
+                    .col(text_null(Media::Title))
                     .col(text_null(Media::Description))
                     .col(timestamp_with_time_zone(Media::UpdatedAt))
                     .index(

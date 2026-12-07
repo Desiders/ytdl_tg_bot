@@ -61,9 +61,9 @@ pub fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: O
     });
 
     let locale = locale.as_str();
-    let title: String = media.title.chars().take(512).collect();
+    let title = media.title.as_ref().map(|title| title.chars().take(512).collect::<String>());
     let mut blocks = vec![];
-    if !title.trim().is_empty() {
+    if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
         blocks.push(RichBlock::Heading(title));
     }
     blocks.push(RichBlock::Paragraph(t!("format.choose_format", locale = locale).into_owned()));
@@ -230,7 +230,7 @@ mod tests {
             url: "https://source.example".to_owned(),
             audio_language: String::new(),
             max_file_size: 1_000_000,
-            title: "Synthetic media".to_owned(),
+            title: Some("Synthetic media".to_owned()),
             description: None,
             updated_at: OffsetDateTime::UNIX_EPOCH,
             formats,

@@ -441,7 +441,7 @@ fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, ma
         url: url.to_string(),
         audio_language: audio_language.to_owned(),
         max_file_size,
-        title: entry.title.unwrap_or(entry.id),
+        title: entry.title,
         description: entry.description,
         updated_at: OffsetDateTime::now_utc(),
         formats,

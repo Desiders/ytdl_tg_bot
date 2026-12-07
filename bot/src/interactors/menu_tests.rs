@@ -941,7 +941,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         url: "https://source.example.test/video".into(),
         audio_language: String::new(),
         max_file_size: 1_000_000,
-        title: "Synthetic video".into(),
+        title: Some("Synthetic video".into()),
         description: Some("Synthetic description".into()),
         updated_at: OffsetDateTime::now_utc(),
         formats: vec![
@@ -1027,6 +1027,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.starts_with("edit rich "));
+    assert!(menu.contains("Synthetic video"));
     assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
     assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
     assert!(menu.contains("WEBM · opus · 128 kbps"));
@@ -1200,12 +1201,15 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
 
     cache.set(CHAT_ID, session, &selection).await.unwrap();
     let mut changed = refreshed;
+    changed.title = None;
     changed.formats[0].format.fps = Some(30.0);
     let changed = media_cache.set(changed).await.unwrap();
     assert_ne!(changed.formats[0].id, media.formats[1].id);
+    assert!(media_cache.get_by_id(media.id).await.unwrap().unwrap().title.is_none());
     interactor.execute(video_input()).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("◉"));
+    assert!(!menu.contains("Synthetic video"));
     assert!(cache.get(CHAT_ID, session).await.unwrap().is_some());
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
 }
