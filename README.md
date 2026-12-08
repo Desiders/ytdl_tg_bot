@@ -50,7 +50,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | --- | --- |
 | `@bot <url>` or a mention in a reply | Download one file in guest mode with automatic media-type detection |
 | `/vd`, `/video` | Download video with progress messages |
-| `/format`, `/f` | Choose a video or audio format in private chat. Send a link or reply to a message containing one |
+| `/format`, `/f` | Choose a video or audio format |
 | `/ad`, `/audio` | Download audio |
 | `/pd`, `/photo` | Download photo |
 | `/rv`, `/ra` | Random video or audio from the configured domains |
@@ -75,18 +75,9 @@ If the menu context expires, the bot tries to send the result in a private chat.
 
 A bare link in a private chat is downloaded automatically with media-type detection; in groups the same happens silently. In groups, add `yv2t_bot=false` to the URL query to skip automatic downloading.
 
-Use `/format <url>` or `/f <url>` in a private chat. A Telegram Rich Message shows
-video and audio together. Expand a video resolution to see the variants. Tap a format's
-label to select it, then use **Download** to confirm. The filled circle marks the one
-selected format. Audio options show the source container, codec and bitrate when known.
-The bot sends audio as M4A. **Best available** uses the usual automatic selection for
-that media type. Open the menu in a client that supports Rich Messages.
-
-The bot stores the format list in PostgreSQL and reuses it across menus. Each menu accepts
-choices for fifteen minutes. Use `overwrite=true` to refresh the list. If the selected
-format disappears, the bot updates the menu and waits for a new choice. The command uses
-yt-dlp and supports one media item at a time. Apply the database migrations and update
-both the bot and downloader before using it.
+In a private chat, send `/format <url>` or reply to a link with `/f`. Choose one video
+or audio format and tap **Download**. For video above 1080p, choose the resolution
+explicitly. Use `/format [overwrite=true] <url>` to refresh the list.
 
 Automatic downloads add available post text and context after sending media; explicit media
 commands skip this step. Long text is truncated to Telegram limits and uses expandable quotes.
