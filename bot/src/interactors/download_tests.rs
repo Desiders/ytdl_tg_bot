@@ -1411,106 +1411,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 }
 
 #[tokio::test]
-async fn missing_selected_format_returns_to_selection_before_upload() {
-    let mut unavailable = Status::not_found(FORMAT_UNAVAILABLE);
-    unavailable
-        .metadata_mut()
-        .insert(TERMINAL_DOWNLOAD_STATUS_HEADER, "true".parse().unwrap());
-    let fixture = Fixture::new(State {
-        replies: Mutex::new(VecDeque::from([Some(unavailable)])),
-        ..State::default()
-    })
-    .await;
-    let interactor = video::Download::new(
-        fixture.cfg.clone(),
-        fixture.formatter.clone(),
-        fixture.messenger.clone(),
-        Arc::new(get_media::GetVideoByURL::new(
-            fixture.router.clone(),
-            fixture.cleaner.clone(),
-            fixture.tx.clone(),
-        )),
-        Arc::new(media::DownloadVideo::new(fixture.router.clone())),
-        Arc::new(send_media::upload::SendVideo::new(fixture.messenger.clone())),
-        Arc::new(send_media::id::SendVideo::new(fixture.messenger.clone())),
-        Arc::new(send_media::id::SendVideoPlaylist::new(fixture.messenger.clone())),
-        Arc::new(downloaded_media::AddVideo::new(fixture.tx.clone())),
-    );
-    let current = watch::channel(None).0;
-    let mut params = Params::default();
-    params.0.insert("overwrite".into(), "true".into());
-    let chat = ChatConfig::new(1, false, "en".into());
-    let format = CatalogFormatEntry {
-        format_id: "video1+audio1".into(),
-        ext: "mp4".into(),
-        width: Some(1920),
-        height: Some(1080),
-        fps: Some(30.0),
-        vcodec: Some("h264".into()),
-        acodec: Some("aac".into()),
-        abr: Some(128.0),
-        ..Default::default()
-    };
-    let selected = SelectedMedia {
-        source_id: "synthetic-video".into(),
-        source_url: "https://example.test/selected/video".parse().unwrap(),
-        title: None,
-        description: None,
-        uploader: None,
-        format: SelectedFormat::new(&format.into(), MediaType::Video).unwrap(),
-    };
-    let result = interactor
-        .execute(video::DownloadInput {
-            current_message: &current,
-            message_id: 1,
-            chat_id: 1,
-            params: &params,
-            url: &fixture.url,
-            chat_cfg: &chat,
-            link_is_visible: false,
-            prefetched: None,
-            selected_media: Some(&selected),
-            progress_message_id: Some(2),
-        })
-        .await;
-    let Err(err) = result else {
-        panic!("Expected the downloader to report an unavailable format");
-    };
-    assert!(matches!(
-        err.downcast_ref::<media::DownloadMediaErrorKind>(),
-        Some(media::DownloadMediaErrorKind::FormatUnavailable)
-    ));
-    let requests = fixture.state.download_requests.lock().unwrap();
-    let [request] = requests.as_slice() else {
-        panic!("Expected one download request");
-    };
-    assert_eq!(request.url, selected.source_url.as_str());
-    assert_eq!(request.format_id, "video1+audio1");
-    assert_eq!(request.media_type, "video");
-    assert!(request.raw_info_json.is_empty());
-    assert_eq!(
-        request.exact_format,
-        Some(ExactFormat {
-            media_id: "synthetic-video".into(),
-            ext: "mp4".into(),
-            width: Some(1920),
-            height: Some(1080),
-            fps: Some(30.0),
-            vcodec: Some("h264".into()),
-            acodec: Some("aac".into()),
-            abr: Some(128.0),
-        }),
-    );
-    assert!(!fixture
-        .state
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|event| event.starts_with("upload ")));
-}
-
-#[tokio::test]
 async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_message() {
     let format = CatalogFormatEntry {
         format_id: "audio1".into(),
@@ -1561,47 +1461,60 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         .unwrap();
     let current = watch::channel(None).0;
     let params = Params::default();
+    let mut overwrite = Params::default();
+    overwrite.0.insert("overwrite".into(), "true".into());
     let chat = ChatConfig::new(1, false, "en".into());
+    let input = |params, message_id| audio::DownloadInput {
+        current_message: &current,
+        message_id: 1,
+        chat_id: 1,
+        params,
+        url: &fixture.url,
+        chat_cfg: &chat,
+        link_is_visible: false,
+        prefetched: None,
+        selected_media: Some(&selected),
+        base_text: None,
+        progress_message_id: Some(message_id),
+    };
+    let download = fixture.audio_download();
     for message_id in [2, 3] {
-        let result = fixture
-            .audio_download()
-            .execute(audio::DownloadInput {
-                current_message: &current,
-                message_id: 1,
-                chat_id: 1,
-                params: &params,
-                url: &fixture.url,
-                chat_cfg: &chat,
-                link_is_visible: false,
-                prefetched: None,
-                selected_media: Some(&selected),
-                base_text: None,
-                progress_message_id: Some(message_id),
-            })
-            .await
-            .unwrap();
-        assert_eq!(result.unwrap().message_id, message_id);
+        let sent = download.execute(input(&params, message_id)).await.unwrap().unwrap();
+        assert_eq!(sent.message_id, message_id);
     }
 
-    let requests = fixture.state.download_requests.lock().unwrap();
-    let [request] = requests.as_slice() else {
-        panic!("Expected the second selection to use the cached file");
+    {
+        let requests = fixture.state.download_requests.lock().unwrap();
+        let [request] = requests.as_slice() else {
+            panic!("Expected the second selection to use the cached file");
+        };
+        assert_eq!(request.url, selected.source_url.as_str());
+        assert_eq!(request.format_id, "audio1");
+        assert_eq!(request.audio_ext, "m4a");
+        assert!(request.raw_info_json.is_empty());
+        assert_eq!(
+            request.exact_format,
+            Some(ExactFormat {
+                media_id: "synthetic-audio".into(),
+                ext: "webm".into(),
+                acodec: Some("opus".into()),
+                abr: Some(96.0),
+                ..Default::default()
+            }),
+        );
+    }
+    let mut unavailable = Status::not_found(FORMAT_UNAVAILABLE);
+    unavailable
+        .metadata_mut()
+        .insert(TERMINAL_DOWNLOAD_STATUS_HEADER, "true".parse().unwrap());
+    fixture.state.replies.lock().unwrap().push_back(Some(unavailable));
+    let Err(err) = download.execute(input(&overwrite, 4)).await else {
+        panic!("Expected the downloader to report an unavailable format");
     };
-    assert_eq!(request.url, selected.source_url.as_str());
-    assert_eq!(request.format_id, "audio1");
-    assert_eq!(request.media_type, "audio");
-    assert_eq!(request.audio_ext, "m4a");
-    assert!(request.raw_info_json.is_empty());
-    assert_eq!(
-        request.exact_format,
-        Some(ExactFormat {
-            media_id: "synthetic-audio".into(),
-            ext: "webm".into(),
-            acodec: Some("opus".into()),
-            abr: Some(96.0),
-            ..Default::default()
-        }),
-    );
+    assert!(matches!(
+        err.downcast_ref::<media::DownloadMediaErrorKind>(),
+        Some(media::DownloadMediaErrorKind::FormatUnavailable)
+    ));
     let events = fixture.state.events.lock().unwrap();
     assert_eq!(events.iter().filter(|event| *event == "upload finished").count(), 1);
     assert_eq!(

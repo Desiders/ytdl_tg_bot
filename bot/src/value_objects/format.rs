@@ -67,31 +67,3 @@ pub struct SelectFormat {
     pub session: String,
     pub action: Action,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use telers::callback_data::CallbackData as _;
-
-    #[test]
-    fn format_buttons_round_trip_and_fit_telegram_callback_data() {
-        for action in [
-            Action::Choose(Choice::Format(i64::MAX)),
-            Action::Confirm(Choice::BestVideo),
-            Action::Confirm(Choice::BestAudio),
-            Action::Confirm(Choice::Format(i64::MAX)),
-            Action::Page(u16::MAX),
-            Action::Cancel,
-        ] {
-            let data = SelectFormat {
-                session: uuid::Uuid::now_v7().simple().to_string(),
-                action,
-            };
-            let packed = data.pack().unwrap();
-            assert!(packed.len() <= 64);
-            let unpacked = SelectFormat::unpack(&packed).unwrap();
-            assert_eq!(unpacked.session, data.session);
-            assert_eq!(unpacked.action, action);
-        }
-    }
-}

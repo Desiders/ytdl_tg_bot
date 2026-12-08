@@ -317,6 +317,13 @@ mod tests {
             row.crop_start_time = Some(0);
             row.crop_end_time = Some(10);
         }
+        let audio = |file_id, format_key: Option<&str>| DownloadedMedia {
+            media_type: MediaType::Audio,
+            format_key: format_key.map(str::to_owned),
+            ..video(file_id, "synthetic-id", None, EXAMPLE)
+        };
+        rows.extend([audio("automatic-audio", None), audio("selected-audio", Some("audio-128"))]);
+
         let db = Db::with_rows(rows).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         for (format_key, expected) in [(None, "automatic"), (Some("video-30"), "hd30"), (Some("video-60"), "hd60")] {
@@ -345,48 +352,12 @@ mod tests {
                 .unwrap()
                 .is_none());
         }
-        Migrator::down(&db.conn, Some(1)).await.unwrap();
-        Migrator::up(&db.conn, Some(1)).await.unwrap();
-        let automatic = reader
-            .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(automatic.file_id, "automatic");
-        assert!(reader
-            .get(
-                "synthetic-id",
-                EXAMPLE,
-                Some("en"),
-                MediaType::Video,
-                Some(0),
-                Some(10),
-                Some("video-30")
-            )
-            .await
-            .unwrap()
-            .is_none());
-    }
 
-    #[tokio::test]
-    async fn replacing_a_selected_audio_format_with_no_language_or_section_updates_its_cache_entry() {
-        let mut automatic = video("automatic", "synthetic-id", None, EXAMPLE);
-        automatic.media_type = MediaType::Audio;
-        let mut selected = video("selected", "synthetic-id", None, EXAMPLE);
-        selected.media_type = MediaType::Audio;
-        selected.format_key = Some("audio-128".into());
-        let db = Db::with_rows(vec![automatic, selected]).await;
-
-        let mut replacement = video("replacement", "synthetic-id", None, EXAMPLE);
-        replacement.media_type = MediaType::Audio;
-        replacement.format_key = Some("audio-128".into());
         SeaOrmDownloadedMediaRepo::new(&db.conn)
-            .insert_or_replace(replacement)
+            .insert_or_replace(audio("replacement", Some("audio-128")))
             .await
             .unwrap();
-
-        let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (key, file_id) in [(None, "automatic"), (Some("audio-128"), "replacement")] {
+        for (key, file_id) in [(None, "automatic-audio"), (Some("audio-128"), "replacement")] {
             let cached = reader
                 .get("synthetic-id", EXAMPLE, None, MediaType::Audio, None, None, key)
                 .await

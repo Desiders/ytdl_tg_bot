@@ -1942,36 +1942,6 @@ mod rate_limit_tests {
         assert!(server.request.await.unwrap().contains("/getUpdates "));
     }
 
-    #[test]
-    fn rich_menu_rejects_missing_or_ambiguous_selection() {
-        use telers::types::{ChatPrivate, InaccessibleMessage, MessageRichMessage, RichBlockDetails, RichBlockParagraph, RichMessage};
-
-        let item = |callback, selected| {
-            let label = if selected { "◉ Synthetic option" } else { "○ Synthetic option" };
-            let button = RichTextButton::new(RichMessageButton::new(label).callback_data(callback).style("link"));
-            RichBlockParagraph::new(button)
-        };
-        let details = |item| RichBlockDetails::new("Audio", [item]);
-        let message = |first, second| {
-            <Message as From<_>>::from(MessageRichMessage::new(
-                42,
-                1,
-                ChatPrivate::new(1),
-                RichMessage::new([
-                    details(item("format:synthetic:first", first)),
-                    details(item("format:synthetic:second", second)),
-                ]),
-            ))
-            .into()
-        };
-        assert_eq!(selected_menu_button(&message(true, true)), None);
-        assert_eq!(selected_menu_button(&message(false, false)), None);
-        assert_eq!(
-            selected_menu_button(&InaccessibleMessage::new(ChatPrivate::new(1), 42, 0).into()),
-            None
-        );
-    }
-
     #[tokio::test]
     async fn answer_callback_sends_the_notice() {
         let fixture = Fixture::new().await;

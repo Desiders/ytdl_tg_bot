@@ -1795,19 +1795,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_selected_format_has_a_known_terminal_failure() {
-        use tokio_stream::StreamExt as _;
-
-        let service = test_service("echo 'ERROR: Requested format is not available' >&2; exit 1", 1);
-        let mut stream = service.download_media_inner(exact_audio_request()).unwrap().into_inner();
-        let error = stream.next().await.unwrap().unwrap_err();
-        assert_eq!(error.code(), Code::NotFound);
-        assert_eq!(error.message(), proto::FORMAT_UNAVAILABLE);
-        assert_eq!(error.metadata().get(proto::TERMINAL_DOWNLOAD_STATUS_HEADER).unwrap(), "true");
-        assert!(stream.next().await.is_none());
-    }
-
-    #[tokio::test]
     async fn exact_audio_download_validates_and_uses_fresh_source_info() {
         use crate::config::YtDlpConfig;
         use std::sync::Arc;
@@ -1855,6 +1842,7 @@ else:
             let error = stream.next().await.unwrap().unwrap_err();
             assert_eq!(error.code(), Code::NotFound);
             assert_eq!(error.message(), proto::FORMAT_UNAVAILABLE);
+            assert_eq!(error.metadata().get(proto::TERMINAL_DOWNLOAD_STATUS_HEADER).unwrap(), "true");
         }
 
         let mut request = exact_audio_request();
