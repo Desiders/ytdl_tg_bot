@@ -918,7 +918,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
         entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
         interactors::format::{Open, OpenInput, Select, SelectInput},
-        services::{format_selection_cache::FormatSelectionCache, media_cache::MediaCache},
+        services::format_selection_cache::FormatSelectionCache,
         value_objects::{
             format::{Action, Choice, SelectFormat},
             MediaType, SelectedFormat,
@@ -934,7 +934,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let cache = Arc::new(FormatSelectionCache::new(fixture.connection()));
     let events = Arc::new(Mutex::new(vec![]));
     let messenger = Arc::new(RecordingMessenger(events.clone(), Arc::new(Mutex::new(None))));
-    let media_cache = Arc::new(MediaCache::new(db.tx_manager.clone()));
     let media = CachedMedia {
         id: Uuid::now_v7(),
         url: "https://source.example.test/video".into(),
@@ -999,15 +998,23 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
             },
         ],
     };
-    let media = media_cache.set(media).await.unwrap();
+    let tx = db.tx_manager.begin().await.unwrap();
+    let media = tx.media_repo().replace(media).await.unwrap();
+    tx.commit().await.unwrap();
     let opener = Arc::new(Open::new(
         messenger.clone(),
         test_support::router(1),
         cache.clone(),
-        media_cache.clone(),
+        db.tx_manager.clone(),
         db.formatter.clone(),
     ));
-    let interactor = Select::new(messenger, cache.clone(), media_cache.clone(), opener.clone(), fixture.queue.clone());
+    let interactor = Select::new(
+        messenger,
+        cache.clone(),
+        db.tx_manager.clone(),
+        opener.clone(),
+        fixture.queue.clone(),
+    );
     let url = media.url.parse().unwrap();
     let chat_cfg = ChatConfig::new(CHAT_ID, false, "en".into());
     timeout(
@@ -1169,7 +1176,13 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap();
     interactor.execute(input(CHAT_ID)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
-    let cached = media_cache.get(&media.url, "", 1_000_000).await.unwrap().unwrap();
+    let cached = db
+        .tx_manager
+        .media_reader()
+        .get_by_url(&media.url, "", 1_000_000)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(cached.description.as_deref(), Some("Synthetic description"));
     assert_eq!(cached.formats[1].format.acodec.as_deref(), Some("opus"));
 
@@ -1177,7 +1190,9 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let mut refreshed = cached;
     refreshed.formats.swap(0, 1);
     refreshed.formats[0].format.filesize_approx = Some(2000);
-    let refreshed = media_cache.set(refreshed).await.unwrap();
+    let tx = db.tx_manager.begin().await.unwrap();
+    let refreshed = tx.media_repo().replace(refreshed).await.unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(refreshed.id, media.id);
     assert_eq!(refreshed.formats[0].id, media.formats[1].id);
     let video_input = || SelectInput {
@@ -1203,9 +1218,11 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let mut changed = refreshed;
     changed.title = None;
     changed.formats[0].format.fps = Some(30.0);
-    let changed = media_cache.set(changed).await.unwrap();
+    let tx = db.tx_manager.begin().await.unwrap();
+    let changed = tx.media_repo().replace(changed).await.unwrap();
+    tx.commit().await.unwrap();
     assert_ne!(changed.formats[0].id, media.formats[1].id);
-    assert!(media_cache.get_by_id(media.id).await.unwrap().unwrap().title.is_none());
+    assert!(db.tx_manager.media_reader().get(media.id).await.unwrap().unwrap().title.is_none());
     interactor.execute(video_input()).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("◉"));

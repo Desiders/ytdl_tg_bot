@@ -9,13 +9,13 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    database::TxManager,
     entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
     handlers_utils::progress,
     interactors::Interactor,
     locale::Locale,
     services::{
         format_selection_cache::{FormatSelection, FormatSelectionCache},
-        media_cache::MediaCache,
         messenger::{
             format::render, AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat,
         },
@@ -33,7 +33,7 @@ pub struct Open<Messenger> {
     messenger: Arc<Messenger>,
     node_router: Arc<NodeRouter>,
     cache: Arc<FormatSelectionCache>,
-    media_cache: Arc<MediaCache>,
+    tx_manager: Arc<Box<dyn TxManager>>,
     error_formatter: Arc<ErrorFormatter>,
 }
 
@@ -43,14 +43,14 @@ impl<Messenger> Open<Messenger> {
         messenger: Arc<Messenger>,
         node_router: Arc<NodeRouter>,
         cache: Arc<FormatSelectionCache>,
-        media_cache: Arc<MediaCache>,
+        tx_manager: Arc<Box<dyn TxManager>>,
         error_formatter: Arc<ErrorFormatter>,
     ) -> Self {
         Self {
             messenger,
             node_router,
             cache,
-            media_cache,
+            tx_manager,
             error_formatter,
         }
     }
@@ -60,8 +60,9 @@ impl<Messenger> Open<Messenger> {
         let audio_language = language.language.as_deref().unwrap_or_default();
         if !overwrite {
             if let Some(media) = self
-                .media_cache
-                .get(url.as_str(), audio_language, max_file_size)
+                .tx_manager
+                .media_reader()
+                .get_by_url(url.as_str(), audio_language, max_file_size)
                 .await
                 .map_err(|err| err.to_string())?
             {
@@ -88,7 +89,17 @@ impl<Messenger> Open<Messenger> {
         let Some(media) = cached_media(response, url, audio_language, max_file_size) else {
             return Ok(None);
         };
-        self.media_cache.set(media).await.map(Some).map_err(|err| err.to_string())
+        let tx = self.tx_manager.begin().await.map_err(|err| err.to_string())?;
+        let result = tx.media_repo().replace(media).await;
+        let media = match result {
+            Ok(media) => media,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err.to_string());
+            }
+        };
+        tx.commit().await.map_err(|err| err.to_string())?;
+        Ok(Some(media))
     }
 }
 
@@ -212,7 +223,7 @@ where
 pub struct Select<Messenger> {
     messenger: Arc<Messenger>,
     cache: Arc<FormatSelectionCache>,
-    media_cache: Arc<MediaCache>,
+    tx_manager: Arc<Box<dyn TxManager>>,
     open: Arc<Open<Messenger>>,
     queue: Arc<RedisJobQueue>,
 }
@@ -222,14 +233,14 @@ impl<Messenger> Select<Messenger> {
     pub const fn new(
         messenger: Arc<Messenger>,
         cache: Arc<FormatSelectionCache>,
-        media_cache: Arc<MediaCache>,
+        tx_manager: Arc<Box<dyn TxManager>>,
         open: Arc<Open<Messenger>>,
         queue: Arc<RedisJobQueue>,
     ) -> Self {
         Self {
             messenger,
             cache,
-            media_cache,
+            tx_manager,
             open,
             queue,
         }
@@ -285,7 +296,7 @@ where
             return Ok(());
         }
 
-        let media = match self.media_cache.get_by_id(selection.media_id).await {
+        let media = match self.tx_manager.media_reader().get(selection.media_id).await {
             Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
             Ok(_) => {
                 if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_none() {
