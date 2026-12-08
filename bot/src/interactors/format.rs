@@ -3,7 +3,7 @@ use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use telers::{errors::HandlerError, State};
+use telers::errors::HandlerError;
 use tokio::{sync::Mutex, time::timeout};
 use tonic::Code;
 use tracing::{error, instrument};
@@ -32,11 +32,6 @@ use crate::{
 
 pub const FORMAT_FSM_DESTINY: &str = "format";
 const SELECTION_KEY: &str = "selection";
-
-#[derive(Clone, State)]
-enum FormatState {
-    Choosing,
-}
 
 #[derive(Serialize, Deserialize, deser::Serialize, deser::Deserialize)]
 #[deser(as = deser_serde::Serde)]
@@ -228,9 +223,7 @@ where
                 drop(updates);
                 return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.expired", url, locale).await;
             }
-            input.fsm.finish().await?;
             input.fsm.set_value(SELECTION_KEY, selection).await?;
-            input.fsm.set_state(FormatState::Choosing).await?;
         }
         let blocks = render(&media, None, None, locale);
         self.messenger
@@ -309,7 +302,7 @@ where
         }
         let locale = selection.job.chat_cfg.locale();
         if input.data.action == Action::Cancel {
-            input.fsm.finish().await?;
+            input.fsm.remove_data().await?;
             drop(updates);
             let _ = self.answer(&input, None).await;
             return self
@@ -323,7 +316,7 @@ where
         let media = match self.tx_manager.media_reader().get(selection.media_id).await {
             Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
             Ok(_) => {
-                input.fsm.finish().await?;
+                input.fsm.remove_data().await?;
                 drop(updates);
                 let _ = self.answer(&input, None).await;
                 let JobTarget::Command { message_id, .. } = selection.job.target else {
@@ -369,7 +362,7 @@ where
                     } else {
                         None
                     };
-                    input.fsm.finish().await?;
+                    input.fsm.remove_data().await?;
                     drop(updates);
                     let _ = self.answer(&input, None).await;
                     return self.enqueue(&input, &selection.job).await;
