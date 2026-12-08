@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _, Select};
 use std::convert::Infallible;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -40,7 +39,6 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
             max_file_size: row.max_file_size,
             title: row.title,
             description: row.description,
-            updated_at: row.updated_at,
             formats: formats
                 .into_iter()
                 .map(|format| CachedMediaFormat {
@@ -67,23 +65,16 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
 
 #[async_trait]
 impl<Conn: ConnectionTrait> MediaReader for SeaOrmMediaReader<'_, Conn> {
-    async fn get_by_url(
-        &self,
-        url: &str,
-        audio_language: &str,
-        max_file_size: i64,
-        since: OffsetDateTime,
-    ) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
+    async fn get_by_url(&self, url: &str, audio_language: &str, max_file_size: i64) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
         use media::{
-            Column::{AudioLanguage, MaxFileSize, UpdatedAt, Url},
+            Column::{AudioLanguage, MaxFileSize, Url},
             Entity,
         };
 
         let query = Entity::find()
             .filter(Url.eq(url))
             .filter(AudioLanguage.eq(audio_language))
-            .filter(MaxFileSize.eq(max_file_size))
-            .filter(UpdatedAt.gte(since));
+            .filter(MaxFileSize.eq(max_file_size));
         self.load(query).await
     }
 

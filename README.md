@@ -82,10 +82,11 @@ selected format. Audio options show the source container, codec and bitrate when
 The bot sends audio as M4A. **Best available** uses the usual automatic selection for
 that media type. Open the menu in a client that supports Rich Messages.
 
-The format list and choice menu expire after fifteen minutes. Use `overwrite=true` to
-refresh the list. If the selected format disappears, the bot updates the menu and waits for
-a new choice. The command uses yt-dlp and supports one media item at a time. Apply the
-database migrations and update both the bot and downloader before using it.
+The bot stores the format list in PostgreSQL and reuses it across menus. Each menu accepts
+choices for fifteen minutes. Use `overwrite=true` to refresh the list. If the selected
+format disappears, the bot updates the menu and waits for a new choice. The command uses
+yt-dlp and supports one media item at a time. Apply the database migrations and update
+both the bot and downloader before using it.
 
 Automatic downloads add available post text and context after sending media; explicit media
 commands skip this step. Long text is truncated to Telegram limits and uses expandable quotes.

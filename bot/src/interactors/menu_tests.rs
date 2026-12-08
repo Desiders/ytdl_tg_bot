@@ -926,7 +926,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     };
 
     use telers::callback_data::CallbackData as _;
-    use time::OffsetDateTime;
     use uuid::Uuid;
 
     let db = Fixture::new(&[]).await;
@@ -943,7 +942,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         max_file_size: 1_000_000,
         title: Some("Synthetic video".into()),
         description: Some("Synthetic description".into()),
-        updated_at: OffsetDateTime::now_utc(),
         formats: vec![
             CachedMediaFormat {
                 id: 0,

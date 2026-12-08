@@ -1,4 +1,3 @@
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{entities::MediaFormat, value_objects::MediaType};
@@ -11,7 +10,6 @@ pub struct CachedMedia {
     pub max_file_size: i64,
     pub title: Option<String>,
     pub description: Option<String>,
-    pub updated_at: OffsetDateTime,
     pub formats: Vec<CachedMediaFormat>,
 }
 

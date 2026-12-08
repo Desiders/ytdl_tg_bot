@@ -3,7 +3,6 @@ use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
 use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
 use rust_i18n::t;
 use telers::errors::HandlerError;
-use time::OffsetDateTime;
 use tokio::time::timeout;
 use tracing::{error, instrument};
 use url::Url;
@@ -444,7 +443,6 @@ fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, ma
         max_file_size,
         title: entry.title,
         description: entry.description,
-        updated_at: OffsetDateTime::now_utc(),
         formats,
     })
 }

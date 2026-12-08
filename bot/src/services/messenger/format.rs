@@ -179,7 +179,6 @@ fn button(text: String, session: &str, action: Action) -> Button {
 
 #[cfg(test)]
 mod tests {
-    use time::OffsetDateTime;
     use uuid::Uuid;
 
     use crate::entities::MediaFormat;
@@ -232,7 +231,6 @@ mod tests {
             max_file_size: 1_000_000,
             title: Some("Synthetic media".to_owned()),
             description: None,
-            updated_at: OffsetDateTime::UNIX_EPOCH,
             formats,
         };
         let session = "synthetic-session";

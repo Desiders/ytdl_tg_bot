@@ -18,7 +18,6 @@ pub struct Model {
     pub title: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
-    pub updated_at: TimeDateTimeWithTimeZone,
     #[sea_orm(has_many)]
     pub media_formats: HasMany<super::media_formats::Entity>,
 }

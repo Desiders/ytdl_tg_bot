@@ -74,7 +74,6 @@ impl MigrationTrait for Migration {
                     .col(big_integer(Media::MaxFileSize))
                     .col(text_null(Media::Title))
                     .col(text_null(Media::Description))
-                    .col(timestamp_with_time_zone(Media::UpdatedAt))
                     .index(
                         Index::create()
                             .name("idx_media_source")
@@ -227,7 +226,6 @@ enum Media {
     MaxFileSize,
     Title,
     Description,
-    UpdatedAt,
 }
 
 #[derive(DeriveIden)]
