@@ -30,7 +30,7 @@ impl<'a, Conn> SeaOrmMediaRepo<'a, Conn> {
 impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
     async fn replace(&self, mut media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>> {
         use media::{
-            Column::{AudioLanguage, Description, MaxFileSize, Title, Url},
+            Column::{AudioLanguage, Description, MaxFileSize, SourceId, SourceUrl, Title, Uploader, Url},
             Entity,
         };
         use media_formats::Column::{FilesizeApprox, FormatId, Id, MediaId, MediaType as FormatMediaType, Position};
@@ -38,14 +38,17 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
         let row = Entity::insert(media::ActiveModel {
             id: Set(media.id),
             url: Set(media.url.clone()),
+            source_id: Set(media.source_id.clone()),
+            source_url: Set(media.source_url.clone()),
             audio_language: Set(media.audio_language.clone()),
             max_file_size: Set(media.max_file_size),
             title: Set(media.title.clone()),
             description: Set(media.description.clone()),
+            uploader: Set(media.uploader.clone()),
         })
         .on_conflict(
             OnConflict::columns([Url, AudioLanguage, MaxFileSize])
-                .update_columns([Title, Description])
+                .update_columns([SourceId, SourceUrl, Title, Description, Uploader])
                 .to_owned(),
         )
         .exec_with_returning(self.conn)

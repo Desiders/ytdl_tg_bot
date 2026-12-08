@@ -15,6 +15,8 @@ message Section {
 }
 
 message MediaInfoRequest {
+  reserved 7;
+
   string url = 1;
   string audio_language = 2;
   Range playlist_range = 3;
@@ -22,8 +24,6 @@ message MediaInfoRequest {
   uint64 max_file_size = 5;
   // Lists video and audio variants for one item without returning download payloads.
   bool list_formats = 6;
-  // Resolves an exact native ID for the requested media type.
-  optional string format_id = 7;
 }
 
 message MediaFormatEntry {
@@ -83,6 +83,19 @@ message DownloadRequest {
   string audio_ext = 5;
   optional Section section = 6;
   uint64 max_file_size = 7;
+  // Resolves the selected format from fresh source metadata instead of using raw_info_json.
+  ExactFormat exact_format = 8;
+}
+
+message ExactFormat {
+  string media_id = 1;
+  string ext = 2;
+  optional int64 width = 3;
+  optional int64 height = 4;
+  optional double fps = 5;
+  optional string vcodec = 6;
+  optional string acodec = 7;
+  optional double abr = 8;
 }
 
 message PushCookieRequest {

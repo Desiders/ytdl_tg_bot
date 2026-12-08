@@ -938,10 +938,13 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let media = CachedMedia {
         id: Uuid::now_v7(),
         url: "https://source.example.test/video".into(),
+        source_id: "synthetic-video".into(),
+        source_url: "https://source.example.test/canonical/video".into(),
         audio_language: String::new(),
         max_file_size: 1_000_000,
         title: Some("Synthetic video".into()),
         description: Some("Synthetic description".into()),
+        uploader: Some("Synthetic uploader".into()),
         formats: vec![
             CachedMediaFormat {
                 id: 0,
@@ -1029,7 +1032,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
     assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
     assert!(menu.contains("WEBM · opus · 128 kbps"));
-    assert!(menu.contains("Choose one format to download."));
     assert!(!menu.contains("◉") && !menu.contains("[Download"));
     let action = menu
         .split_whitespace()
@@ -1087,20 +1089,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .await
         .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.contains("◉ [WEBM · opus · 128 kbps"));
-    assert_eq!(menu.matches("◉").count(), 1);
-    interactor
-        .execute(SelectInput {
-            data: &choose_audio,
-            ..input(CHAT_ID)
-        })
-        .await
-        .unwrap();
-    let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.contains("◉ [WEBM · opus · 128 kbps") && menu.contains("[Download"));
     assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    assert!(cache.get(CHAT_ID, session).await.unwrap().unwrap().job.selected_format.is_none());
+    assert!(cache.get(CHAT_ID, session).await.unwrap().unwrap().job.selected_media.is_none());
 
     let confirm_video = SelectFormat {
         action: Action::Confirm(video),
@@ -1134,7 +1126,14 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap()
         .job;
     assert_eq!(job.media_type, MediaType::Audio);
-    assert_eq!(job.selected_format, SelectedFormat::new(&media.formats[2].format, MediaType::Audio));
+    let selected = job.selected_media.as_ref().unwrap();
+    assert_eq!(selected.source_id, media.source_id);
+    assert_eq!(selected.source_url.as_str(), media.source_url);
+    assert_eq!(selected.uploader, media.uploader);
+    assert_eq!(
+        Some(&selected.format),
+        SelectedFormat::new(&media.formats[2].format, MediaType::Audio).as_ref()
+    );
     assert_eq!(job.progress_message_id, Some(3));
     assert!(matches!(
         job.target,
@@ -1196,7 +1195,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .job;
     assert_eq!(reordered_job.media_type, MediaType::Video);
     assert_eq!(
-        reordered_job.selected_format,
+        reordered_job.selected_media.map(|media| media.format),
         SelectedFormat::new(&media.formats[1].format, MediaType::Video)
     );
 

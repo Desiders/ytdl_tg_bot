@@ -10,6 +10,10 @@ pub struct Model {
     pub id: Uuid,
     #[sea_orm(column_type = "Text", unique_key = "idx_media_source")]
     pub url: String,
+    #[sea_orm(column_type = "Text")]
+    pub source_id: String,
+    #[sea_orm(column_type = "Text")]
+    pub source_url: String,
     #[sea_orm(unique_key = "idx_media_source")]
     pub audio_language: String,
     #[sea_orm(unique_key = "idx_media_source")]
@@ -18,6 +22,8 @@ pub struct Model {
     pub title: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub uploader: Option<String>,
     #[sea_orm(has_many)]
     pub media_formats: HasMany<super::media_formats::Entity>,
 }

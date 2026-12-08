@@ -6,4 +6,4 @@ pub mod selected_format;
 
 pub use chat_type::ChatType;
 pub use media_type::MediaType;
-pub use selected_format::SelectedFormat;
+pub use selected_format::{SelectedFormat, SelectedMedia};

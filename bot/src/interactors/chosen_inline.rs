@@ -234,7 +234,7 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
-                    selected_format: None,
+                    selected_media: None,
                 })
                 .await
         }
@@ -527,7 +527,7 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
-                    selected_format: None,
+                    selected_media: None,
                 })
                 .await
         }
@@ -793,7 +793,7 @@ where
                     audio_language: &Language::default(),
                     sections: None,
                     overwrite_cache,
-                    selected_format: None,
+                    selected_media: None,
                 })
                 .await
         }

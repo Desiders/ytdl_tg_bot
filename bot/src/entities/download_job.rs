@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{ChatConfig, Params},
-    value_objects::{MediaType, SelectedFormat},
+    value_objects::{MediaType, SelectedMedia},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ pub struct DownloadJob {
     #[serde(default)]
     pub quiet: bool,
     #[serde(default)]
-    pub selected_format: Option<SelectedFormat>,
+    pub selected_media: Option<SelectedMedia>,
 }
 
 impl DownloadJob {
@@ -61,7 +61,7 @@ impl DownloadJob {
             base_text: None,
             auto: false,
             quiet: false,
-            selected_format: None,
+            selected_media: None,
         }
     }
 
@@ -103,10 +103,10 @@ mod tests {
         );
         let mut payload = serde_json::to_value(&job).unwrap();
         payload["attempts"] = 2.into();
-        payload.as_object_mut().unwrap().remove("selected_format");
+        payload.as_object_mut().unwrap().remove("selected_media");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
         assert_eq!(decoded.job_id, job.job_id);
-        assert!(decoded.selected_format.is_none());
+        assert!(decoded.selected_media.is_none());
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());
     }

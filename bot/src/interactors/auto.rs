@@ -497,7 +497,7 @@ async fn probe_video(
             audio_language,
             sections,
             overwrite_cache,
-            selected_format: None,
+            selected_media: None,
         })
         .await
         .ok()?
@@ -525,7 +525,7 @@ async fn probe_audio(
             audio_language,
             sections,
             overwrite_cache,
-            selected_format: None,
+            selected_media: None,
         })
         .await
         .ok()?
@@ -551,7 +551,7 @@ async fn probe_photo(
             audio_language: &Language::default(),
             sections: None,
             overwrite_cache,
-            selected_format: None,
+            selected_media: None,
         })
         .await
         .ok()?;
@@ -565,7 +565,7 @@ pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
 
 // Video when any uncached format has dimensions or a video container ext (generic/snapsave often
 //  omits width), or when every entry was already cached as video.
-fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFormat, RawMediaWithFormat)>)]) -> bool {
+fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)]) -> bool {
     if uncached.iter().any(|(_, formats)| {
         formats
             .iter()
@@ -580,7 +580,7 @@ fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFo
 //  format with the link's ext, or `unknown_video` when that ext is missing or unknown, and the
 //  `b*` audio fallback selects it, so a direct image link passed as audio and then failed in `ffprobe`.
 //  https://github.com/yt-dlp/yt-dlp/blob/7fd74d10097833ebce0cb162e0ccf7825de9b768/yt_dlp/extractor/generic.py#L901-L914
-fn has_audio_stream(uncached: &[(Media, Vec<(MediaFormat, RawMediaWithFormat)>)]) -> bool {
+fn has_audio_stream(uncached: &[(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)]) -> bool {
     uncached.is_empty()
         || uncached.iter().any(|(_, formats)| {
             formats
@@ -717,7 +717,7 @@ where
                     chat_cfg: input.chat_cfg,
                     link_is_visible: input.link_is_visible,
                     prefetched,
-                    selected_format: None,
+                    selected_media: None,
                     progress_message_id: None,
                 })
                 .await
@@ -735,7 +735,7 @@ where
                     progress_message_id: None,
                     base_text: None,
                     prefetched,
-                    selected_format: None,
+                    selected_media: None,
                 })
                 .await
                 .map(super::DownloadResult::sent_message),
@@ -782,7 +782,7 @@ mod tests {
     use super::has_audio_stream;
     use crate::entities::{Media, MediaFormat, RawMediaWithFormat};
 
-    fn entry(ext: &str) -> (Media, Vec<(MediaFormat, RawMediaWithFormat)>) {
+    fn entry(ext: &str) -> (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>) {
         let media = Media {
             description: None,
             id: "0".into(),
@@ -810,7 +810,7 @@ mod tests {
             aspect_ratio: None,
             filesize_approx: None,
         };
-        (media, vec![(format, "{}".into())])
+        (media, vec![(format, Some(serde_json::json!({}).to_string()))])
     }
 
     #[test]

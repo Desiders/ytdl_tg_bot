@@ -26,7 +26,7 @@ use crate::{
         send_media,
     },
     utils::{prefixed, ErrorFormatter},
-    value_objects::SelectedFormat,
+    value_objects::SelectedMedia,
 };
 
 pub struct Download<Messenger> {
@@ -80,7 +80,7 @@ pub struct DownloadInput<'a> {
     pub progress_message_id: Option<i64>,
     pub base_text: Option<&'a str>,
     pub prefetched: Option<GetMediaByURLKind>,
-    pub selected_format: Option<&'a SelectedFormat>,
+    pub selected_media: Option<&'a SelectedMedia>,
 }
 
 impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
@@ -190,7 +190,7 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
-                        selected_format: input.selected_format,
+                        selected_media: input.selected_media,
                     })
                     .await
             }
@@ -235,9 +235,10 @@ where
                 let (cached_len, uncached_len) = (cached.len(), uncached.len());
                 let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
                 downloaded_playlist.extend(cached);
+                let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
                 for (position, (media, formats)) in uncached.into_iter().enumerate() {
                     let (download_input, mut err_receiver, mut progress_receiver) =
-                        media::DownloadMediaInput::new_with_progress(input.url, &media, sections.as_ref(), formats);
+                        media::DownloadMediaInput::new_with_progress(download_url, &media, sections.as_ref(), formats);
                     let download_res = progress::with_optional_updates(self.media_downloader.execute(download_input), async {
                         while let Some(progress_str) = progress_receiver.recv().await {
                             if progress::is_downloading_with_progress(
@@ -274,6 +275,7 @@ where
                             });
                             continue;
                         }
+                        Err(media::DownloadMediaErrorKind::FormatUnavailable) => return Ok(DownloadResult::FormatUnavailable),
                         Err(err) => {
                             error!(%err, "Download error");
                             candidate_errs.push(html_quote(self.error_formatter.format(&err).as_ref()));
@@ -285,7 +287,7 @@ where
                         }
                     };
 
-                    if input.selected_format.is_some() && format.ext != media::AUDIO_EXT {
+                    if input.selected_media.is_some() && format.ext != media::AUDIO_EXT {
                         failed_media.push(progress::FailedMedia {
                             webpage_url: media.webpage_url.clone(),
                             errs: vec![t!("format.selected_unavailable", locale = locale.as_str()).into_owned()],
@@ -345,7 +347,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            format_key: input.selected_format.map(SelectedFormat::cache_key),
+                            format_key: input.selected_media.map(SelectedMedia::cache_key),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -415,11 +417,6 @@ where
                     Some(TextFormat::Html),
                 )
                 .await;
-            }
-            Err(get_media::GetMediaByURLErrorKind::GetInfo(get_media::GetInfoErrorKind::FormatUnavailable))
-                if input.selected_format.is_some() =>
-            {
-                return Ok(DownloadResult::FormatUnavailable)
             }
             Err(err) => {
                 error!(err = %self.error_formatter.format(&err), "Get error");

@@ -25,7 +25,7 @@ use crate::{
     utils::ErrorFormatter,
     value_objects::{
         format::{Action, Choice, SelectFormat},
-        MediaType, SelectedFormat,
+        MediaType, SelectedFormat, SelectedMedia,
     },
 };
 
@@ -190,6 +190,8 @@ where
             )
             .with_progress_reuse(message_id, None),
             media_id: media.id,
+            source_id: media.source_id.clone(),
+            source_url: media.source_url.clone(),
         };
         if let Err(err) = self.cache.set(input.chat_id, &session, &selection).await {
             error!(%err, "Save format selection error");
@@ -284,8 +286,8 @@ where
         }
 
         let media = match self.media_cache.get_by_id(selection.media_id).await {
-            Ok(Some(media)) => media,
-            Ok(None) => {
+            Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
+            Ok(_) => {
                 if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_none() {
                     return Ok(());
                 }
@@ -325,11 +327,23 @@ where
         let Some((media_type, selected_format)) = choice else {
             return self.edit(&input, &render(&media, session, None, None, locale)).await;
         };
+        let selected_media = if let Some(format) = selected_format {
+            Some(SelectedMedia {
+                source_id: media.source_id,
+                source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
+                title: media.title,
+                description: media.description,
+                uploader: media.uploader,
+                format,
+            })
+        } else {
+            None
+        };
         let Some(mut selection) = self.cache.take(input.user_id, session).await.map_err(HandlerError::new)? else {
             return Ok(());
         };
         selection.job.media_type = media_type;
-        selection.job.selected_format = selected_format;
+        selection.job.selected_media = selected_media;
         if let Err(err) = self.queue.enqueue(&selection.job).await {
             error!(%err, "Enqueue format download error");
             if let Some(url) = &selection.job.url {
@@ -416,6 +430,9 @@ fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, ma
         return None;
     }
     let entry = response.entries.into_iter().next()?;
+    if entry.id.trim().is_empty() {
+        return None;
+    }
     let mut ids = HashSet::new();
     let mut formats = vec![];
     for format in entry.formats {
@@ -436,13 +453,19 @@ fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, ma
     if formats.is_empty() {
         return None;
     }
+    let source_url = Url::parse(&entry.webpage_url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"));
     Some(CachedMedia {
         id: Uuid::now_v7(),
         url: url.to_string(),
+        source_id: entry.id,
+        source_url: source_url.as_ref().unwrap_or(url).to_string(),
         audio_language: audio_language.to_owned(),
         max_file_size,
         title: entry.title,
         description: entry.description,
+        uploader: entry.uploader,
         formats,
     })
 }

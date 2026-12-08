@@ -1,11 +1,7 @@
 use std::{convert::Infallible, sync::Arc};
 
-use proto::{
-    downloader::{MediaInfoRequest, MediaInfoResponse},
-    FORMAT_UNAVAILABLE,
-};
+use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
-use tonic::Code;
 use tracing::{debug, info, instrument, warn};
 use url::Url;
 
@@ -26,13 +22,11 @@ use crate::{
         yt_toolkit::{get_video_info, search_video, GetVideoInfoErrorKind, SearchVideoErrorKind},
     },
     utils::UrlCleaner,
-    value_objects::{MediaType, SelectedFormat},
+    value_objects::{MediaType, SelectedMedia},
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum GetInfoErrorKind {
-    #[error("Selected format is unavailable")]
-    FormatUnavailable,
     #[error(transparent)]
     Client(#[from] ClientGetMediaInfoErrorKind),
     #[error(transparent)]
@@ -61,14 +55,14 @@ pub struct GetMediaByURLInput<'a> {
     pub audio_language: &'a Language,
     pub sections: Option<&'a Sections>,
     pub overwrite_cache: bool,
-    pub selected_format: Option<&'a SelectedFormat>,
+    pub selected_media: Option<&'a SelectedMedia>,
 }
 
 pub enum GetMediaByURLKind {
     SingleCached(String, Option<String>),
     Playlist {
         cached: Vec<MediaInPlaylist>,
-        uncached: Vec<(Media, Vec<(MediaFormat, RawMediaWithFormat)>)>,
+        uncached: Vec<(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)>,
     },
     Empty,
 }
@@ -119,7 +113,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetVideoByURL {
             audio_language,
             sections,
             overwrite_cache,
-            selected_format,
+            selected_media,
         }: GetMediaByURLInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
@@ -135,7 +129,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetVideoByURL {
             MediaType::Video,
             "video",
             &**self.tx_manager,
-            selected_format,
+            selected_media,
         )
         .await
     }
@@ -173,7 +167,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetAudioByURL {
             audio_language,
             sections,
             overwrite_cache,
-            selected_format,
+            selected_media,
         }: GetMediaByURLInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
@@ -189,7 +183,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetAudioByURL {
             MediaType::Audio,
             "audio",
             &**self.tx_manager,
-            selected_format,
+            selected_media,
         )
         .await
     }
@@ -227,7 +221,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetPhotoByURL {
             audio_language,
             sections,
             overwrite_cache,
-            selected_format,
+            selected_media,
         }: GetMediaByURLInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
@@ -243,7 +237,7 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetPhotoByURL {
             MediaType::Photo,
             "photo",
             &**self.tx_manager,
-            selected_format,
+            selected_media,
         )
         .await
     }
@@ -321,8 +315,56 @@ async fn get_media_by_url(
     media_type: MediaType,
     media_type_str: &str,
     tx_manager: &dyn TxManager,
-    selected_format: Option<&SelectedFormat>,
+    selected_media: Option<&SelectedMedia>,
 ) -> Result<GetMediaByURLKind, GetMediaByURLErrorKind> {
+    let reader = tx_manager.downloaded_media_reader();
+    let (start, end) = sections.map(|sections| (sections.start, sections.end)).unwrap_or_default();
+    if let Some(selected) = selected_media {
+        let mut media = Media {
+            id: selected.source_id.clone(),
+            display_id: None,
+            description: selected.description.clone(),
+            webpage_url: selected.source_url.clone(),
+            direct_url: None,
+            title: selected.title.clone(),
+            language: audio_language.language.clone(),
+            uploader: selected.uploader.clone(),
+            duration: None,
+            playlist_index: 1,
+            thumbnail: None,
+            thumbnails: vec![],
+        };
+        media.clean_webpage_url(url_cleaner);
+        if !overwrite_cache {
+            if let Some(DownloadedMedia { file_id, description, .. }) = reader
+                .get(
+                    &media.id,
+                    media.webpage_url.host_str(),
+                    audio_language.language.as_deref(),
+                    media_type,
+                    start,
+                    end,
+                    Some(&selected.cache_key()),
+                )
+                .await?
+            {
+                return Ok(GetMediaByURLKind::Playlist {
+                    cached: vec![MediaInPlaylist {
+                        file_id,
+                        description: description.or(media.description),
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    }],
+                    uncached: vec![],
+                });
+            }
+        }
+        return Ok(GetMediaByURLKind::Playlist {
+            cached: vec![],
+            uncached: vec![(media, vec![((&selected.format).into(), None)])],
+        });
+    }
+
     // A photo post is an album by default: with no explicit `items=`, request every image up to the
     // playlist cap (the single-element default would otherwise return only the first photo).
     let request_range = if matches!(media_type, MediaType::Photo) && playlist_range.is_default() {
@@ -335,7 +377,7 @@ async fn get_media_by_url(
     // sources first, then run the normal pipeline against those URLs. Non-DRM links are unchanged.
     // An album/playlist resolves to several URLs; the `items` range selects among them, like it
     // selects entries of a regular playlist on the node.
-    let resolved_urls = if matches!(media_type, MediaType::Audio) && selected_format.is_none() {
+    let resolved_urls = if matches!(media_type, MediaType::Audio) {
         resolve_to_drm_free(router, url)
             .await?
             .map(|urls| select_by_range(urls, *playlist_range))
@@ -354,18 +396,8 @@ async fn get_media_by_url(
     let domain = single_resolved.map_or(domain, |url: &Url| url.domain());
     let cache_search = single_resolved.map_or(cache_search, Url::as_str);
 
-    let format_key = selected_format.map(SelectedFormat::cache_key);
-    let reader = tx_manager.downloaded_media_reader();
     let is_single_media = playlist_range.is_single_element();
-    let (start, end) = if let Some(sections) = sections {
-        (sections.start, sections.end)
-    } else {
-        let val = Sections::default();
-        (val.start, val.end)
-    };
-
-    // A selected format is looked up only after the downloader confirms the media ID.
-    if is_single_media && !overwrite_cache && selected_format.is_none() {
+    if is_single_media && !overwrite_cache {
         if let Some(media) = reader
             .get(
                 cache_search,
@@ -387,11 +419,6 @@ async fn get_media_by_url(
 
     let map_get_info_err = |err| match GetInfoErrorKind::from(err) {
         GetInfoErrorKind::Client(ClientGetMediaInfoErrorKind::NodeUnavailable) => GetMediaByURLErrorKind::NodeUnavailable,
-        GetInfoErrorKind::Client(ClientGetMediaInfoErrorKind::Rpc(status))
-            if status.code() == Code::NotFound && status.message() == FORMAT_UNAVAILABLE =>
-        {
-            GetMediaByURLErrorKind::GetInfo(GetInfoErrorKind::FormatUnavailable)
-        }
         err => GetMediaByURLErrorKind::GetInfo(err),
     };
     let response = match resolved_urls.as_deref() {
@@ -433,14 +460,13 @@ async fn get_media_by_url(
                 playlist_range: Some(request_range.into()),
                 media_type: media_type_str.to_owned(),
                 max_file_size: router.max_file_size(),
-                format_id: selected_format.map(|format| format.format_id.clone()),
                 ..Default::default()
             },
         )
         .await
         .map_err(map_get_info_err)?,
     };
-    let playlist = playlist_from_response(response, media_type_str, selected_format)?;
+    let playlist = playlist_from_response(response)?;
     let playlist_len = playlist.inner.len();
 
     let mut cached = vec![];
@@ -450,15 +476,7 @@ async fn get_media_by_url(
         let domain = media.webpage_url.host_str();
         if !overwrite_cache {
             if let Some(DownloadedMedia { file_id, description, .. }) = reader
-                .get(
-                    &media.id,
-                    domain,
-                    audio_language.language.as_deref(),
-                    media_type,
-                    start,
-                    end,
-                    format_key.as_deref(),
-                )
+                .get(&media.id, domain, audio_language.language.as_deref(), media_type, start, end, None)
                 .await?
             {
                 cached.push(MediaInPlaylist {
@@ -470,7 +488,7 @@ async fn get_media_by_url(
                 continue;
             }
         }
-        uncached.push((media, formats));
+        uncached.push((media, formats.into_iter().map(|(format, raw)| (format, Some(raw))).collect()));
     }
 
     if playlist_len == 0 {
@@ -498,20 +516,7 @@ fn select_by_range(urls: Vec<Url>, range: Range) -> Vec<Url> {
 }
 
 #[allow(clippy::result_large_err)]
-fn playlist_from_response(
-    response: MediaInfoResponse,
-    media_type: &str,
-    selected_format: Option<&SelectedFormat>,
-) -> Result<Playlist, GetInfoErrorKind> {
-    if selected_format.is_some() {
-        if !response.format_selection_supported {
-            return Err(GetInfoErrorKind::InvalidResponse("Format selection is unsupported".into()));
-        }
-        if !matches!(response.entries.as_slice(), [entry] if entry.formats.len() == 1) {
-            return Err(GetInfoErrorKind::FormatUnavailable);
-        }
-    }
-
+fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetInfoErrorKind> {
     let inner = response
         .entries
         .into_iter()
@@ -544,12 +549,7 @@ fn playlist_from_response(
                             .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?
                     };
 
-                    let same_type = format.media_type == media_type;
-                    let media_format = format.into();
-                    if selected_format.is_some_and(|selected| raw.is_empty() || !same_type || !selected.matches_source(&media_format)) {
-                        return Err(GetInfoErrorKind::FormatUnavailable);
-                    }
-                    Ok((media_format, raw))
+                    Ok((format.into(), raw))
                 })
                 .collect::<Result<_, GetInfoErrorKind>>()?;
             Ok::<_, GetInfoErrorKind>((media, formats))
@@ -571,114 +571,7 @@ fn merge_info_json(shared: &str, format: &str) -> Result<String, serde_json::Err
 mod tests {
     use proto::downloader::{MediaEntry, MediaFormatEntry, MediaInfoResponse};
 
-    use super::{playlist_from_response, GetInfoErrorKind};
-    use crate::value_objects::{MediaType, SelectedFormat};
-
-    fn format_response(format: MediaFormatEntry) -> MediaInfoResponse {
-        MediaInfoResponse {
-            entries: vec![MediaEntry {
-                id: "synthetic".into(),
-                webpage_url: "https://source.example.test/media".into(),
-                playlist_index: 1,
-                formats: vec![format],
-                ..Default::default()
-            }],
-            format_selection_supported: true,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn exact_video_rejects_unsupported_nodes_and_altered_formats() {
-        let format = MediaFormatEntry {
-            format_id: "video1+audio1".into(),
-            ext: "mp4".into(),
-            width: Some(1276),
-            height: Some(718),
-            fps: Some(59.94),
-            vcodec: Some("avc1".into()),
-            acodec: Some("aac".into()),
-            media_type: "video".into(),
-            raw_info_json: serde_json::json!({"format_id": "video1+audio1"}).to_string(),
-            ..Default::default()
-        };
-        let selected = SelectedFormat::new(&format.clone().into(), MediaType::Video).unwrap();
-        let response = format_response(format.clone());
-        assert!(playlist_from_response(response.clone(), "video", Some(&selected)).is_ok());
-        assert!(playlist_from_response(
-            MediaInfoResponse {
-                format_selection_supported: false,
-                ..response
-            },
-            "video",
-            Some(&selected),
-        )
-        .is_err());
-
-        for changed in [
-            MediaFormatEntry {
-                width: Some(640),
-                height: Some(360),
-                ..format.clone()
-            },
-            MediaFormatEntry {
-                fps: Some(30.0),
-                ..format.clone()
-            },
-            MediaFormatEntry {
-                format_id: "video2+audio2".into(),
-                ..format.clone()
-            },
-            MediaFormatEntry {
-                ext: "webm".into(),
-                ..format.clone()
-            },
-            MediaFormatEntry {
-                vcodec: Some("vp9".into()),
-                ..format.clone()
-            },
-            MediaFormatEntry {
-                acodec: Some("opus".into()),
-                ..format.clone()
-            },
-        ] {
-            assert!(matches!(
-                playlist_from_response(format_response(changed), "video", Some(&selected)),
-                Err(GetInfoErrorKind::FormatUnavailable),
-            ));
-        }
-    }
-
-    #[test]
-    fn exact_audio_compares_bitrate_and_separates_cache_keys() {
-        let format = MediaFormatEntry {
-            format_id: "audio1".into(),
-            ext: "webm".into(),
-            acodec: Some("opus".into()),
-            abr: Some(80.0),
-            media_type: "audio".into(),
-            raw_info_json: serde_json::json!({"format_id": "audio1"}).to_string(),
-            ..Default::default()
-        };
-        let selected = SelectedFormat::new(&format.clone().into(), MediaType::Audio).unwrap();
-        let response = format_response(format.clone());
-        assert!(playlist_from_response(response.clone(), "audio", Some(&selected)).is_ok());
-        assert!(matches!(
-            playlist_from_response(response, "video", Some(&selected)),
-            Err(GetInfoErrorKind::FormatUnavailable),
-        ));
-
-        let changed = MediaFormatEntry {
-            abr: Some(160.0),
-            ..format
-        };
-        let other = SelectedFormat::new(&changed.clone().into(), MediaType::Audio).unwrap();
-        assert_ne!(selected.cache_key(), other.cache_key());
-        assert!(matches!(
-            playlist_from_response(format_response(changed), "audio", Some(&selected)),
-            Err(GetInfoErrorKind::FormatUnavailable),
-        ));
-    }
+    use super::playlist_from_response;
 
     #[test]
     fn merges_shared_info_json_into_each_format() {
@@ -699,7 +592,7 @@ mod tests {
             ..Default::default()
         };
 
-        let playlist = playlist_from_response(response, "video", None).unwrap();
+        let playlist = playlist_from_response(response).unwrap();
 
         assert_eq!(
             playlist.inner[0].1[0].1,
@@ -725,7 +618,7 @@ mod tests {
             ..Default::default()
         };
 
-        let playlist = playlist_from_response(response, "video", None).unwrap();
+        let playlist = playlist_from_response(response).unwrap();
 
         assert_eq!(playlist.inner[0].1[0].1, r#"{"id":"id", "format_id":"1"}"#);
     }

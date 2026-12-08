@@ -6,10 +6,13 @@ use crate::{entities::MediaFormat, value_objects::MediaType};
 pub struct CachedMedia {
     pub id: Uuid,
     pub url: String,
+    pub source_id: String,
+    pub source_url: String,
     pub audio_language: String,
     pub max_file_size: i64,
     pub title: Option<String>,
     pub description: Option<String>,
+    pub uploader: Option<String>,
     pub formats: Vec<CachedMediaFormat>,
 }
 

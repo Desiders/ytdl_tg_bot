@@ -227,10 +227,13 @@ mod tests {
         let media = CachedMedia {
             id: Uuid::nil(),
             url: "https://source.example".to_owned(),
+            source_id: "synthetic-media".to_owned(),
+            source_url: "https://source.example/media".to_owned(),
             audio_language: String::new(),
             max_file_size: 1_000_000,
             title: Some("Synthetic media".to_owned()),
             description: None,
+            uploader: None,
             formats,
         };
         let session = "synthetic-session";

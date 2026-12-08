@@ -1,6 +1,25 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use url::Url;
 
 use crate::{entities::MediaFormat, value_objects::MediaType};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelectedMedia {
+    pub source_id: String,
+    pub source_url: Url,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub uploader: Option<String>,
+    pub format: SelectedFormat,
+}
+
+impl SelectedMedia {
+    pub fn cache_key(&self) -> String {
+        let payload = serde_json::to_vec(&(&self.source_url, &self.format)).expect("Can serialize a selected source and format");
+        format!("{:x}", Sha256::digest(payload))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SelectedFormat {
@@ -40,15 +59,25 @@ impl SelectedFormat {
         }
     }
 
-    pub fn matches_source(&self, format: &MediaFormat) -> bool {
-        *self == Self::from_media_format(format)
-    }
-
     pub fn matches_video_output(&self, format: &MediaFormat) -> bool {
         self.ext == format.ext && self.width == format.width && self.height == format.height
     }
+}
 
-    pub fn cache_key(&self) -> String {
-        serde_json::to_string(self).expect("Can serialize a selected format")
+impl From<&SelectedFormat> for MediaFormat {
+    fn from(format: &SelectedFormat) -> Self {
+        Self {
+            format_id: format.format_id.clone(),
+            format_note: None,
+            ext: format.ext.clone(),
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            vcodec: format.vcodec.clone(),
+            acodec: format.acodec.clone(),
+            abr: format.abr,
+            aspect_ratio: None,
+            filesize_approx: None,
+        }
     }
 }

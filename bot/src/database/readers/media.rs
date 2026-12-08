@@ -35,10 +35,13 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
         Ok(Some(CachedMedia {
             id: row.id,
             url: row.url,
+            source_id: row.source_id,
+            source_url: row.source_url,
             audio_language: row.audio_language,
             max_file_size: row.max_file_size,
             title: row.title,
             description: row.description,
+            uploader: row.uploader,
             formats: formats
                 .into_iter()
                 .map(|format| CachedMediaFormat {

@@ -408,7 +408,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
                         prefetched: None,
-                        selected_format: job.selected_format.as_ref(),
+                        selected_media: job.selected_media.as_ref(),
                         progress_message_id: job.progress_message_id,
                     }))
                     .await?
@@ -426,7 +426,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         progress_message_id: job.progress_message_id,
                         base_text: job.base_text.as_deref(),
                         prefetched: None,
-                        selected_format: job.selected_format.as_ref(),
+                        selected_media: job.selected_media.as_ref(),
                     }))
                     .await?
                 }

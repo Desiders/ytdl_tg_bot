@@ -17,6 +17,8 @@ const CACHE_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct FormatSelection {
     pub job: DownloadJob,
     pub media_id: Uuid,
+    pub source_id: String,
+    pub source_url: String,
 }
 
 pub struct FormatSelectionCache {

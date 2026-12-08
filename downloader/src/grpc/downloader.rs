@@ -11,8 +11,8 @@ use std::{
 
 use futures_util::{stream, StreamExt as _};
 use proto::downloader::{
-    download_chunk::Payload, downloader_server::Downloader, DownloadChunk, DownloadMeta, DownloadRequest, MediaEntry, MediaFormatEntry,
-    MediaInfoRequest, MediaInfoResponse, PostEntry, Section,
+    download_chunk::Payload, downloader_server::Downloader, DownloadChunk, DownloadMeta, DownloadRequest, ExactFormat, MediaEntry,
+    MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, PostEntry, Section,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -95,13 +95,8 @@ impl DownloaderService {
         let cookie = self.cookies.get_path_by_optional_host(host.as_ref());
         let has_cookie = cookie.is_some();
 
-        let format_id = request.format_id.as_deref();
-        let format_selection = request.list_formats || format_id.is_some();
-        if request.list_formats && (format_id.is_some() || !request.media_type.is_empty()) {
-            return Err(Status::invalid_argument("A format list cannot specify a media type or format ID"));
-        }
-        if format_id.is_some_and(|id| id.trim().is_empty() || !matches!(request.media_type.as_str(), "video" | "audio")) {
-            return Err(Status::invalid_argument("Invalid format selection"));
+        if request.list_formats && !request.media_type.is_empty() {
+            return Err(Status::invalid_argument("A format list cannot specify a media type"));
         }
 
         if request.media_type == "post" {
@@ -121,19 +116,18 @@ impl DownloaderService {
         let audio_language = parse_language(&request.audio_language);
         let allow_playlist = !playlist_range.is_single_element();
         let effective_max_file_size = resolve_max_file_size(request.max_file_size, self.yt_dlp_cfg.max_file_size);
-        if format_selection && allow_playlist {
-            return Err(Status::invalid_argument("Format selection requires a single media item"));
+        if request.list_formats && allow_playlist {
+            return Err(Status::invalid_argument("A format list requires a single media item"));
         }
-        // A catalog and a later exact download must resolve the same source, including for audio.
-        let kind = match (format_selection, request.media_type.as_str()) {
-            (false, "audio") => MediaKind::Audio,
-            (false, "photo") => MediaKind::Photo,
+        let kind = match request.media_type.as_str() {
+            "audio" => MediaKind::Audio,
+            "photo" => MediaKind::Photo,
             _ => MediaKind::Video,
         };
         // Cookie-free Instagram/Facebook prefer snapsave CDN URLs. Resolver failures use the
         // original URL with native extraction; domain replacements apply when snapsave is not
         // applicable. `snapsave_url` is set when we override `webpage_url`.
-        let snapsave_applicable = !format_selection && !has_cookie && self.snapsave.is_supported(&url);
+        let snapsave_applicable = !request.list_formats && !has_cookie && self.snapsave.is_supported(&url);
         let snapsave_outcome = if snapsave_applicable {
             self.snapsave.resolve(&url, kind).await
         } else {
@@ -208,8 +202,6 @@ impl DownloaderService {
             } else {
                 let selection = if request.list_formats {
                     FormatSelection::List
-                } else if let Some(format_id) = format_id {
-                    FormatSelection::Exact(format_id)
                 } else {
                     FormatSelection::Default(parse_format_strategy(&request.media_type, &request.audio_language)?)
                 };
@@ -272,14 +264,7 @@ impl DownloaderService {
         );
 
         let mut response = map_playlist_response(playlist, effective_max_file_size, request.list_formats)?;
-        if format_id.is_some() {
-            for entry in &mut response.entries {
-                for format in &mut entry.formats {
-                    format.media_type.clone_from(&request.media_type);
-                }
-            }
-        }
-        response.format_selection_supported = format_selection;
+        response.format_selection_supported = request.list_formats;
         Ok(Response::new(response))
     }
 
@@ -355,7 +340,16 @@ impl DownloaderService {
             let started_at = Instant::now();
             let deadline = started_at + Duration::from_secs(DOWNLOAD_TASK_TIMEOUT_SECS);
             let stream = async {
-                let result = stream_download(request, yt_dlp_cfg, yt_pot_provider_cfg, user_agents, cookies, tx, guard.clone()).await;
+                let result = stream_download(
+                    request,
+                    yt_dlp_cfg.as_ref(),
+                    yt_pot_provider_cfg.as_ref(),
+                    user_agents.as_ref(),
+                    cookies.as_ref(),
+                    tx,
+                    guard.clone(),
+                )
+                .await;
                 drop(guard);
                 result
             };
@@ -433,10 +427,10 @@ async fn run_download(
 
 async fn stream_download(
     request: DownloadRequest,
-    yt_dlp_cfg: Arc<YtDlpConfig>,
-    yt_pot_provider_cfg: Arc<YtPotProviderConfig>,
-    user_agents: Arc<UserAgentResolver>,
-    cookies: Arc<Cookies>,
+    yt_dlp_cfg: &YtDlpConfig,
+    yt_pot_provider_cfg: &YtPotProviderConfig,
+    user_agents: &UserAgentResolver,
+    cookies: &Cookies,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
@@ -446,8 +440,38 @@ async fn stream_download(
     let host = url.host();
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
+    let user_agent = user_agents.resolve(&url);
+    let raw_info_json = if let Some(exact_format) = request.exact_format.as_ref() {
+        if request.format_id.trim().is_empty()
+            || exact_format.media_id.trim().is_empty()
+            || exact_format.ext.trim().is_empty()
+            || !matches!(request.media_type.as_str(), "audio" | "video")
+        {
+            return Err(Status::invalid_argument("Invalid format selection"));
+        }
+        resolve_exact_format(
+            &url,
+            &request.format_id,
+            exact_format,
+            effective_max_file_size,
+            yt_dlp_cfg,
+            yt_pot_provider_cfg,
+            cookie.as_deref(),
+            user_agent,
+        )
+        .await?
+    } else {
+        request.raw_info_json
+    };
     let media_with_format: MediaWithFormat =
-        serde_json::from_str(&request.raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid info file error: {err}")))?;
+        serde_json::from_str(&raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid info file error: {err}")))?;
+    if request.exact_format.is_some() {
+        let expected_host = url.host_str().map(|host| host.trim_start_matches("www."));
+        let actual_host = media_with_format.webpage_url.host_str().map(|host| host.trim_start_matches("www."));
+        if expected_host != actual_host {
+            return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+        }
+    }
     let media = Media::from(media_with_format.clone());
     if media_with_format.direct_fetch {
         let direct_url = media_with_format
@@ -493,15 +517,15 @@ async fn stream_download(
         return stream_piped_download(
             &url,
             &request.format_id,
-            &request.raw_info_json,
+            &raw_info_json,
             &media,
             &format,
             ext,
             effective_max_file_size,
-            yt_dlp_cfg.as_ref(),
-            yt_pot_provider_cfg.as_ref(),
+            yt_dlp_cfg,
+            yt_pot_provider_cfg,
             cookie.as_deref(),
-            user_agents.resolve(&url),
+            user_agent,
             tx,
         )
         .await;
@@ -510,7 +534,7 @@ async fn stream_download(
     let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
     let output_dir_path = temp_dir.path();
     let info_file_path = output_dir_path.join("media.info.json");
-    fs::write(&info_file_path, &request.raw_info_json).map_err(|err| Status::internal(format!("Info file error: {err}")))?;
+    fs::write(&info_file_path, &raw_info_json).map_err(|err| Status::internal(format!("Info file error: {err}")))?;
 
     let media_file_path = output_dir_path.join(format!("media.{ext}"));
     let thumb_file_path = output_dir_path.join("media.jpg");
@@ -538,11 +562,11 @@ async fn stream_download(
         effective_max_file_size,
         output_dir_path,
         &info_file_path,
-        yt_dlp_cfg.as_ref(),
+        yt_dlp_cfg,
         &yt_pot_provider_cfg.url,
         DOWNLOAD_TIMEOUT_SECS,
         cookie.as_deref(),
-        user_agents.resolve(&url),
+        user_agent,
         Some(&progress_tx),
     ));
 
@@ -602,6 +626,52 @@ async fn stream_download(
     stream_media_to_client(&url, &media_file_path, file_size, &tx).await?;
     drop(temp_dir);
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_exact_format(
+    url: &Url,
+    format_id: &str,
+    expected: &ExactFormat,
+    max_file_size: u64,
+    yt_dlp_cfg: &YtDlpConfig,
+    yt_pot_provider_cfg: &YtPotProviderConfig,
+    cookie: Option<&Path>,
+    user_agent: Option<&str>,
+) -> Result<String, Status> {
+    let playlist = ytdl::get_media_info(
+        url.as_str(),
+        FormatSelection::Exact(format_id),
+        &Language::default(),
+        yt_dlp_cfg,
+        &yt_pot_provider_cfg.url,
+        &Range::default(),
+        false,
+        GET_INFO_TIMEOUT_SECS,
+        cookie,
+        user_agent,
+    )
+    .await?;
+    reject_active_livestreams(&playlist)?;
+
+    let unavailable = || Status::not_found(proto::FORMAT_UNAVAILABLE);
+    let [(media, formats)] = <[_; 1]>::try_from(playlist.inner).map_err(|_| unavailable())?;
+    let [(format, raw_info_json)] = <[_; 1]>::try_from(formats).map_err(|_| unavailable())?;
+    let actual = ExactFormat {
+        media_id: media.id,
+        ext: format.ext,
+        width: format.width,
+        height: format.height,
+        fps: format.fps.filter(|fps| fps.is_finite() && *fps > 0.0),
+        vcodec: format.vcodec,
+        acodec: format.acodec,
+        abr: format.abr.filter(|abr| abr.is_finite() && *abr > 0.0),
+    };
+    if expected != &actual || format.format_id != format_id || format.filesize_approx.is_some_and(|size| size > max_file_size) {
+        return Err(unavailable());
+    }
+
+    Ok(raw_info_json)
 }
 
 // Stream a single progressive format with no intermediate file: yt-dlp writes the media to stdout
@@ -1660,30 +1730,106 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn missing_selected_format_has_a_known_metadata_failure() {
-        use proto::{
-            downloader::{MediaInfoRequest, Range},
-            FORMAT_UNAVAILABLE,
-        };
-        use tonic::Request;
-        let service = test_service("echo 'ERROR: Requested format is not available' >&2; exit 1", 1);
-        let error = service
-            .get_media_info_inner(Request::new(MediaInfoRequest {
-                url: "https://source.example.test/audio".into(),
-                media_type: "audio".into(),
-                playlist_range: Some(Range {
-                    start: 1,
-                    count: 1,
-                    step: 1,
-                }),
-                format_id: Some("audio1".into()),
+    fn exact_audio_request() -> tonic::Request<proto::downloader::DownloadRequest> {
+        tonic::Request::new(proto::downloader::DownloadRequest {
+            url: "https://source.example.test/audio".into(),
+            format_id: "audio1".into(),
+            media_type: "audio".into(),
+            exact_format: Some(proto::downloader::ExactFormat {
+                media_id: "synthetic".into(),
+                ext: "webm".into(),
+                vcodec: Some("none".into()),
+                acodec: Some("opus".into()),
+                abr: Some(128.0),
                 ..Default::default()
-            }))
-            .await
-            .unwrap_err();
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn missing_selected_format_has_a_known_terminal_failure() {
+        use tokio_stream::StreamExt as _;
+
+        let service = test_service("echo 'ERROR: Requested format is not available' >&2; exit 1", 1);
+        let mut stream = service.download_media_inner(exact_audio_request()).unwrap().into_inner();
+        let error = stream.next().await.unwrap().unwrap_err();
         assert_eq!(error.code(), Code::NotFound);
-        assert_eq!(error.message(), FORMAT_UNAVAILABLE);
+        assert_eq!(error.message(), proto::FORMAT_UNAVAILABLE);
+        assert_eq!(error.metadata().get(proto::TERMINAL_DOWNLOAD_STATUS_HEADER).unwrap(), "true");
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn exact_audio_download_validates_and_uses_fresh_source_info() {
+        use crate::config::YtDlpConfig;
+        use std::sync::Arc;
+        use tokio_stream::StreamExt as _;
+
+        let source = serde_json::json!({
+            "id": "synthetic", "webpage_url": "https://www.source.example.test/audio",
+            "format_id": "audio1", "ext": "webm", "vcodec": "none", "acodec": "opus",
+            "abr": 128, "filesize": 20, "duration": 12
+        });
+        let mut service = test_service("exit 1", 1);
+        service.yt_dlp_cfg = Arc::new(YtDlpConfig {
+            command: vec![
+                "python3".into(),
+                "-c".into(),
+                r#"
+import json
+import sys
+from pathlib import Path
+
+source, *args = sys.argv[1:]
+assert args[args.index("-f") + 1] == 'b*[format_id="audio1"]'
+if "--no-download" in args:
+    print(source)
+else:
+    info_path = Path(args[args.index("--load-info-json") + 1])
+    assert json.loads(info_path.read_text()) == json.loads(source)
+    assert args[args.index("--audio-format") + 1] == "m4a"
+    (Path(args[args.index("--paths") + 1]) / "media.m4a").write_bytes(b"synthetic audio")
+"#
+                .into(),
+                source.to_string().into(),
+            ],
+            max_file_size: 1024,
+            ..Default::default()
+        });
+        for (media_id, abr, max_file_size) in [("changed", 128.0, 0), ("synthetic", 129.0, 0), ("synthetic", 128.0, 10)] {
+            let mut request = exact_audio_request();
+            let exact = request.get_mut().exact_format.as_mut().unwrap();
+            exact.media_id = media_id.into();
+            exact.abr = Some(abr);
+            request.get_mut().max_file_size = max_file_size;
+
+            let mut stream = service.download_media_inner(request).unwrap().into_inner();
+            let error = stream.next().await.unwrap().unwrap_err();
+            assert_eq!(error.code(), Code::NotFound);
+            assert_eq!(error.message(), proto::FORMAT_UNAVAILABLE);
+        }
+
+        let mut request = exact_audio_request();
+        request.get_mut().url = "https://other.example.test/audio".into();
+        let mut stream = service.download_media_inner(request).unwrap().into_inner();
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.code(), Code::NotFound);
+        assert_eq!(error.message(), proto::FORMAT_UNAVAILABLE);
+
+        let mut request = exact_audio_request();
+        request.get_mut().raw_info_json = "stale payload".into();
+        let mut stream = service.download_media_inner(request).unwrap().into_inner();
+        let Some(Payload::Meta(meta)) = stream.next().await.unwrap().unwrap().payload else {
+            panic!("Expected exact audio metadata");
+        };
+        assert_eq!(meta.ext, "m4a");
+        assert_eq!(meta.duration, Some(12));
+        let Some(Payload::Data(data)) = stream.next().await.unwrap().unwrap().payload else {
+            panic!("Expected exact audio bytes");
+        };
+        assert_eq!(data, b"synthetic audio");
+        assert_eq!(stream.next().await.unwrap().unwrap().payload, Some(Payload::Complete(true)));
     }
 
     #[tokio::test]

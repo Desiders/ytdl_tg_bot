@@ -70,10 +70,13 @@ impl MigrationTrait for Migration {
                     .table(Media::Table)
                     .col(uuid(Media::Id).primary_key())
                     .col(text(Media::Url))
+                    .col(text(Media::SourceId))
+                    .col(text(Media::SourceUrl))
                     .col(string(Media::AudioLanguage))
                     .col(big_integer(Media::MaxFileSize))
                     .col(text_null(Media::Title))
                     .col(text_null(Media::Description))
+                    .col(text_null(Media::Uploader))
                     .index(
                         Index::create()
                             .name("idx_media_source")
@@ -222,10 +225,13 @@ enum Media {
     Table,
     Id,
     Url,
+    SourceId,
+    SourceUrl,
     AudioLanguage,
     MaxFileSize,
     Title,
     Description,
+    Uploader,
 }
 
 #[derive(DeriveIden)]

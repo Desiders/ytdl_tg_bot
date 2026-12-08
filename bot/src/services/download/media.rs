@@ -1,6 +1,9 @@
 use bytes::Bytes;
 use futures_util::Stream;
-use proto::downloader::{DownloadRequest, Section};
+use proto::{
+    downloader::{DownloadRequest, ExactFormat, Section},
+    FORMAT_UNAVAILABLE,
+};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -11,6 +14,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tokio::{sync::mpsc, time::Instant};
+use tonic::Code;
 use tracing::instrument;
 use url::Url;
 
@@ -25,19 +29,32 @@ pub const AUDIO_EXT: &str = "m4a";
 
 #[derive(thiserror::Error, Debug)]
 pub enum DownloadMediaErrorKind {
+    #[error("Selected format is unavailable")]
+    FormatUnavailable,
     #[error("Temp dir error: {0}")]
     TempDir(io::Error),
     #[error("Channel error: {0}")]
     Channel(#[from] mpsc::error::SendError<DownloadErrorKind>),
     #[error(transparent)]
-    Download(#[from] DownloadErrorKind),
+    Download(DownloadErrorKind),
+}
+
+impl From<DownloadErrorKind> for DownloadMediaErrorKind {
+    fn from(error: DownloadErrorKind) -> Self {
+        match error {
+            DownloadErrorKind::Rpc(status) if status.code() == Code::NotFound && status.message() == FORMAT_UNAVAILABLE => {
+                Self::FormatUnavailable
+            }
+            error => Self::Download(error),
+        }
+    }
 }
 
 pub struct DownloadMediaInput<'a> {
     url: &'a Url,
     media: &'a Media,
     sections: Option<&'a Sections>,
-    formats: Vec<(MediaFormat, RawMediaWithFormat)>,
+    formats: Vec<(MediaFormat, Option<RawMediaWithFormat>)>,
     err_sender: mpsc::UnboundedSender<DownloadErrorKind>,
     progress_sender: Option<mpsc::UnboundedSender<String>>,
 }
@@ -47,7 +64,7 @@ impl<'a> DownloadMediaInput<'a> {
         url: &'a Url,
         media: &'a Media,
         sections: Option<&'a Sections>,
-        formats: Vec<(MediaFormat, RawMediaWithFormat)>,
+        formats: Vec<(MediaFormat, Option<RawMediaWithFormat>)>,
     ) -> (Self, mpsc::UnboundedReceiver<DownloadErrorKind>, mpsc::UnboundedReceiver<String>) {
         let (err_sender, err_receiver) = mpsc::unbounded_channel();
         let (progress_sender, progress_receiver) = mpsc::unbounded_channel();
@@ -98,16 +115,8 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
         let mut deadline = Instant::now() + Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
         for (format, raw) in formats {
             let request = DownloadRequest {
-                url: url.as_str().to_owned(),
-                format_id: format.format_id.clone(),
-                raw_info_json: raw,
                 media_type: "video".to_owned(),
-                audio_ext: String::new(),
-                section: sections.map(|sections| Section {
-                    start: sections.start,
-                    end: sections.end,
-                }),
-                max_file_size: self.node_router.max_file_size(),
+                ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
             match prepare_download(
@@ -137,16 +146,11 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                     };
                     return Ok(Some((media_for_upload, format, duration)));
                 }
-                Err(err) => {
-                    if err.is_execution_uncertain() {
-                        return Err(err.into());
-                    }
-                    err_sender.send(err)?;
-                }
+                Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
+                Err(err) => return Err(err),
             }
         }
 
-        let _ = media;
         Ok(None)
     }
 }
@@ -183,16 +187,9 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
         let mut deadline = Instant::now() + Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
         for (format, raw) in formats {
             let request = DownloadRequest {
-                url: url.as_str().to_owned(),
-                format_id: format.format_id.clone(),
-                raw_info_json: raw,
                 media_type: "audio".to_owned(),
                 audio_ext: AUDIO_EXT.to_owned(),
-                section: sections.map(|sections| Section {
-                    start: sections.start,
-                    end: sections.end,
-                }),
-                max_file_size: self.node_router.max_file_size(),
+                ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
             match prepare_download(
@@ -222,16 +219,11 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                     };
                     return Ok(Some((media_for_upload, format, duration)));
                 }
-                Err(err) => {
-                    if err.is_execution_uncertain() {
-                        return Err(err.into());
-                    }
-                    err_sender.send(err)?;
-                }
+                Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
+                Err(err) => return Err(err),
             }
         }
 
-        let _ = media;
         Ok(None)
     }
 }
@@ -244,6 +236,38 @@ struct PreparedDownload {
     stream: MediaByteStream,
 }
 
+fn download_request(
+    url: &Url,
+    media_id: &str,
+    sections: Option<&Sections>,
+    format: &MediaFormat,
+    raw: Option<RawMediaWithFormat>,
+    max_file_size: u64,
+) -> DownloadRequest {
+    let exact_format = raw.is_none().then(|| ExactFormat {
+        media_id: media_id.to_owned(),
+        ext: format.ext.clone(),
+        width: format.width,
+        height: format.height,
+        fps: format.fps,
+        vcodec: format.vcodec.clone(),
+        acodec: format.acodec.clone(),
+        abr: format.abr,
+    });
+    DownloadRequest {
+        url: url.as_str().to_owned(),
+        format_id: format.format_id.clone(),
+        raw_info_json: raw.unwrap_or_default(),
+        section: sections.map(|sections| Section {
+            start: sections.start,
+            end: sections.end,
+        }),
+        max_file_size,
+        exact_format,
+        ..Default::default()
+    }
+}
+
 async fn prepare_download(
     node_router: &NodeRouter,
     domain: Option<&str>,
@@ -252,10 +276,10 @@ async fn prepare_download(
     base_format: &MediaFormat,
     progress_sender: Option<&mpsc::UnboundedSender<String>>,
     deadline: &mut Instant,
-) -> Result<PreparedDownload, DownloadErrorKind> {
+) -> Result<PreparedDownload, DownloadMediaErrorKind> {
     if Instant::now() >= *deadline {
         // Earlier format attempts have ended; no new RPC may begin after the budget.
-        return Err(DownloadErrorKind::MediaTimeout);
+        return Err(DownloadErrorKind::MediaTimeout.into());
     }
     // The node streams progress while downloading and only sends `Meta` once the download
     // succeeds, so this resolves only after a usable file exists. Forward the pre-`Meta`
