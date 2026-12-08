@@ -41,7 +41,7 @@ use url::Url;
 use super::{
     audio,
     auto::{AudioFulfiller, FulfillCtx},
-    chosen_inline, photo, post, test_support, video, DownloadResult, Interactor,
+    chosen_inline, photo, post, test_support, video, Interactor,
 };
 use crate::{
     config::Config,
@@ -481,7 +481,6 @@ impl Fixture {
                 })
                 .await
                 .unwrap()
-                .sent_message()
         } else if matches!(media_type, MediaType::Video) {
             let interactor = video::Download::new(
                 self.cfg.clone(),
@@ -513,7 +512,6 @@ impl Fixture {
                 })
                 .await
                 .unwrap()
-                .sent_message()
         } else {
             photo::Download::new(
                 self.cfg.clone(),
@@ -1470,9 +1468,14 @@ async fn missing_selected_format_returns_to_selection_before_upload() {
             selected_media: Some(&selected),
             progress_message_id: Some(2),
         })
-        .await
-        .unwrap();
-    assert!(matches!(result, DownloadResult::FormatUnavailable));
+        .await;
+    let Err(err) = result else {
+        panic!("Expected the downloader to report an unavailable format");
+    };
+    assert!(matches!(
+        err.downcast_ref::<media::DownloadMediaErrorKind>(),
+        Some(media::DownloadMediaErrorKind::FormatUnavailable)
+    ));
     let requests = fixture.state.download_requests.lock().unwrap();
     let [request] = requests.as_slice() else {
         panic!("Expected one download request");
@@ -1573,7 +1576,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             })
             .await
             .unwrap();
-        assert_eq!(result.sent_message().unwrap().message_id, message_id);
+        assert_eq!(result.unwrap().message_id, message_id);
     }
 
     let requests = fixture.state.download_requests.lock().unwrap();

@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{DownloadResult, Interactor},
+    interactors::Interactor,
     services::{
         download::media,
         downloaded_media,
@@ -22,7 +22,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{EditTarget, MessengerPort, TextFormat},
+        messenger::{EditTarget, MessengerPort, SentMessage, TextFormat},
         send_media,
     },
     utils::{prefixed, ErrorFormatter},
@@ -87,7 +87,7 @@ impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
 where
     Messenger: MessengerPort,
 {
-    type Output = DownloadResult;
+    type Output = Option<SentMessage>;
     type Err = HandlerError;
 
     #[instrument(skip_all, fields(message_id = input.message_id, url = input.url.as_str(), ?input.params))]
@@ -115,7 +115,7 @@ where
                 Ok(progress_message) => progress_message.message_id,
                 Err(err) => {
                     error!(err = %self.error_formatter.format(&err), "Send progress error");
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             },
         };
@@ -141,7 +141,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             },
             None => Range::default(),
@@ -166,7 +166,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             }),
             None => None,
@@ -275,7 +275,7 @@ where
                             });
                             continue;
                         }
-                        Err(media::DownloadMediaErrorKind::FormatUnavailable) => return Ok(DownloadResult::FormatUnavailable),
+                        Err(err @ media::DownloadMediaErrorKind::FormatUnavailable) => return Err(HandlerError::new(err)),
                         Err(err) => {
                             error!(%err, "Download error");
                             candidate_errs.push(html_quote(self.error_formatter.format(&err).as_ref()));
@@ -437,7 +437,7 @@ where
             }
         }
 
-        Ok(DownloadResult::Sent(sent_message))
+        Ok(sent_message)
     }
 }
 

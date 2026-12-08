@@ -706,39 +706,39 @@ where
 
         let description = prefetched.as_ref().and_then(GetMediaByURLKind::description);
         let sent_message = match media_type {
-            MediaType::Video => self
-                .video
-                .execute(super::video::DownloadInput {
-                    current_message: input.current_message,
-                    message_id: input.message_id,
-                    chat_id: input.chat_id,
-                    params: input.params,
-                    url: input.url,
-                    chat_cfg: input.chat_cfg,
-                    link_is_visible: input.link_is_visible,
-                    prefetched,
-                    selected_media: None,
-                    progress_message_id: None,
-                })
-                .await
-                .map(super::DownloadResult::sent_message),
-            MediaType::Audio => self
-                .audio
-                .execute(super::audio::DownloadInput {
-                    current_message: input.current_message,
-                    message_id: input.message_id,
-                    chat_id: input.chat_id,
-                    params: input.params,
-                    url: input.url,
-                    chat_cfg: input.chat_cfg,
-                    link_is_visible: input.link_is_visible,
-                    progress_message_id: None,
-                    base_text: None,
-                    prefetched,
-                    selected_media: None,
-                })
-                .await
-                .map(super::DownloadResult::sent_message),
+            MediaType::Video => {
+                self.video
+                    .execute(super::video::DownloadInput {
+                        current_message: input.current_message,
+                        message_id: input.message_id,
+                        chat_id: input.chat_id,
+                        params: input.params,
+                        url: input.url,
+                        chat_cfg: input.chat_cfg,
+                        link_is_visible: input.link_is_visible,
+                        prefetched,
+                        selected_media: None,
+                        progress_message_id: None,
+                    })
+                    .await
+            }
+            MediaType::Audio => {
+                self.audio
+                    .execute(super::audio::DownloadInput {
+                        current_message: input.current_message,
+                        message_id: input.message_id,
+                        chat_id: input.chat_id,
+                        params: input.params,
+                        url: input.url,
+                        chat_cfg: input.chat_cfg,
+                        link_is_visible: input.link_is_visible,
+                        progress_message_id: None,
+                        base_text: None,
+                        prefetched,
+                        selected_media: None,
+                    })
+                    .await
+            }
             MediaType::Photo => {
                 self.photo
                     .execute(super::photo::DownloadInput {

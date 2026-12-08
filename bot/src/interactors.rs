@@ -1,5 +1,3 @@
-use crate::services::messenger::SentMessage;
-
 mod base;
 #[cfg(test)]
 mod download_tests;
@@ -25,17 +23,3 @@ pub mod stats;
 pub mod video;
 
 pub(super) use base::Interactor;
-
-pub enum DownloadResult {
-    Sent(Option<SentMessage>),
-    FormatUnavailable,
-}
-
-impl DownloadResult {
-    pub fn sent_message(self) -> Option<SentMessage> {
-        match self {
-            Self::Sent(message) => message,
-            Self::FormatUnavailable => None,
-        }
-    }
-}

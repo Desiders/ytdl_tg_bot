@@ -14,7 +14,7 @@ use crate::{
     config::Config,
     entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto::FulfillCtx, DownloadResult, Interactor},
+    interactors::{auto::FulfillCtx, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -86,7 +86,7 @@ impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
 where
     Messenger: MessengerPort,
 {
-    type Output = DownloadResult;
+    type Output = Option<SentMessage>;
     type Err = HandlerError;
 
     #[instrument(skip_all, fields(message_id = input.message_id, url = input.url.as_str(), ?input.params))]
@@ -110,7 +110,7 @@ where
                 Ok(progress_message) => progress_message,
                 Err(err) => {
                     error!(err = %self.error_formatter.format(&err), "Send progress error");
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             };
             progress_message.message_id
@@ -136,7 +136,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             },
             None => Range::default(),
@@ -161,7 +161,7 @@ where
                         Some(TextFormat::Html),
                     )
                     .await;
-                    return Ok(DownloadResult::Sent(None));
+                    return Ok(None);
                 }
             }),
             None => None,
@@ -270,7 +270,7 @@ where
                             });
                             continue;
                         }
-                        Err(media::DownloadMediaErrorKind::FormatUnavailable) => return Ok(DownloadResult::FormatUnavailable),
+                        Err(err @ media::DownloadMediaErrorKind::FormatUnavailable) => return Err(HandlerError::new(err)),
                         Err(err) => {
                             error!(%err, "Download error");
                             candidate_errs.push(html_quote(self.error_formatter.format(&err).as_ref()));
@@ -435,7 +435,7 @@ where
             }
         }
 
-        Ok(DownloadResult::Sent(sent_message))
+        Ok(sent_message)
     }
 }
 

@@ -23,8 +23,9 @@ use crate::{
     config::{DomainsWithReactionsConfig, PROGRESS_REFRESH_INTERVAL_SECS},
     entities::{DownloadJob, JobTarget},
     handlers_utils::progress,
-    interactors::{audio, auto, chosen_inline, format, photo, post, video, DownloadResult, Interactor as _},
+    interactors::{audio, auto, chosen_inline, format, photo, post, video, Interactor as _},
     services::{
+        download::media::DownloadMediaErrorKind,
         messenger::{telegram::TelegramMessenger, MessengerError},
         node_router::NodeRouter,
         queue::{QueuedJob, RedisJobQueue},
@@ -411,7 +412,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         selected_media: job.selected_media.as_ref(),
                         progress_message_id: job.progress_message_id,
                     }))
-                    .await?
+                    .await
                 }
                 MediaType::Audio => {
                     let interactor = child.get::<audio::Download<TelegramMessenger>>().await.unwrap();
@@ -428,27 +429,31 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         prefetched: None,
                         selected_media: job.selected_media.as_ref(),
                     }))
-                    .await?
+                    .await
                 }
                 MediaType::Photo => {
                     let interactor = child.get::<photo::Download<TelegramMessenger>>().await.unwrap();
-                    DownloadResult::Sent(
-                        interactor
-                            .execute(photo::DownloadInput {
-                                current_message,
-                                message_id: *message_id,
-                                chat_id: *chat_id,
-                                params: &job.params,
-                                url,
-                                chat_cfg: &job.chat_cfg,
-                                link_is_visible: job.link_is_visible,
-                                prefetched: None,
-                            })
-                            .await?,
-                    )
+                    interactor
+                        .execute(photo::DownloadInput {
+                            current_message,
+                            message_id: *message_id,
+                            chat_id: *chat_id,
+                            params: &job.params,
+                            url,
+                            chat_cfg: &job.chat_cfg,
+                            link_is_visible: job.link_is_visible,
+                            prefetched: None,
+                        })
+                        .await
                 }
             };
-            if matches!(result, DownloadResult::FormatUnavailable) {
+            if let Err(err) = result {
+                if !matches!(
+                    err.downcast_ref::<DownloadMediaErrorKind>(),
+                    Some(DownloadMediaErrorKind::FormatUnavailable)
+                ) {
+                    return Err(err.into());
+                }
                 let menu = child.get::<format::Open<TelegramMessenger>>().await.unwrap();
                 Box::pin(menu.execute(format::OpenInput {
                     chat_id: *chat_id,
