@@ -1,6 +1,5 @@
 use froodi::Inject;
 use telers::{
-    callback_data::CallbackData as _,
     enums::ChatType,
     event::{telegram::HandlerResult, EventReturn},
     types::{CallbackQuery, Message},
@@ -11,9 +10,9 @@ use url::Url;
 
 use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
-    interactors::{format, Interactor as _},
-    services::messenger::{telegram::selected_menu_button, MessengerPort},
-    value_objects::format::{Action, SelectFormat},
+    interactors::{format, menu::Fsm, Interactor as _},
+    services::messenger::MessengerPort,
+    value_objects::format::SelectFormat,
 };
 
 #[instrument(skip_all)]
@@ -22,6 +21,7 @@ pub async fn open<Messenger>(
     params: Params,
     url: Option<Extension<Url>>,
     Extension(chat_cfg): Extension<ChatConfig>,
+    fsm: Fsm,
     Inject(interactor): Inject<format::Open<Messenger>>,
 ) -> HandlerResult
 where
@@ -37,6 +37,7 @@ where
             url: url.as_ref().map(|url| &url.0),
             params: &params,
             chat_cfg: &chat_cfg,
+            fsm: &fsm,
         })
         .await?;
     Ok(EventReturn::Finish)
@@ -47,6 +48,7 @@ pub async fn select<Messenger>(
     query: CallbackQuery,
     data: SelectFormat,
     Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
+    fsm: Fsm,
     Inject(interactor): Inject<format::Select<Messenger>>,
 ) -> HandlerResult
 where
@@ -58,13 +60,6 @@ where
     let Some(chat_cfg) = chat_cfg else {
         return Ok(EventReturn::Finish);
     };
-    let current_choice = selected_menu_button(message)
-        .and_then(|value| SelectFormat::unpack(value).ok())
-        .filter(|selected| selected.session == data.session)
-        .and_then(|selected| match selected.action {
-            Action::Choose(choice) => Some(choice),
-            _ => None,
-        });
     interactor
         .execute(format::SelectInput {
             chat_id: message.chat().id(),
@@ -72,8 +67,8 @@ where
             message_id: message.message_id(),
             callback_id: &query.id,
             data: &data,
-            current_choice,
             locale: chat_cfg.locale(),
+            fsm: &fsm,
         })
         .await?;
     Ok(EventReturn::Finish)

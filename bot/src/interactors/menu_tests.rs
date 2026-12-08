@@ -917,8 +917,7 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
         entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
-        interactors::format::{Open, OpenInput, Select, SelectInput},
-        services::format_selection_cache::FormatSelectionCache,
+        interactors::format::{Open, OpenInput, Select, SelectInput, FORMAT_FSM_DESTINY},
         value_objects::{
             format::{Action, Choice, SelectFormat},
             MediaType, SelectedFormat,
@@ -931,7 +930,12 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let db = Fixture::new(&[]).await;
     let fixture = &db._redis;
     fixture.queue.ensure_group().await.unwrap();
-    let cache = Arc::new(FormatSelectionCache::new(fixture.connection()));
+    let storage = MemoryStorage::new();
+    let fsm = Fsm::new(
+        storage.clone(),
+        StorageKey::new(1, CHAT_ID, CHAT_ID, None, None).destiny(FORMAT_FSM_DESTINY),
+    );
+    let other_fsm = Fsm::new(storage, StorageKey::new(1, 2, 2, None, None).destiny(FORMAT_FSM_DESTINY));
     let events = Arc::new(Mutex::new(vec![]));
     let messenger = Arc::new(RecordingMessenger(events.clone(), Arc::new(Mutex::new(None))));
     let media = CachedMedia {
@@ -1004,34 +1008,36 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let opener = Arc::new(Open::new(
         messenger.clone(),
         test_support::router(1),
-        cache.clone(),
+        Arc::new(tokio::sync::Mutex::new(())),
         db.tx_manager.clone(),
         db.formatter.clone(),
     ));
-    let interactor = Select::new(
-        messenger,
-        cache.clone(),
-        db.tx_manager.clone(),
-        opener.clone(),
-        fixture.queue.clone(),
-    );
+    let interactor = Select::new(messenger, db.tx_manager.clone(), opener.clone(), fixture.queue.clone());
     let url = media.url.parse().unwrap();
     let chat_cfg = ChatConfig::new(CHAT_ID, false, "en".into());
-    timeout(
-        Duration::from_secs(5),
-        opener.execute(OpenInput {
-            chat_id: CHAT_ID,
-            message_id: 10,
-            is_private: true,
-            progress_message_id: None,
-            force_refresh: false,
-            url: Some(&url),
-            params: &Params::default(),
-            chat_cfg: &chat_cfg,
-        }),
-    )
+    let params = Params::default();
+    let open_input = || OpenInput {
+        chat_id: CHAT_ID,
+        message_id: 10,
+        is_private: true,
+        progress_message_id: None,
+        force_refresh: false,
+        url: Some(&url),
+        params: &params,
+        chat_cfg: &chat_cfg,
+        fsm: &fsm,
+    };
+    timeout(Duration::from_secs(5), async {
+        opener
+            .execute(OpenInput {
+                progress_message_id: Some(2),
+                ..open_input()
+            })
+            .await
+            .unwrap();
+        opener.execute(open_input()).await.unwrap();
+    })
     .await
-    .unwrap()
     .unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.starts_with("edit rich "));
@@ -1040,89 +1046,64 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
     assert!(menu.contains("WEBM · opus · 128 kbps"));
     assert!(!menu.contains("◉") && !menu.contains("[Download"));
-    let action = menu
-        .split_whitespace()
-        .find_map(|part| SelectFormat::unpack(part.strip_suffix(']')?).ok())
-        .unwrap();
-    let session = &action.session;
-    let selection = cache.get(CHAT_ID, session).await.unwrap().unwrap();
-    let cache_key = format!("tg:format:{CHAT_ID}:{session}");
-    let ttl: i64 = redis::cmd("TTL")
-        .arg(&cache_key)
-        .query_async(&mut fixture.connection())
-        .await
-        .unwrap();
-    assert!(ttl > 0 && ttl <= 900);
-
     let video = Choice::Format(media.formats[1].id);
     let audio = Choice::Format(media.formats[2].id);
-    let data = SelectFormat {
-        session: session.clone(),
-        action: Action::Confirm(audio),
-    };
-    let input = |user_id| SelectInput {
-        chat_id: user_id,
-        user_id,
+    assert!(menu
+        .split_whitespace()
+        .filter_map(|part| SelectFormat::unpack(part.strip_suffix(']')?).ok())
+        .any(|data| data.action == Action::Choose(video)));
+    let input = |data| SelectInput {
+        chat_id: CHAT_ID,
+        user_id: CHAT_ID,
         message_id: 3,
         callback_id: CALLBACK_ID,
-        data: &data,
-        current_choice: Some(audio),
+        data,
         locale: Locale::En,
+        fsm: &fsm,
     };
     let choose_video = SelectFormat {
         action: Action::Choose(video),
-        ..data.clone()
     };
-    interactor
-        .execute(SelectInput {
-            data: &choose_video,
-            current_choice: None,
-            ..input(CHAT_ID)
-        })
-        .await
-        .unwrap();
+    interactor.execute(input(&choose_video)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.contains("◉ [WEBM · vp9") && menu.contains("[Download"));
     let choose_audio = SelectFormat {
         action: Action::Choose(audio),
-        ..data.clone()
     };
-    interactor
-        .execute(SelectInput {
-            data: &choose_audio,
-            current_choice: Some(video),
-            ..input(CHAT_ID)
-        })
-        .await
-        .unwrap();
+    interactor.execute(input(&choose_audio)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.contains("◉ [WEBM · opus · 128 kbps") && menu.contains("[Download"));
     assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    assert!(cache.get(CHAT_ID, session).await.unwrap().unwrap().job.selected_media.is_none());
 
     let confirm_video = SelectFormat {
         action: Action::Confirm(video),
-        ..data.clone()
+    };
+    interactor.execute(input(&confirm_video)).await.unwrap();
+    assert!(events.lock().unwrap().last().unwrap().contains("selected format"));
+    let confirm_audio = SelectFormat {
+        action: Action::Confirm(audio),
     };
     interactor
         .execute(SelectInput {
-            data: &confirm_video,
-            ..input(CHAT_ID)
+            message_id: 2,
+            ..input(&confirm_audio)
         })
         .await
         .unwrap();
-    assert!(events.lock().unwrap().last().unwrap().contains("selected format"));
+    assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     interactor
         .execute(SelectInput {
-            message_id: 20,
-            ..input(CHAT_ID)
+            chat_id: 2,
+            user_id: 2,
+            fsm: &other_fsm,
+            ..input(&confirm_audio)
         })
         .await
         .unwrap();
-    interactor.execute(input(2)).await.unwrap();
+    assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    let (first, second) = tokio::join!(interactor.execute(input(CHAT_ID)), interactor.execute(input(CHAT_ID)));
+    let (first, second) = tokio::join!(interactor.execute(input(&confirm_audio)), interactor.execute(input(&confirm_audio)));
     first.unwrap();
     second.unwrap();
     let job = fixture
@@ -1150,32 +1131,15 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         }
     ));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
-    assert!(cache.get(CHAT_ID, session).await.unwrap().is_none());
 
-    cache.set(CHAT_ID, session, &selection).await.unwrap();
-    let cancel = SelectFormat {
-        action: Action::Cancel,
-        ..data.clone()
-    };
-    interactor
-        .execute(SelectInput {
-            data: &cancel,
-            ..input(CHAT_ID)
-        })
-        .await
-        .unwrap();
-    assert!(cache.get(CHAT_ID, session).await.unwrap().is_none());
-    assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
-
-    cache.set(CHAT_ID, session, &selection).await.unwrap();
-    let _: () = redis::cmd("PEXPIRE")
-        .arg(&cache_key)
-        .arg(0)
-        .query_async(&mut fixture.connection())
-        .await
-        .unwrap();
-    interactor.execute(input(CHAT_ID)).await.unwrap();
+    opener.execute(open_input()).await.unwrap();
+    interactor.execute(input(&choose_audio)).await.unwrap();
+    let cancel = SelectFormat { action: Action::Cancel };
+    interactor.execute(input(&cancel)).await.unwrap();
+    assert!(events.lock().unwrap().last().unwrap().contains("Cancelled"));
+    interactor.execute(input(&confirm_audio)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
+    assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
     let cached = db
         .tx_manager
         .media_reader()
@@ -1186,7 +1150,8 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert_eq!(cached.description.as_deref(), Some("Synthetic description"));
     assert_eq!(cached.formats[1].format.acodec.as_deref(), Some("opus"));
 
-    cache.set(CHAT_ID, session, &selection).await.unwrap();
+    opener.execute(open_input()).await.unwrap();
+    interactor.execute(input(&choose_video)).await.unwrap();
     let mut refreshed = cached;
     refreshed.formats.swap(0, 1);
     refreshed.formats[0].format.filesize_approx = Some(2000);
@@ -1195,12 +1160,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     tx.commit().await.unwrap();
     assert_eq!(refreshed.id, media.id);
     assert_eq!(refreshed.formats[0].id, media.formats[1].id);
-    let video_input = || SelectInput {
-        data: &confirm_video,
-        current_choice: Some(video),
-        ..input(CHAT_ID)
-    };
-    interactor.execute(video_input()).await.unwrap();
+    interactor.execute(input(&confirm_video)).await.unwrap();
     let reordered_job = fixture
         .queue
         .read_next(&mut fixture.connection(), "test")
@@ -1214,7 +1174,8 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         SelectedFormat::new(&media.formats[1].format, MediaType::Video)
     );
 
-    cache.set(CHAT_ID, session, &selection).await.unwrap();
+    opener.execute(open_input()).await.unwrap();
+    interactor.execute(input(&choose_video)).await.unwrap();
     let mut changed = refreshed;
     changed.title = None;
     changed.formats[0].format.fps = Some(30.0);
@@ -1223,10 +1184,9 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     tx.commit().await.unwrap();
     assert_ne!(changed.formats[0].id, media.formats[1].id);
     assert!(db.tx_manager.media_reader().get(media.id).await.unwrap().unwrap().title.is_none());
-    interactor.execute(video_input()).await.unwrap();
+    interactor.execute(input(&confirm_video)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("◉"));
     assert!(!menu.contains("Synthetic video"));
-    assert!(cache.get(CHAT_ID, session).await.unwrap().is_some());
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
 }

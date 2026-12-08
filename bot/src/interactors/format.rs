@@ -2,8 +2,10 @@ use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
 
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
-use telers::errors::HandlerError;
-use tokio::time::timeout;
+use serde::{Deserialize, Serialize};
+use telers::{errors::HandlerError, State};
+use time::OffsetDateTime;
+use tokio::{sync::Mutex, time::timeout};
 use tonic::Code;
 use tracing::{error, instrument};
 use url::Url;
@@ -13,10 +15,9 @@ use crate::{
     database::TxManager,
     entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
     handlers_utils::progress,
-    interactors::Interactor,
+    interactors::{menu::Fsm, Interactor},
     locale::Locale,
     services::{
-        format_selection_cache::{FormatSelection, FormatSelectionCache},
         messenger::{
             format::render, AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat,
         },
@@ -30,10 +31,44 @@ use crate::{
     },
 };
 
+pub const FORMAT_FSM_DESTINY: &str = "format";
+const SELECTION_KEY: &str = "selection";
+const SELECTION_TTL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, State)]
+enum FormatState {
+    Choosing,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FormatSelection {
+    job: DownloadJob,
+    media_id: Uuid,
+    source_id: String,
+    source_url: String,
+    choice: Option<Choice>,
+    expires_at: OffsetDateTime,
+}
+
+impl FormatSelection {
+    async fn read(fsm: &Fsm) -> Result<Option<Self>, HandlerError> {
+        fsm.get_value::<_, String>(SELECTION_KEY)
+            .await?
+            .map(|value| serde_json::from_str(&value).map_err(HandlerError::new))
+            .transpose()
+    }
+
+    async fn save(&self, fsm: &Fsm) -> Result<(), HandlerError> {
+        let value = serde_json::to_string(self).map_err(HandlerError::new)?;
+        fsm.set_value(SELECTION_KEY, value).await?;
+        Ok(())
+    }
+}
+
 pub struct Open<Messenger> {
     messenger: Arc<Messenger>,
     node_router: Arc<NodeRouter>,
-    cache: Arc<FormatSelectionCache>,
+    updates: Arc<Mutex<()>>,
     tx_manager: Arc<Box<dyn TxManager>>,
     error_formatter: Arc<ErrorFormatter>,
 }
@@ -43,14 +78,14 @@ impl<Messenger> Open<Messenger> {
     pub const fn new(
         messenger: Arc<Messenger>,
         node_router: Arc<NodeRouter>,
-        cache: Arc<FormatSelectionCache>,
+        updates: Arc<Mutex<()>>,
         tx_manager: Arc<Box<dyn TxManager>>,
         error_formatter: Arc<ErrorFormatter>,
     ) -> Self {
         Self {
             messenger,
             node_router,
-            cache,
+            updates,
             tx_manager,
             error_formatter,
         }
@@ -115,6 +150,7 @@ pub struct OpenInput<'a> {
     pub url: Option<&'a Url>,
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
+    pub fsm: &'a Fsm,
 }
 
 impl<Messenger> Interactor<OpenInput<'_>> for &Open<Messenger>
@@ -189,7 +225,7 @@ where
                 return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
             }
         };
-        let session = Uuid::now_v7().simple().to_string();
+        let now = OffsetDateTime::now_utc();
         let selection = FormatSelection {
             job: DownloadJob::new(
                 MediaType::Video,
@@ -206,12 +242,23 @@ where
             media_id: media.id,
             source_id: media.source_id.clone(),
             source_url: media.source_url.clone(),
+            choice: None,
+            expires_at: now + SELECTION_TTL,
         };
-        if let Err(err) = self.cache.set(input.chat_id, &session, &selection).await {
-            error!(%err, "Save format selection error");
-            return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
+        {
+            let updates = self.updates.lock().await;
+            if FormatSelection::read(input.fsm)
+                .await?
+                .is_some_and(|active| active.expires_at > now && active.job.progress_message_id.is_some_and(|id| id > message_id))
+            {
+                drop(updates);
+                return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.expired", url, locale).await;
+            }
+            input.fsm.finish().await?;
+            selection.save(input.fsm).await?;
+            input.fsm.set_state(FormatState::Choosing).await?;
         }
-        let blocks = render(&media, &session, None, None, locale);
+        let blocks = render(&media, None, None, locale);
         self.messenger
             .edit_rich_menu(EditRichMenuRequest {
                 chat_id: input.chat_id,
@@ -225,7 +272,6 @@ where
 
 pub struct Select<Messenger> {
     messenger: Arc<Messenger>,
-    cache: Arc<FormatSelectionCache>,
     tx_manager: Arc<Box<dyn TxManager>>,
     open: Arc<Open<Messenger>>,
     queue: Arc<RedisJobQueue>,
@@ -235,14 +281,12 @@ impl<Messenger> Select<Messenger> {
     #[must_use]
     pub const fn new(
         messenger: Arc<Messenger>,
-        cache: Arc<FormatSelectionCache>,
         tx_manager: Arc<Box<dyn TxManager>>,
         open: Arc<Open<Messenger>>,
         queue: Arc<RedisJobQueue>,
     ) -> Self {
         Self {
             messenger,
-            cache,
             tx_manager,
             open,
             queue,
@@ -256,8 +300,8 @@ pub struct SelectInput<'a> {
     pub message_id: i64,
     pub callback_id: &'a str,
     pub data: &'a SelectFormat,
-    pub current_choice: Option<Choice>,
     pub locale: Locale,
+    pub fsm: &'a Fsm,
 }
 
 impl<Messenger> Interactor<SelectInput<'_>> for &Select<Messenger>
@@ -272,39 +316,45 @@ where
         if input.chat_id != input.user_id {
             return Ok(());
         }
-        let session = &input.data.session;
-        let selection = match self.cache.get(input.user_id, session).await {
-            Ok(Some(selection)) if selection.job.progress_message_id == Some(input.message_id) => selection,
-            Ok(_) => return self.answer(&input, Some("format.expired")).await,
-            Err(err) => {
-                error!(%err, "Read format selection error");
-                return self.answer(&input, Some("format.error")).await;
-            }
+        // Telers handles each update in a separate task. Keep the FSM read and transition together.
+        let updates = self.open.updates.lock().await;
+        let Some(mut selection) = FormatSelection::read(input.fsm)
+            .await?
+            .filter(|selection| selection.job.progress_message_id == Some(input.message_id))
+        else {
+            drop(updates);
+            return self.answer(&input, Some("format.expired")).await;
         };
+        if selection.expires_at <= OffsetDateTime::now_utc() {
+            input.fsm.finish().await?;
+            drop(updates);
+            return self.answer(&input, Some("format.expired")).await;
+        }
         if let Action::Confirm(choice) = input.data.action {
-            if input.current_choice != Some(choice) {
+            if selection.choice != Some(choice) {
+                drop(updates);
                 return self.answer(&input, Some("format.choice_changed")).await;
             }
         }
-        let _ = self.answer(&input, None).await;
         let locale = selection.job.chat_cfg.locale();
         if input.data.action == Action::Cancel {
-            if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_some() {
-                self.edit(
+            input.fsm.finish().await?;
+            drop(updates);
+            let _ = self.answer(&input, None).await;
+            return self
+                .edit(
                     &input,
                     &[RichBlock::Paragraph(t!("format.cancelled", locale = locale.as_str()).into_owned())],
                 )
-                .await?;
-            }
-            return Ok(());
+                .await;
         }
 
         let media = match self.tx_manager.media_reader().get(selection.media_id).await {
             Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
             Ok(_) => {
-                if self.cache.take(input.user_id, session).await.map_err(HandlerError::new)?.is_none() {
-                    return Ok(());
-                }
+                input.fsm.finish().await?;
+                drop(updates);
+                let _ = self.answer(&input, None).await;
                 let JobTarget::Command { message_id, .. } = selection.job.target else {
                     return Ok(());
                 };
@@ -319,60 +369,62 @@ where
                         url: selection.job.url.as_ref(),
                         params: &selection.job.params,
                         chat_cfg: &selection.job.chat_cfg,
+                        fsm: input.fsm,
                     })
                     .await;
             }
             Err(err) => {
                 error!(%err, "Read cached media error");
-                return Ok(());
+                drop(updates);
+                return self.answer(&input, Some("format.error")).await;
             }
         };
-        let choice = match input.data.action {
-            Action::Choose(choice) => {
-                let selected = resolve_choice(&media, choice).is_some().then_some(choice);
-                return self.edit(&input, &render(&media, session, None, selected, locale)).await;
+        let (page, choice) = match input.data.action {
+            Action::Choose(choice) => (None, resolve_choice(&media, choice).is_some().then_some(choice)),
+            Action::Page(page) => (Some(page), None),
+            Action::Confirm(choice) => {
+                if let Some((media_type, format)) = resolve_choice(&media, choice) {
+                    selection.job.media_type = media_type;
+                    selection.job.selected_media = if let Some(format) = format {
+                        Some(SelectedMedia {
+                            source_id: media.source_id,
+                            source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
+                            title: media.title,
+                            description: media.description,
+                            uploader: media.uploader,
+                            format,
+                        })
+                    } else {
+                        None
+                    };
+                    input.fsm.finish().await?;
+                    drop(updates);
+                    let _ = self.answer(&input, None).await;
+                    if let Err(err) = self.queue.enqueue(&selection.job).await {
+                        error!(%err, "Enqueue format download error");
+                        if let Some(url) = &selection.job.url {
+                            edit_notice(
+                                self.messenger.as_ref(),
+                                input.chat_id,
+                                input.message_id,
+                                "download.error_queue",
+                                url,
+                                locale,
+                            )
+                            .await?;
+                        }
+                    }
+                    return Ok(());
+                }
+                (None, None)
             }
-            Action::Page(page) => {
-                return self.edit(&input, &render(&media, session, Some(page), None, locale)).await;
-            }
-            Action::Confirm(choice) => resolve_choice(&media, choice),
             Action::Cancel => return Ok(()),
         };
-        let Some((media_type, selected_format)) = choice else {
-            return self.edit(&input, &render(&media, session, None, None, locale)).await;
-        };
-        let selected_media = if let Some(format) = selected_format {
-            Some(SelectedMedia {
-                source_id: media.source_id,
-                source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
-                title: media.title,
-                description: media.description,
-                uploader: media.uploader,
-                format,
-            })
-        } else {
-            None
-        };
-        let Some(mut selection) = self.cache.take(input.user_id, session).await.map_err(HandlerError::new)? else {
-            return Ok(());
-        };
-        selection.job.media_type = media_type;
-        selection.job.selected_media = selected_media;
-        if let Err(err) = self.queue.enqueue(&selection.job).await {
-            error!(%err, "Enqueue format download error");
-            if let Some(url) = &selection.job.url {
-                edit_notice(
-                    self.messenger.as_ref(),
-                    input.chat_id,
-                    input.message_id,
-                    "download.error_queue",
-                    url,
-                    locale,
-                )
-                .await?;
-            }
-        }
-        Ok(())
+        selection.choice = choice;
+        selection.save(input.fsm).await?;
+        drop(updates);
+        let _ = self.answer(&input, None).await;
+        self.edit(&input, &render(&media, page, choice, locale)).await
     }
 }
 

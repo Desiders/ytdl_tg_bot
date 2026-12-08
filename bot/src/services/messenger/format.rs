@@ -17,7 +17,7 @@ use crate::{
 const VIDEO_PAGE_SIZE: usize = 16;
 const AUDIO_PAGE_SIZE: usize = 8;
 
-pub fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
+pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
     let mut video = media
         .formats
         .iter()
@@ -71,42 +71,34 @@ pub fn render(media: &CachedMedia, session: &str, page: Option<u16>, selected: O
     let best = t!("format.best", locale = locale);
     if !video.is_empty() {
         blocks.push(RichBlock::Heading(t!("format.video", locale = locale).into_owned()));
-        blocks.push(choice(best.to_string(), session, Choice::BestVideo, selected));
+        blocks.push(choice(best.to_string(), Choice::BestVideo, selected));
         for group in video_page.chunk_by(|(first, _), (second, _)| first == second) {
             let ((width, height), _) = group[0];
             blocks.push(RichBlock::Details {
                 summary: format!("{width}×{height}"),
                 is_open: group.iter().any(|(_, entry)| selected == Some(Choice::Format(entry.id))),
-                blocks: group.iter().map(|(_, entry)| format_choice(entry, session, selected)).collect(),
+                blocks: group.iter().map(|(_, entry)| format_choice(entry, selected)).collect(),
             });
         }
     }
     if !audio.is_empty() {
         blocks.push(RichBlock::Heading(t!("format.audio", locale = locale).into_owned()));
         blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
-        blocks.push(choice(best.into_owned(), session, Choice::BestAudio, selected));
-        blocks.extend(audio_page.iter().map(|entry| format_choice(entry, session, selected)));
+        blocks.push(choice(best.into_owned(), Choice::BestAudio, selected));
+        blocks.extend(audio_page.iter().map(|entry| format_choice(entry, selected)));
     }
 
-    blocks.extend(controls(session, page, last_page, selected, locale));
+    blocks.extend(controls(page, last_page, selected, locale));
     blocks
 }
 
-fn controls(session: &str, page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
+fn controls(page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
     let mut pages = vec![];
     if page > 0 {
-        pages.push(button(
-            t!("format.previous", locale = locale).into_owned(),
-            session,
-            Action::Page(page - 1),
-        ));
+        pages.push(button(t!("format.previous", locale = locale).into_owned(), Action::Page(page - 1)));
     }
     if page < last_page {
-        pages.push(button(
-            t!("format.next", locale = locale).into_owned(),
-            session,
-            Action::Page(page + 1),
-        ));
+        pages.push(button(t!("format.next", locale = locale).into_owned(), Action::Page(page + 1)));
     }
     let mut blocks = vec![];
     if !pages.is_empty() {
@@ -114,18 +106,14 @@ fn controls(session: &str, page: u16, last_page: u16, selected: Option<Choice>, 
     }
     let mut actions = vec![];
     if let Some(choice) = selected {
-        actions.push(button(
-            t!("format.confirm", locale = locale).into_owned(),
-            session,
-            Action::Confirm(choice),
-        ));
+        actions.push(button(t!("format.confirm", locale = locale).into_owned(), Action::Confirm(choice)));
     }
-    actions.push(button(t!("format.cancel", locale = locale).into_owned(), session, Action::Cancel));
+    actions.push(button(t!("format.cancel", locale = locale).into_owned(), Action::Cancel));
     blocks.push(RichBlock::Buttons(actions));
     blocks
 }
 
-fn format_choice(entry: &CachedMediaFormat, session: &str, selected: Option<Choice>) -> RichBlock {
+fn format_choice(entry: &CachedMediaFormat, selected: Option<Choice>) -> RichBlock {
     let format = &entry.format;
     let mut label = format.ext.to_uppercase();
     match entry.media_type {
@@ -153,26 +141,19 @@ fn format_choice(entry: &CachedMediaFormat, session: &str, selected: Option<Choi
     if let Some(size) = format.filesize_approx {
         let _ = write!(label, " · ≈{} MB", size.div_ceil(1024 * 1024));
     }
-    choice(label.chars().take(96).collect(), session, Choice::Format(entry.id), selected)
+    choice(label.chars().take(96).collect(), Choice::Format(entry.id), selected)
 }
 
-fn choice(text: String, session: &str, choice: Choice, selected: Option<Choice>) -> RichBlock {
+fn choice(text: String, choice: Choice, selected: Option<Choice>) -> RichBlock {
     RichBlock::Choice {
-        button: button(text, session, Action::Choose(choice)),
+        button: button(text, Action::Choose(choice)),
         selected: selected == Some(choice),
     }
 }
 
-fn button(text: String, session: &str, action: Action) -> Button {
+fn button(text: String, action: Action) -> Button {
     Button {
         text,
-        action: ButtonAction::Callback(
-            SelectFormat {
-                session: session.to_owned(),
-                action,
-            }
-            .pack()
-            .unwrap(),
-        ),
+        action: ButtonAction::Callback(SelectFormat { action }.pack().unwrap()),
     }
 }

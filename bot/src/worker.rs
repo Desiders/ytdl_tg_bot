@@ -9,7 +9,12 @@ use froodi::{async_impl::Container, DefaultScope::Request, ScopeWithErrorKind};
 use futures_util::FutureExt as _;
 use redis::aio::ConnectionManager;
 use rust_i18n::t;
-use telers::{errors::HandlerError, methods::SetMessageReaction, Bot};
+use telers::{
+    errors::HandlerError,
+    fsm::{MemoryStorage, StorageKey},
+    methods::SetMessageReaction,
+    Bot,
+};
 use tokio::{
     sync::watch,
     task::{JoinHandle, JoinSet},
@@ -23,7 +28,7 @@ use crate::{
     config::{DomainsWithReactionsConfig, PROGRESS_REFRESH_INTERVAL_SECS},
     entities::{DownloadJob, JobTarget},
     handlers_utils::progress,
-    interactors::{audio, auto, chosen_inline, format, photo, post, video, Interactor as _},
+    interactors::{audio, auto, chosen_inline, format, menu::Fsm, photo, post, video, Interactor as _},
     services::{
         download::media::DownloadMediaErrorKind,
         messenger::{telegram::TelegramMessenger, MessengerError},
@@ -455,6 +460,12 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     return Err(err.into());
                 }
                 let menu = child.get::<format::Open<TelegramMessenger>>().await.unwrap();
+                let bot = child.get::<Bot>().await.unwrap();
+                let storage = child.get::<MemoryStorage>().await.unwrap();
+                let fsm = Fsm::new(
+                    (*storage).clone(),
+                    StorageKey::new(bot.id, *chat_id, *chat_id, None, None).destiny(format::FORMAT_FSM_DESTINY),
+                );
                 Box::pin(menu.execute(format::OpenInput {
                     chat_id: *chat_id,
                     message_id: *message_id,
@@ -464,6 +475,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     url: Some(url),
                     params: &job.params,
                     chat_cfg: &job.chat_cfg,
+                    fsm: &fsm,
                 }))
                 .await?;
             }

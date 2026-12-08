@@ -2,7 +2,6 @@ pub mod chat;
 pub mod download;
 pub mod downloaded_media;
 pub mod file_download;
-pub mod format_selection_cache;
 pub mod get_media;
 pub mod menu_access;
 pub mod menu_message_cache;

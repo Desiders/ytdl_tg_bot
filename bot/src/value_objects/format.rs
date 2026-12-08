@@ -1,6 +1,7 @@
+use serde::{Deserialize, Serialize};
 use telers::{CallbackData, CallbackDataError, CallbackDataValue};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     BestVideo,
     BestAudio,
@@ -64,6 +65,5 @@ impl CallbackDataValue for Action {
 #[derive(Debug, Clone, CallbackData)]
 #[callback_data(prefix = "format")]
 pub struct SelectFormat {
-    pub session: String,
     pub action: Action,
 }

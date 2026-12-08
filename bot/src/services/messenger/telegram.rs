@@ -29,8 +29,7 @@ use telers::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
         InputRichBlockButtons, InputRichBlockDetails, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage,
-        InputTextMessageContent, LinkPreviewOptions, MaybeInaccessibleMessage, Message, ReplyParameters, RichBlock as TelegramRichBlock,
-        RichMessageButton, RichText, RichTextButton,
+        InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters, RichMessageButton, RichTextButton,
     },
     Bot,
 };
@@ -862,9 +861,6 @@ impl From<&Button> for RichMessageButton {
     }
 }
 
-const SELECTED_CHOICE_PREFIX: &str = "◉ ";
-const UNSELECTED_CHOICE_PREFIX: &str = "○ ";
-
 impl From<&RichBlock> for InputRichBlock {
     fn from(block: &RichBlock) -> Self {
         match block {
@@ -874,12 +870,8 @@ impl From<&RichBlock> for InputRichBlock {
                 .is_open(*is_open)
                 .into(),
             RichBlock::Choice { button, selected } => {
-                let prefix = if *selected {
-                    SELECTED_CHOICE_PREFIX
-                } else {
-                    UNSELECTED_CHOICE_PREFIX
-                };
-                let label = format!("{prefix}{}", button.text);
+                let marker = if *selected { "◉" } else { "○" };
+                let label = format!("{marker} {}", button.text);
                 let mut rich_button = RichMessageButton::from(button).text(label);
                 if rich_button.callback_data.is_some() {
                     rich_button = rich_button.style("link");
@@ -889,33 +881,6 @@ impl From<&RichBlock> for InputRichBlock {
             RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
         }
     }
-}
-
-#[must_use]
-pub fn selected_menu_button(message: &MaybeInaccessibleMessage) -> Option<&str> {
-    let mut selected = None;
-    find_selected_menu_button(&message.rich_message()?.blocks, &mut selected)?;
-    selected
-}
-
-fn find_selected_menu_button<'a>(blocks: &'a [TelegramRichBlock], selected: &mut Option<&'a str>) -> Option<()> {
-    for block in blocks {
-        match block {
-            TelegramRichBlock::Paragraph(paragraph) => {
-                let Some(button) = paragraph.text.button() else {
-                    continue;
-                };
-                if matches!(button.text.as_ref(), RichText::Plain(label) if label.starts_with(SELECTED_CHOICE_PREFIX))
-                    && selected.replace(button.callback_data.as_deref()?).is_some()
-                {
-                    return None;
-                }
-            }
-            TelegramRichBlock::Details(details) => find_selected_menu_button(&details.blocks, selected)?,
-            _ => {}
-        }
-    }
-    Some(())
 }
 
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
@@ -1865,14 +1830,14 @@ mod rate_limit_tests {
             RichBlock::Details {
                 summary: "Audio".into(),
                 blocks: vec![
-                    choice("WebM · opus", "format:synthetic:select", true),
-                    choice("M4A · AAC", "format:synthetic:other", false),
+                    choice("WebM · opus", "format:s.91", true),
+                    choice("M4A · AAC", "format:s.92", false),
                 ],
                 is_open: true,
             },
             RichBlock::Buttons(vec![Button {
                 text: "Download".into(),
-                action: ButtonAction::Callback("format:synthetic:confirm".into()),
+                action: ButtonAction::Callback("format:d.91".into()),
             }]),
         ];
         test_messenger(server.address, &fixture)
@@ -1897,15 +1862,15 @@ mod rate_limit_tests {
             json!([
                 {"type": "paragraph", "text": {
                     "type": "button",
-                    "button": {"text": "◉ WebM · opus", "callback_data": "format:synthetic:select", "style": "link"}
+                    "button": {"text": "◉ WebM · opus", "callback_data": "format:s.91", "style": "link"}
                 }},
                 {"type": "paragraph", "text": {
                     "type": "button",
-                    "button": {"text": "○ M4A · AAC", "callback_data": "format:synthetic:other", "style": "link"}
+                    "button": {"text": "○ M4A · AAC", "callback_data": "format:s.92", "style": "link"}
                 }},
             ])
         );
-        assert_eq!(payload["blocks"][2]["buttons"][0]["callback_data"], "format:synthetic:confirm");
+        assert_eq!(payload["blocks"][2]["buttons"][0]["callback_data"], "format:d.91");
 
         payload.as_object_mut().unwrap().remove("skip_entity_detection");
         let response = json!({
@@ -1922,7 +1887,7 @@ mod rate_limit_tests {
                         "rich_message": payload
                     },
                     "chat_instance": "synthetic-chat",
-                    "data": "format:synthetic:confirm"
+                    "data": "format:d.91"
                 }
             }]
         });
@@ -1934,11 +1899,10 @@ mod rate_limit_tests {
             panic!("Rich callback did not deserialize as a Telegram update");
         };
         let query = update.callback_query().unwrap();
-        assert_eq!(query.data.as_deref(), Some("format:synthetic:confirm"));
-        assert_eq!(
-            query.message.as_deref().and_then(selected_menu_button),
-            Some("format:synthetic:select")
-        );
+        assert_eq!(query.data.as_deref(), Some("format:d.91"));
+        let message = query.message.as_deref().unwrap();
+        assert_eq!(message.message_id(), 42);
+        assert!(message.rich_message().is_some());
         assert!(server.request.await.unwrap().contains("/getUpdates "));
     }
 

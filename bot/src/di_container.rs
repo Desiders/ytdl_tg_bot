@@ -11,7 +11,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use telers::{client::telegram::APIServer, Bot};
+use telers::{client::telegram::APIServer, fsm::MemoryStorage, Bot};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info};
 use uuid::ContextV7;
 
@@ -27,9 +28,7 @@ use crate::{
     services::{
         chat,
         download::media,
-        downloaded_media, file_download,
-        format_selection_cache::FormatSelectionCache,
-        get_media, menu_access,
+        downloaded_media, file_download, get_media, menu_access,
         menu_message_cache::MenuMessageCache,
         messenger::telegram::TelegramMessenger,
         node_router::{self, DownloaderServiceTarget, NodeRouter},
@@ -171,10 +170,6 @@ registry! {
     ),
     provide(
         App,
-        |Inject(conn): Inject<ConnectionManager>| async move { Ok(FormatSelectionCache::new((*conn).clone())) },
-    ),
-    provide(
-        App,
         |Inject(conn): Inject<ConnectionManager>| async move { Ok(MenuMessageCache::new((*conn).clone())) },
     ),
 }
@@ -183,6 +178,8 @@ registry! {
 registry! {
     scope(App) [
         provide(|| async move { Ok(Mutex::new(ContextV7::new())) }),
+        provide(|| async move { Ok(MemoryStorage::new()) }),
+        provide(|| async move { Ok(AsyncMutex::new(())) }),
         provide(|| async move { Ok(Client::new()) }),
         provide(|Inject(cfg): Inject<TrackingParamsConfig>| async move {
             match UrlCleaner::from_embedded_rules(&cfg) {
@@ -277,19 +274,18 @@ registry! {
         provide(|
             Inject(messenger): Inject<Messenger>,
             Inject(node_router),
-            Inject(cache),
+            Inject(updates),
             Inject(tx_manager),
             Inject(error_formatter)| async move {
-                Ok(format::Open::new(messenger, node_router, cache, tx_manager, error_formatter))
+                Ok(format::Open::new(messenger, node_router, updates, tx_manager, error_formatter))
             }
         ),
         provide(|
             Inject(messenger): Inject<Messenger>,
-            Inject(cache),
             Inject(tx_manager),
             Inject(open),
             Inject(queue)| async move {
-                Ok(format::Select::new(messenger, cache, tx_manager, open, queue))
+                Ok(format::Select::new(messenger, tx_manager, open, queue))
             }
         ),
         provide(|Inject(tx_manager)| async move { Ok(chat::SaveChat::new(tx_manager)) }),

@@ -44,6 +44,7 @@ use crate::{
         text_empty, url_is_blacklisted, url_is_skippable_by_param, GuestMention,
     },
     handlers::{audio, chosen_inline, format, guest, inline_query, lang, menu, photo, shazam, start, stats, video},
+    interactors::format::FORMAT_FSM_DESTINY,
     middlewares::{CleanUrlMiddleware, CreateChatMiddleware, ReactionMiddleware},
     services::messenger::{telegram::TelegramMessenger, MessengerPort as _},
     utils::{on_shutdown, on_startup},
@@ -91,11 +92,12 @@ async fn main() {
     let node_router = container.get::<NodeRouter>().await.unwrap();
     let cfg = container.get::<config::Config>().await.unwrap();
     let username = container.get::<Messenger>().await.unwrap().username().await.unwrap();
-    let fsm_storage = MemoryStorage::new();
+    let fsm_storage = (*container.get::<MemoryStorage>().await.unwrap()).clone();
 
     let format_router = Router::new("format")
         .on_message(|observer| {
             observer
+                .register_outer_middleware(FSMContext::new(fsm_storage.clone()).destiny(FORMAT_FSM_DESTINY))
                 .register_inner_middleware(CleanUrlMiddleware)
                 .register(
                     Handler::new(format::open::<Messenger>)
@@ -111,7 +113,9 @@ async fn main() {
                 )
         })
         .on_callback_query(|observer| {
-            observer.register(Handler::new(format::select::<Messenger>).filter(CallbackData::<SelectFormat>::new()))
+            observer
+                .register_outer_middleware(FSMContext::new(fsm_storage.clone()).destiny(FORMAT_FSM_DESTINY))
+                .register(Handler::new(format::select::<Messenger>).filter(CallbackData::<SelectFormat>::new()))
         });
 
     let download_router = Router::new("download")
