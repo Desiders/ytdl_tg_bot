@@ -64,67 +64,7 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        manager
-            .create_table(
-                Table::create()
-                    .table(Media::Table)
-                    .col(uuid(Media::Id).primary_key())
-                    .col(text(Media::Url))
-                    .col(text(Media::SourceId))
-                    .col(text(Media::SourceUrl))
-                    .col(string(Media::AudioLanguage))
-                    .col(big_integer(Media::MaxFileSize))
-                    .col(text_null(Media::Title))
-                    .col(text_null(Media::Description))
-                    .col(text_null(Media::Uploader))
-                    .index(
-                        Index::create()
-                            .name("idx_media_source")
-                            .col(Media::Url)
-                            .col(Media::AudioLanguage)
-                            .col(Media::MaxFileSize)
-                            .unique(),
-                    )
-                    .to_owned(),
-            )
-            .await?;
-        manager
-            .create_table(
-                Table::create()
-                    .table(MediaFormats::Table)
-                    .col(big_integer(MediaFormats::Id).auto_increment().primary_key())
-                    .col(uuid(MediaFormats::MediaId))
-                    .col(text(MediaFormats::FormatId))
-                    .col(enumeration(MediaFormats::MediaType, MediaType, MediaTypeVariants::iter()))
-                    .col(integer(MediaFormats::Position))
-                    .col(string(MediaFormats::Ext))
-                    .col(big_integer_null(MediaFormats::Width))
-                    .col(big_integer_null(MediaFormats::Height))
-                    .col(double_null(MediaFormats::Fps))
-                    .col(double_null(MediaFormats::Abr))
-                    .col(string_null(MediaFormats::Vcodec))
-                    .col(string_null(MediaFormats::Acodec))
-                    .col(big_integer_null(MediaFormats::FilesizeApprox))
-                    .index(
-                        Index::create()
-                            .name("idx_media_formats_native")
-                            .col(MediaFormats::MediaId)
-                            .col(MediaFormats::MediaType)
-                            .col(MediaFormats::FormatId)
-                            .unique(),
-                    )
-                    .foreign_key(
-                        ForeignKey::create()
-                            .name("fk_media_formats_media")
-                            .from(MediaFormats::Table, MediaFormats::MediaId)
-                            .to(Media::Table, Media::Id)
-                            .on_update(ForeignKeyAction::Cascade)
-                            .on_delete(ForeignKeyAction::Cascade),
-                    )
-                    .to_owned(),
-            )
-            .await?;
-        Ok(())
+        create_media_tables(manager).await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -199,6 +139,69 @@ impl MigrationTrait for Migration {
             .await?;
         manager.drop_table(Table::drop().table(DownloadedMediaWithFormats).to_owned()).await
     }
+}
+
+async fn create_media_tables(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+    manager
+        .create_table(
+            Table::create()
+                .table(Media::Table)
+                .col(uuid(Media::Id).primary_key())
+                .col(text(Media::Url))
+                .col(text(Media::SourceId))
+                .col(text(Media::SourceUrl))
+                .col(string(Media::AudioLanguage))
+                .col(big_integer(Media::MaxFileSize))
+                .col(text_null(Media::Title))
+                .col(text_null(Media::Description))
+                .col(text_null(Media::Uploader))
+                .index(
+                    Index::create()
+                        .name("idx_media_source")
+                        .col(Media::Url)
+                        .col(Media::AudioLanguage)
+                        .col(Media::MaxFileSize)
+                        .unique(),
+                )
+                .to_owned(),
+        )
+        .await?;
+    manager
+        .create_table(
+            Table::create()
+                .table(MediaFormats::Table)
+                .col(big_integer(MediaFormats::Id).auto_increment().primary_key())
+                .col(uuid(MediaFormats::MediaId))
+                .col(text(MediaFormats::FormatId))
+                .col(enumeration(MediaFormats::MediaType, MediaType, MediaTypeVariants::iter()))
+                .col(integer(MediaFormats::Position))
+                .col(string(MediaFormats::Ext))
+                .col(big_integer_null(MediaFormats::Width))
+                .col(big_integer_null(MediaFormats::Height))
+                .col(double_null(MediaFormats::Fps))
+                .col(double_null(MediaFormats::Abr))
+                .col(string_null(MediaFormats::Vcodec))
+                .col(string_null(MediaFormats::Acodec))
+                .col(big_integer_null(MediaFormats::FilesizeApprox))
+                .index(
+                    Index::create()
+                        .name("idx_media_formats_native")
+                        .col(MediaFormats::MediaId)
+                        .col(MediaFormats::MediaType)
+                        .col(MediaFormats::FormatId)
+                        .unique(),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk_media_formats_media")
+                        .from(MediaFormats::Table, MediaFormats::MediaId)
+                        .to(Media::Table, Media::Id)
+                        .on_update(ForeignKeyAction::Cascade)
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await
 }
 
 #[derive(Clone, Copy, DeriveIden)]

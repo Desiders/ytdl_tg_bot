@@ -24,7 +24,7 @@ use proto::{
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use testcontainers_modules::{
     postgres::Postgres,
-    testcontainers::{runners::AsyncRunner as _, ImageExt as _},
+    testcontainers::{runners::AsyncRunner as _, ContainerAsync, ImageExt as _},
 };
 use tokio::{
     net::TcpListener,
@@ -289,8 +289,8 @@ impl MessengerPort for RecordingMessenger {
         }
         Ok(())
     }
-    async fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
-        unreachable!()
+    fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<(), MessengerError>> + Send {
+        std::future::poll_fn(|_| unreachable!())
     }
     async fn edit_caption(&self, request: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         assert!(self.0.post_metadata_active.load(Relaxed));
@@ -434,6 +434,24 @@ impl Fixture {
                 Arc::new(TxManagerFactories::default()),
             ))),
         }
+    }
+
+    async fn with_database() -> (ContainerAsync<Postgres>, Self) {
+        let postgres = Postgres::default().with_tag("18-alpine").start().await.unwrap();
+        let port = postgres.get_host_port_ipv4(5432).await.unwrap();
+        let conn = Database::connect(ConnectOptions::new(format!(
+            "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
+        )))
+        .await
+        .unwrap();
+        Migrator::up(&conn, None).await.unwrap();
+
+        let mut fixture = Self::new(State::default()).await;
+        fixture.tx = Arc::new(Box::new(SeaOrmTxManager::new(
+            Arc::new(conn),
+            Arc::new(TxManagerFactories::default()),
+        )));
+        (postgres, fixture)
     }
 
     async fn command(&self, audio: bool, count: i16) -> Option<SentMessage> {
@@ -1428,20 +1446,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         uploader: Some("Synthetic artist".into()),
         format: SelectedFormat::new(&format.into(), MediaType::Audio).unwrap(),
     };
-    let postgres = Postgres::default().with_tag("18-alpine").start().await.unwrap();
-    let port = postgres.get_host_port_ipv4(5432).await.unwrap();
-    let conn = Database::connect(ConnectOptions::new(format!(
-        "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-    )))
-    .await
-    .unwrap();
-    Migrator::up(&conn, None).await.unwrap();
-
-    let mut fixture = Fixture::new(State::default()).await;
-    fixture.tx = Arc::new(Box::new(SeaOrmTxManager::new(
-        Arc::new(conn),
-        Arc::new(TxManagerFactories::default()),
-    )));
+    let (_postgres, fixture) = Fixture::with_database().await;
     let other_source = SelectedMedia {
         media_format_id: 22,
         source_url: "https://example.test/other/audio".parse().unwrap(),
@@ -1493,7 +1498,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         assert_eq!(request.url, selected.source_url.as_str());
         assert_eq!(request.format_id, "audio1");
         assert_eq!(request.audio_ext, "m4a");
-        assert!(request.raw_info_json.is_empty());
+        assert_eq!(request.raw_info_json, "");
         assert_eq!(
             request.exact_format,
             Some(ExactFormat {

@@ -38,28 +38,14 @@ enum FormatState {
     Choosing,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, deser::Serialize, deser::Deserialize)]
+#[deser(as = deser_serde::Serde)]
 struct FormatSelection {
     job: DownloadJob,
     media_id: Uuid,
     source_id: String,
     source_url: String,
     choice: Option<Choice>,
-}
-
-impl FormatSelection {
-    async fn read(fsm: &Fsm) -> Result<Option<Self>, HandlerError> {
-        fsm.get_value::<_, String>(SELECTION_KEY)
-            .await?
-            .map(|value| serde_json::from_str(&value).map_err(HandlerError::new))
-            .transpose()
-    }
-
-    async fn save(&self, fsm: &Fsm) -> Result<(), HandlerError> {
-        let value = serde_json::to_string(self).map_err(HandlerError::new)?;
-        fsm.set_value(SELECTION_KEY, value).await?;
-        Ok(())
-    }
 }
 
 pub struct Open<Messenger> {
@@ -201,26 +187,17 @@ where
             .0
             .get("lang")
             .map_or_else(Language::default, |lang| Language::from_str(lang).unwrap());
-        let media = match self
+        let media = self
             .load_media(url, &language, input.force_refresh || input.params.get_bool("overwrite"))
-            .await
-        {
-            Ok(Some(media)) => media,
-            Ok(None) => {
-                return edit_notice(
-                    self.messenger.as_ref(),
-                    input.chat_id,
-                    message_id,
-                    "format.unavailable",
-                    url,
-                    locale,
-                )
-                .await;
-            }
-            Err(err) => {
+            .await;
+        let Ok(Some(media)) = media else {
+            let key = if let Err(err) = media {
                 error!(%err, "Get format options error");
-                return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
-            }
+                "format.error"
+            } else {
+                "format.unavailable"
+            };
+            return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, key, url, locale).await;
         };
         let selection = FormatSelection {
             job: DownloadJob::new(
@@ -242,7 +219,9 @@ where
         };
         {
             let updates = self.updates.lock().await;
-            if FormatSelection::read(input.fsm)
+            if input
+                .fsm
+                .get_value::<_, FormatSelection>(SELECTION_KEY)
                 .await?
                 .is_some_and(|active| active.job.progress_message_id.is_some_and(|id| id > message_id))
             {
@@ -250,7 +229,7 @@ where
                 return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.expired", url, locale).await;
             }
             input.fsm.finish().await?;
-            selection.save(input.fsm).await?;
+            input.fsm.set_value(SELECTION_KEY, selection).await?;
             input.fsm.set_state(FormatState::Choosing).await?;
         }
         let blocks = render(&media, None, None, locale);
@@ -313,7 +292,9 @@ where
         }
         // Telers handles each update in a separate task. Keep the FSM read and transition together.
         let updates = self.open.updates.lock().await;
-        let Some(mut selection) = FormatSelection::read(input.fsm)
+        let Some(mut selection) = input
+            .fsm
+            .get_value::<_, FormatSelection>(SELECTION_KEY)
             .await?
             .filter(|selection| selection.job.progress_message_id == Some(input.message_id))
         else {
@@ -391,28 +372,14 @@ where
                     input.fsm.finish().await?;
                     drop(updates);
                     let _ = self.answer(&input, None).await;
-                    if let Err(err) = self.queue.enqueue(&selection.job).await {
-                        error!(%err, "Enqueue format download error");
-                        if let Some(url) = &selection.job.url {
-                            edit_notice(
-                                self.messenger.as_ref(),
-                                input.chat_id,
-                                input.message_id,
-                                "download.error_queue",
-                                url,
-                                locale,
-                            )
-                            .await?;
-                        }
-                    }
-                    return Ok(());
+                    return self.enqueue(&input, &selection.job).await;
                 }
                 (None, None)
             }
             Action::Cancel => return Ok(()),
         };
         selection.choice = choice;
-        selection.save(input.fsm).await?;
+        input.fsm.set_value(SELECTION_KEY, selection).await?;
         drop(updates);
         let _ = self.answer(&input, None).await;
         self.edit(&input, &render(&media, page, choice, locale)).await
@@ -423,6 +390,24 @@ impl<Messenger> Select<Messenger>
 where
     Messenger: MessengerPort,
 {
+    async fn enqueue(&self, input: &SelectInput<'_>, job: &DownloadJob) -> Result<(), HandlerError> {
+        if let Err(err) = self.queue.enqueue(job).await {
+            error!(%err, "Enqueue format download error");
+            if let Some(url) = &job.url {
+                edit_notice(
+                    self.messenger.as_ref(),
+                    input.chat_id,
+                    input.message_id,
+                    "download.error_queue",
+                    url,
+                    job.chat_cfg.locale(),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn answer(&self, input: &SelectInput<'_>, key: Option<&str>) -> Result<(), HandlerError> {
         let text = key.map(|key| t!(key, locale = input.locale.as_str()));
         self.messenger

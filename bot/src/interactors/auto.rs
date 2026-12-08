@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::{
     config::{AudioFirstConfig, Config},
-    entities::{language::Language, ChatConfig, Media, MediaFormat, MediaInPlaylist, Params, Range, RawMediaWithFormat, Sections},
+    entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range, Sections},
     interactors::Interactor,
     services::{
         download::media,
@@ -16,6 +16,7 @@ use crate::{
         get_media::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
+            UncachedMedia,
         },
         messenger::{MessengerPort, SentMessage},
         send_media,
@@ -565,7 +566,7 @@ pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
 
 // Video when any uncached format has dimensions or a video container ext (generic/snapsave often
 //  omits width), or when every entry was already cached as video.
-fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)]) -> bool {
+fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[UncachedMedia]) -> bool {
     if uncached.iter().any(|(_, formats)| {
         formats
             .iter()
@@ -580,7 +581,7 @@ fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFo
 //  format with the link's ext, or `unknown_video` when that ext is missing or unknown, and the
 //  `b*` audio fallback selects it, so a direct image link passed as audio and then failed in `ffprobe`.
 //  https://github.com/yt-dlp/yt-dlp/blob/7fd74d10097833ebce0cb162e0ccf7825de9b768/yt_dlp/extractor/generic.py#L901-L914
-fn has_audio_stream(uncached: &[(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)]) -> bool {
+fn has_audio_stream(uncached: &[UncachedMedia]) -> bool {
     uncached.is_empty()
         || uncached.iter().any(|(_, formats)| {
             formats
@@ -779,10 +780,10 @@ fn is_image_ext(ext: &str) -> bool {
 mod tests {
     use url::Url;
 
-    use super::has_audio_stream;
-    use crate::entities::{Media, MediaFormat, RawMediaWithFormat};
+    use super::{has_audio_stream, UncachedMedia};
+    use crate::entities::{Media, MediaFormat};
 
-    fn entry(ext: &str) -> (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>) {
+    fn entry(ext: &str) -> UncachedMedia {
         let media = Media {
             description: None,
             id: "0".into(),

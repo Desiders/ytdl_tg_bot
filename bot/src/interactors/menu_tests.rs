@@ -1,4 +1,5 @@
 use std::{
+    future::{ready, Future},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -130,11 +131,11 @@ impl MessengerPort for RecordingMessenger {
         self.record(format!("edit text {}", request.text));
         Ok(())
     }
-    async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
+    fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
         let mut lines = vec![];
         rich_blocks(request.blocks, &mut lines);
         self.record(format!("edit rich {}", lines.join("\n")));
-        Ok(())
+        ready(Ok(()))
     }
     async fn edit_caption(&self, _: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
@@ -914,6 +915,7 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
         entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
@@ -928,7 +930,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     use uuid::Uuid;
 
     let db = Fixture::new(&[]).await;
-    let fixture = &db._redis;
+    let Fixture { _redis: fixture, .. } = &db;
     fixture.queue.ensure_group().await.unwrap();
     let storage = MemoryStorage::new();
     let fsm = Fsm::new(
@@ -1015,7 +1017,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let interactor = Select::new(messenger, db.tx_manager.clone(), opener.clone(), fixture.queue.clone());
     let url = media.url.parse().unwrap();
     let chat_cfg = ChatConfig::new(CHAT_ID, false, "en".into());
-    let params = Params::default();
+    let params = Params([("crop".into(), "00:00:10-00:00:20".into())].into());
     let open_input = || OpenInput {
         chat_id: CHAT_ID,
         message_id: 10,
@@ -1114,6 +1116,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap()
         .job;
     assert_eq!(job.media_type, MediaType::Audio);
+    assert_eq!(job.params.0, params.0);
     let selected = job.selected_media.as_ref().unwrap();
     assert_eq!(selected.media_format_id, media.formats[2].id);
     assert_eq!(selected.source_id, media.source_id);

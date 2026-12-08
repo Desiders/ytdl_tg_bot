@@ -58,11 +58,13 @@ pub struct GetMediaByURLInput<'a> {
     pub selected_media: Option<&'a SelectedMedia>,
 }
 
+pub type UncachedMedia = (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>);
+
 pub enum GetMediaByURLKind {
     SingleCached(String, Option<String>),
     Playlist {
         cached: Vec<MediaInPlaylist>,
-        uncached: Vec<(Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>)>,
+        uncached: Vec<UncachedMedia>,
     },
     Empty,
 }
@@ -318,7 +320,7 @@ async fn get_media_by_url(
     selected_media: Option<&SelectedMedia>,
 ) -> Result<GetMediaByURLKind, GetMediaByURLErrorKind> {
     let reader = tx_manager.downloaded_media_reader();
-    let (start, end) = sections.map(|sections| (sections.start, sections.end)).unwrap_or_default();
+    let (start, end) = sections.map_or((None, None), |sections| (sections.start, sections.end));
     if let Some(selected) = selected_media {
         let mut media = Media {
             id: selected.source_id.clone(),

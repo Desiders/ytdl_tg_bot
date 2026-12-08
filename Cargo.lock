@@ -687,6 +687,8 @@ dependencies = [
  "backoff",
  "bytes",
  "clear-urls",
+ "deser",
+ "deser-serde",
  "downloader_client",
  "froodi",
  "futures-util",
@@ -1310,6 +1312,16 @@ dependencies = [
  "itoa",
  "simdutf8",
  "zmij",
+]
+
+[[package]]
+name = "deser-serde"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab4434910ca997749a1b40b7dd9e5b887e0b9a4a4c8756a3f90e3d22567a2ab"
+dependencies = [
+ "deser-core",
+ "serde",
 ]
 
 [[package]]
