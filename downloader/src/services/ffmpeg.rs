@@ -48,7 +48,7 @@ pub async fn probe_video(file_path: &Path, executable_path: &str, timeout: u64) 
         "-v",
         "error",
         "-select_streams",
-        "v:0",
+        "V:0",
         "-show_entries",
         "stream=width,height:format=duration",
         "-of",

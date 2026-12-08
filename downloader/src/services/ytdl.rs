@@ -17,6 +17,8 @@ use tokio::{io::AsyncBufReadExt as _, sync::mpsc, time};
 use tonic::Status;
 use tracing::{debug, error, instrument, trace, warn};
 
+pub const MAX_DEFAULT_VIDEO_HEIGHT: i64 = 1080;
+
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const VIDEO_FORMAT_SORT: &str = "quality,height,ext,codec,source,lang";
 const FORMAT_CATALOG_TEMPLATE: &str = "%(.{id,display_id,description,webpage_url,title,language,uploader,duration,live_status,is_live,\
@@ -49,8 +51,12 @@ impl FormatStrategy {
 
     fn fallbacks(&self) -> &[&str] {
         match self {
-            Self::VideoAndAudio => &["bv*+ba", "b", "w"],
-            Self::AudioOnly { .. } => &["ba", "wa", "b*"],
+            Self::VideoAndAudio => &[
+                "bv*[height<=?{max_height}]+ba",
+                "b[height<=?{max_height}]",
+                "w[height<=?{max_height}]",
+            ],
+            Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]"],
         }
     }
 
@@ -180,7 +186,7 @@ fn parse_ndjson<T: DeserializeOwned>(input: &[u8]) -> Result<Vec<(T, String)>, P
     Ok(results)
 }
 
-pub fn build_formats_string(strategy: &FormatStrategy, heights: &[u32], audio_language: &Language) -> String {
+fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_language: &Language) -> String {
     fn push_if_some<T>(vec: &mut Vec<T>, value: Option<T>) {
         if let Some(v) = value {
             vec.push(v);
@@ -212,10 +218,6 @@ pub fn build_formats_string(strategy: &FormatStrategy, heights: &[u32], audio_la
                 let format = template.replace("{audio_args}", &render_args(&audio_args));
                 formats.push(format);
             }
-
-            for &fallback in fallbacks {
-                formats.push(fallback.to_owned());
-            }
         }
 
         FormatStrategy::VideoAndAudio => {
@@ -240,12 +242,11 @@ pub fn build_formats_string(strategy: &FormatStrategy, heights: &[u32], audio_la
                     formats.push(format);
                 }
             }
-
-            for &fallback in fallbacks {
-                formats.push(fallback.to_owned());
-            }
         }
     }
+
+    let max_height = MAX_DEFAULT_VIDEO_HEIGHT.to_string();
+    formats.extend(fallbacks.iter().map(|fallback| fallback.replace("{max_height}", &max_height)));
 
     formats.join(",")
 }
@@ -290,7 +291,7 @@ pub async fn get_media_info(
     let playlist_range = playlist_range.to_range_string();
     let extractor_arg = format!("youtubepot-bgutilhttp:base_url={pot_provider_url}");
 
-    let heights = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+    let heights = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
     let formats = match &selection {
         FormatSelection::Default(strategy) => build_formats_string(strategy, &heights, audio_language),
         FormatSelection::List => catalog_format_selector(audio_language),
@@ -837,7 +838,7 @@ mod tests {
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
-            bv*+ba,b,w"
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
         );
     }
 
@@ -855,7 +856,8 @@ mod tests {
 
         assert_eq!(
             result,
-            "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba[language^=ru]/b[vcodec!*=av01][height<=1080],bv*+ba,b,w"
+            "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba[language^=ru]/b[vcodec!*=av01][height<=1080],\
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
         );
     }
 
@@ -867,7 +869,8 @@ mod tests {
 
         assert_eq!(
             result,
-            "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],bv*+ba,b,w"
+            "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
         );
     }
 
@@ -881,7 +884,7 @@ mod tests {
             &Language::default(),
         );
 
-        assert_eq!(result, "ba,ba,wa,b*");
+        assert_eq!(result, "ba,ba,wa,b*[height<=1080]");
     }
 
     #[test]
@@ -896,7 +899,7 @@ mod tests {
             },
         );
 
-        assert_eq!(result, "ba[language^=en],ba,wa,b*");
+        assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]");
     }
 
     #[test]
@@ -911,20 +914,21 @@ mod tests {
             },
         );
 
-        assert_eq!(result, "ba[language^=ru],ba,wa,b*");
+        assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]");
     }
 
     #[test]
     fn video_and_audio_multiple_heights_preserve_order() {
-        let heights = [2160, 1080, 720];
+        let heights = [1080, 720, 480];
 
         let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default());
 
         assert_eq!(
             result,
-            "bv[vcodec!=none][vcodec!*=av01][height<=2160]+ba/b[vcodec!*=av01][height<=2160],bv[vcodec!=none]\
-            [vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],bv[vcodec!=none][vcodec!*=av01]\
-            [height<=720]+ba/b[vcodec!*=av01][height<=720],bv*+ba,b,w"
+            "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
+            bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
+            bv[vcodec!=none][vcodec!*=av01][height<=480]+ba/b[vcodec!*=av01][height<=480],\
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
         );
     }
 

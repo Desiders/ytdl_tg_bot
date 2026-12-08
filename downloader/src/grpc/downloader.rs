@@ -40,7 +40,7 @@ use crate::{
         probe_video, remux_copy,
         snapsave::{ResolvedMedia, SnapsaveOutcome, SnapsaveResolver},
         user_agent::UserAgentResolver,
-        ytdl::{self, FormatSelection, FormatStrategy},
+        ytdl::{self, FormatSelection, FormatStrategy, MAX_DEFAULT_VIDEO_HEIGHT},
     },
 };
 
@@ -437,6 +437,7 @@ async fn stream_download(
     let url = parse_url(&request.url)?;
     let section = parse_section(request.section);
     let effective_max_file_size = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
+    let limit_height = request.exact_format.is_none();
     let host = url.host();
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
@@ -465,7 +466,11 @@ async fn stream_download(
     };
     let media_with_format: MediaWithFormat =
         serde_json::from_str(&raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid info file error: {err}")))?;
-    if request.exact_format.is_some() {
+    if limit_height {
+        if media_with_format.vcodec.as_deref() != Some("none") {
+            check_video_height(media_with_format.height)?;
+        }
+    } else {
         let expected_host = url.host_str().map(|host| host.trim_start_matches("www."));
         let actual_host = media_with_format.webpage_url.host_str().map(|host| host.trim_start_matches("www."));
         if expected_host != actual_host {
@@ -478,6 +483,13 @@ async fn stream_download(
             .direct_url
             .clone()
             .ok_or_else(|| Status::invalid_argument("Direct-fetch media is missing its URL"))?;
+        if limit_height && media_with_format.height.is_none() {
+            let source = probe_video(Path::new(direct_url.as_str()), FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
+            let height = source
+                .height
+                .ok_or_else(|| Status::failed_precondition("Could not determine video resolution"))?;
+            check_video_height(Some(height))?;
+        }
         if request.media_type == "audio" {
             return stream_direct_audio(&url, &media, &direct_url, effective_max_file_size, tx, guard).await;
         }
@@ -486,11 +498,13 @@ async fn stream_download(
     }
     let strategy = parse_format_strategy(&request.media_type, &request.audio_ext)?;
     let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| *duration > 0);
+    let check_output_height = limit_height && request.media_type == "video" && media_with_format.height.is_none();
     // Only a single pre-muxed HTTP(S) format is streamable: it's already a faststart MP4, so it
     // plays and seeks on the client. HLS/DASH and merges can't be piped as a seekable file, so they
     // take the download path (which produces a seekable faststart MP4). Missing duration also
     // requires a finished file so it can be probed before upload.
     let can_stream = matches!(strategy, FormatStrategy::VideoAndAudio)
+        && !check_output_height
         && section.is_none()
         && duration.is_some()
         && media_with_format.is_progressive_streamable()
@@ -598,9 +612,19 @@ async fn stream_download(
         try_embed_thumbnail(&url, &media_file_path, &thumb_file_path, guard.clone()).await;
     }
     let file_size = validate_download_file(&url, &media_file_path, effective_max_file_size).await?;
-    if duration.is_none() {
+    let mut width = format.width;
+    let mut height = format.height;
+    if duration.is_none() || check_output_height {
         let probed = probe_video(&media_file_path, FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
-        duration = resolve_download_duration(probed.duration, None);
+        duration = duration.or_else(|| resolve_download_duration(probed.duration, None));
+        if check_output_height {
+            let output_height = probed
+                .height
+                .ok_or_else(|| Status::failed_precondition("Could not determine video resolution"))?;
+            check_video_height(Some(output_height))?;
+            width = probed.width.or(width);
+            height = Some(output_height);
+        }
     }
 
     send_chunk(
@@ -608,8 +632,8 @@ async fn stream_download(
         DownloadChunk {
             payload: Some(Payload::Meta(DownloadMeta {
                 ext,
-                width: format.width,
-                height: format.height,
+                width,
+                height,
                 duration,
                 has_thumbnail: thumbnail_downloaded,
             })),
@@ -625,6 +649,15 @@ async fn stream_download(
 
     stream_media_to_client(&url, &media_file_path, file_size, &tx).await?;
     drop(temp_dir);
+    Ok(())
+}
+
+fn check_video_height(height: Option<i64>) -> Result<(), Status> {
+    if height.is_some_and(|height| height > MAX_DEFAULT_VIDEO_HEIGHT) {
+        return Err(Status::failed_precondition(format!(
+            "Video resolution exceeds {MAX_DEFAULT_VIDEO_HEIGHT}p"
+        )));
+    }
     Ok(())
 }
 
@@ -2097,7 +2130,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             max_file_size: 1024 * 1024,
             raw_info_json: serde_json::json!({
                 "id": "synthetic", "webpage_url": "https://media.example.test/test",
-                "ext": "mp4", "format_id": "synthetic", "playlist_index": 1,
+                "ext": "mp4", "format_id": "synthetic", "playlist_index": 1, "height": 720,
                 "thumbnails": []
             })
             .to_string(),
@@ -2130,6 +2163,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             info["acodec"] = "aac".into();
             info["filesize_approx"] = 1024.into();
             info["duration"] = duration.into();
+            info["height"] = serde_json::Value::Null;
             request.get_mut().raw_info_json = info.to_string();
 
             let mut stream = service.download_media(request).await.unwrap().into_inner();
@@ -2141,6 +2175,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
                     Some(Payload::Meta(meta)) => {
                         assert!(!received_data);
                         assert_eq!(meta.duration, Some(expected_duration));
+                        assert_eq!(meta.height, Some(16));
                         received_meta = true;
                     }
                     Some(Payload::Data(_)) => {
