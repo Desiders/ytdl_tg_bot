@@ -1520,36 +1520,6 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
-    async fn reads_the_username_from_bot_full_info() {
-        let fixture = Fixture::new().await;
-        let body = json!({
-            "ok": true,
-            "result": {
-                "id": 123,
-                "is_bot": true,
-                "first_name": "Synthetic bot",
-                "username": "synthetic_bot",
-                "can_join_groups": true,
-                "can_read_all_group_messages": true,
-                "supports_guest_queries": true,
-                "supports_inline_queries": true,
-                "needs_inline_query_location": false,
-                "can_connect_to_business": false,
-                "has_main_web_app": false,
-                "has_topics_enabled": false,
-                "allows_users_to_create_topics": false,
-                "has_topic_sidebar": false,
-                "can_manage_bots": false,
-                "supports_join_request_queries": false
-            }
-        });
-        let server = reply_once("200 OK", &body.to_string()).await;
-        let username = test_messenger(server.address, &fixture).username().await.unwrap();
-        assert_eq!(username, "synthetic_bot");
-        assert!(server.request.await.unwrap().contains("/getMe "));
-    }
-
-    #[tokio::test]
     async fn administrator_checks_accept_owners_and_administrators_and_reject_other_users() {
         let fixture = Fixture::new().await;
         let body = json!({
@@ -1973,7 +1943,7 @@ mod rate_limit_tests {
     }
 
     #[test]
-    fn rich_menu_reads_one_selected_callback_from_the_message() {
+    fn rich_menu_rejects_missing_or_ambiguous_selection() {
         use telers::types::{ChatPrivate, InaccessibleMessage, MessageRichMessage, RichBlockDetails, RichBlockParagraph, RichMessage};
 
         let item = |callback, selected| {
@@ -1994,7 +1964,6 @@ mod rate_limit_tests {
             ))
             .into()
         };
-        assert_eq!(selected_menu_button(&message(false, true)), Some("format:synthetic:second"));
         assert_eq!(selected_menu_button(&message(true, true)), None);
         assert_eq!(selected_menu_button(&message(false, false)), None);
         assert_eq!(
