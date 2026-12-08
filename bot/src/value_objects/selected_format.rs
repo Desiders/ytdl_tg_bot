@@ -43,10 +43,16 @@ impl SelectedFormat {
         if !valid || format.format_id.is_empty() || format.ext.is_empty() {
             return None;
         }
-        Some(Self::from_media_format(format))
+        Some(format.into())
     }
 
-    fn from_media_format(format: &MediaFormat) -> Self {
+    pub fn matches_video_output(&self, format: &MediaFormat) -> bool {
+        self.ext == format.ext && self.width == format.width && self.height == format.height
+    }
+}
+
+impl From<&MediaFormat> for SelectedFormat {
+    fn from(format: &MediaFormat) -> Self {
         Self {
             format_id: format.format_id.clone(),
             ext: format.ext.clone(),
@@ -57,10 +63,6 @@ impl SelectedFormat {
             acodec: format.acodec.clone(),
             abr: format.abr.filter(|abr| abr.is_finite() && *abr > 0.0),
         }
-    }
-
-    pub fn matches_video_output(&self, format: &MediaFormat) -> bool {
-        self.ext == format.ext && self.width == format.width && self.height == format.height
     }
 }
 
