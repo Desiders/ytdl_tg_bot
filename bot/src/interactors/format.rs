@@ -4,7 +4,6 @@ use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use telers::{errors::HandlerError, State};
-use time::OffsetDateTime;
 use tokio::{sync::Mutex, time::timeout};
 use tonic::Code;
 use tracing::{error, instrument};
@@ -33,7 +32,6 @@ use crate::{
 
 pub const FORMAT_FSM_DESTINY: &str = "format";
 const SELECTION_KEY: &str = "selection";
-const SELECTION_TTL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, State)]
 enum FormatState {
@@ -47,7 +45,6 @@ struct FormatSelection {
     source_id: String,
     source_url: String,
     choice: Option<Choice>,
-    expires_at: OffsetDateTime,
 }
 
 impl FormatSelection {
@@ -225,7 +222,6 @@ where
                 return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.error", url, locale).await;
             }
         };
-        let now = OffsetDateTime::now_utc();
         let selection = FormatSelection {
             job: DownloadJob::new(
                 MediaType::Video,
@@ -243,13 +239,12 @@ where
             source_id: media.source_id.clone(),
             source_url: media.source_url.clone(),
             choice: None,
-            expires_at: now + SELECTION_TTL,
         };
         {
             let updates = self.updates.lock().await;
             if FormatSelection::read(input.fsm)
                 .await?
-                .is_some_and(|active| active.expires_at > now && active.job.progress_message_id.is_some_and(|id| id > message_id))
+                .is_some_and(|active| active.job.progress_message_id.is_some_and(|id| id > message_id))
             {
                 drop(updates);
                 return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.expired", url, locale).await;
@@ -325,11 +320,6 @@ where
             drop(updates);
             return self.answer(&input, Some("format.expired")).await;
         };
-        if selection.expires_at <= OffsetDateTime::now_utc() {
-            input.fsm.finish().await?;
-            drop(updates);
-            return self.answer(&input, Some("format.expired")).await;
-        }
         if let Action::Confirm(choice) = input.data.action {
             if selection.choice != Some(choice) {
                 drop(updates);
