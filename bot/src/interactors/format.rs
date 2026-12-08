@@ -385,8 +385,9 @@ where
             Action::Confirm(choice) => {
                 if let Some((media_type, format)) = resolve_choice(&media, choice) {
                     selection.job.media_type = media_type;
-                    selection.job.selected_media = if let Some(format) = format {
+                    selection.job.selected_media = if let Some((id, format)) = format {
                         Some(SelectedMedia {
+                            media_format_id: id,
                             source_id: media.source_id,
                             source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
                             title: media.title,
@@ -455,12 +456,12 @@ where
     }
 }
 
-fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Option<SelectedFormat>)> {
+fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Option<(i64, SelectedFormat)>)> {
     match choice {
         Choice::Format(id) => {
             let entry = media.formats.iter().find(|entry| entry.id == id)?;
             let selected_format = SelectedFormat::new(&entry.format, entry.media_type)?;
-            Some((entry.media_type, Some(selected_format)))
+            Some((entry.media_type, Some((entry.id, selected_format))))
         }
         Choice::BestVideo if media.formats.iter().any(|entry| entry.media_type == MediaType::Video) => Some((MediaType::Video, None)),
         Choice::BestAudio if media.formats.iter().any(|entry| entry.media_type == MediaType::Audio) => Some((MediaType::Audio, None)),

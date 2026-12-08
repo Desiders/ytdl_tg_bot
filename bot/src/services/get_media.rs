@@ -344,7 +344,7 @@ async fn get_media_by_url(
                     media_type,
                     start,
                     end,
-                    Some(&selected.cache_key()),
+                    Some(selected.media_format_id),
                 )
                 .await?
             {

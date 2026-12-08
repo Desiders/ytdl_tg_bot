@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use sea_orm::{
     sea_query::OnConflict,
+    ActiveModelTrait as _,
     ActiveValue::{NotSet, Set},
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, IntoActiveModel as _, QueryFilter as _,
 };
 use std::{collections::HashMap, convert::Infallible};
 
@@ -30,11 +31,12 @@ impl<'a, Conn> SeaOrmMediaRepo<'a, Conn> {
 impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
     async fn replace(&self, mut media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>> {
         use media::{
-            Column::{AudioLanguage, Description, MaxFileSize, SourceId, SourceUrl, Title, Uploader, Url},
+            Column::{AudioLanguage, Description, MaxFileSize, Title, Uploader, Url},
             Entity,
         };
         use media_formats::Column::{FilesizeApprox, FormatId, Id, MediaId, MediaType as FormatMediaType, Position};
 
+        // The upsert locks the catalog row and returns its existing source identity.
         let row = Entity::insert(media::ActiveModel {
             id: Set(media.id),
             url: Set(media.url.clone()),
@@ -48,39 +50,44 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
         })
         .on_conflict(
             OnConflict::columns([Url, AudioLanguage, MaxFileSize])
-                .update_columns([SourceId, SourceUrl, Title, Description, Uploader])
+                .update_columns([Title, Description, Uploader])
                 .to_owned(),
         )
         .exec_with_returning(self.conn)
         .await?;
         media.id = row.id;
 
-        let current_formats = media_formats::Entity::find().filter(MediaId.eq(media.id)).all(self.conn).await?;
-        let new_formats: HashMap<_, _> = media
-            .formats
-            .iter()
-            .map(|entry| ((entry.media_type, entry.format.format_id.as_str()), &entry.format))
-            .collect();
-        #[allow(clippy::float_cmp)]
-        let retained_ids = current_formats.into_iter().filter_map(|row| {
-            new_formats
-                .get(&(MediaType::from(row.media_type.clone()), row.format_id.as_str()))
-                .filter(|format| {
-                    row.ext == format.ext
-                        && row.width == format.width
-                        && row.height == format.height
-                        && row.fps == format.fps
-                        && row.abr == format.abr
-                        && row.vcodec == format.vcodec
-                        && row.acodec == format.acodec
-                })
-                .map(|_| row.id)
-        });
-        media_formats::Entity::delete_many()
-            .filter(MediaId.eq(media.id))
-            .filter(Id.is_not_in(retained_ids))
-            .exec(self.conn)
-            .await?;
+        let mut obsolete_formats = media_formats::Entity::delete_many().filter(MediaId.eq(media.id));
+        if row.source_id != media.source_id || row.source_url != media.source_url {
+            let mut row = row.into_active_model();
+            row.source_id = Set(media.source_id.clone());
+            row.source_url = Set(media.source_url.clone());
+            row.update(self.conn).await?;
+        } else {
+            let current_formats = media_formats::Entity::find().filter(MediaId.eq(media.id)).all(self.conn).await?;
+            let new_formats: HashMap<_, _> = media
+                .formats
+                .iter()
+                .map(|entry| ((entry.media_type, entry.format.format_id.as_str()), &entry.format))
+                .collect();
+            #[allow(clippy::float_cmp)]
+            let retained_ids = current_formats.into_iter().filter_map(|row| {
+                new_formats
+                    .get(&(MediaType::from(row.media_type.clone()), row.format_id.as_str()))
+                    .filter(|format| {
+                        row.ext == format.ext
+                            && row.width == format.width
+                            && row.height == format.height
+                            && row.fps == format.fps
+                            && row.abr == format.abr
+                            && row.vcodec == format.vcodec
+                            && row.acodec == format.acodec
+                    })
+                    .map(|_| row.id)
+            });
+            obsolete_formats = obsolete_formats.filter(Id.is_not_in(retained_ids));
+        }
+        obsolete_formats.exec(self.conn).await?;
         if media.formats.is_empty() {
             return Ok(media);
         }

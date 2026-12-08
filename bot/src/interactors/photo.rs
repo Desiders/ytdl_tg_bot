@@ -241,7 +241,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            format_key: None,
+                            media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: Language::default(),
                             sections: None,

@@ -71,14 +71,14 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         media_type: MediaType,
         crop_start_time: Option<i32>,
         crop_end_time: Option<i32>,
-        format_key: Option<&str>,
+        media_format_id: Option<i64>,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, FormatKey, Id, MediaType},
+            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, Id, MediaFormatId, MediaType},
             Entity,
         };
 
-        let exact_format = format_key.is_some();
+        let exact_format = media_format_id.is_some();
         let id_matches = Expr::col(Id).eq(search);
         let search_matches = if exact_format {
             id_matches
@@ -90,9 +90,9 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
-            .filter(match format_key {
-                Some(key) => FormatKey.eq(key),
-                None => FormatKey.is_null(),
+            .filter(match media_format_id {
+                Some(id) => MediaFormatId.eq(id),
+                None => MediaFormatId.is_null(),
             })
             .filter(search_matches);
         query = match audio_language {
@@ -211,6 +211,7 @@ mod tests {
     use crate::{
         database::{
             interfaces::downloaded_media::{DownloadedMediaReader as _, DownloadedMediaRepo as _},
+            models::downloaded_media::{Column, Entity},
             repos::downloaded_media::SeaOrmDownloadedMediaRepo,
         },
         entities::DownloadedMedia,
@@ -218,7 +219,10 @@ mod tests {
     };
 
     use migration::{Migrator, MigratorTrait as _};
-    use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+    use sea_orm::{
+        sea_query::{Expr, ExprTrait as _, Query},
+        ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection,
+    };
     use testcontainers_modules::{
         postgres::Postgres,
         testcontainers::{runners::AsyncRunner as _, ContainerAsync, ImageExt as _},
@@ -238,7 +242,7 @@ mod tests {
     }
 
     impl Db {
-        async fn with_rows(rows: Vec<DownloadedMedia>) -> Self {
+        async fn new() -> Self {
             let container = Postgres::default().with_tag("18-alpine").start().await.unwrap();
             let port = container.get_host_port_ipv4(5432).await.unwrap();
             let conn = Database::connect(ConnectOptions::new(format!(
@@ -246,15 +250,20 @@ mod tests {
             )))
             .await
             .unwrap();
-            Migrator::up(&conn, None).await.unwrap();
-            let repo = SeaOrmDownloadedMediaRepo::new(&conn);
-            for row in rows {
-                repo.insert_or_ignore(row).await.unwrap();
-            }
             Self {
                 _container: container,
                 conn,
             }
+        }
+
+        async fn with_rows(rows: Vec<DownloadedMedia>) -> Self {
+            let db = Self::new().await;
+            Migrator::up(&db.conn, None).await.unwrap();
+            let repo = SeaOrmDownloadedMediaRepo::new(&db.conn);
+            for row in rows {
+                repo.insert_or_ignore(row).await.unwrap();
+            }
+            db
         }
 
         async fn find(&self, search: &str, domain: Option<&str>) -> Option<String> {
@@ -287,7 +296,7 @@ mod tests {
     fn video(file_id: &str, id: &str, display_id: Option<&str>, domain: Option<&str>) -> DownloadedMedia {
         DownloadedMedia {
             description: None,
-            format_key: None,
+            media_format_id: None,
             file_id: file_id.to_owned(),
             id: id.to_owned(),
             display_id: display_id.map(ToOwned::to_owned),
@@ -308,58 +317,61 @@ mod tests {
     async fn selected_formats_have_separate_cache_entries() {
         let automatic = video("automatic", "synthetic-id", None, EXAMPLE);
         let mut hd30 = video("hd30", "synthetic-id", None, EXAMPLE);
-        hd30.format_key = Some("video-30".into());
+        hd30.media_format_id = Some(1);
         let mut hd60 = video("hd60", "synthetic-id", None, EXAMPLE);
-        hd60.format_key = Some("video-60".into());
+        hd60.media_format_id = Some(2);
         let mut rows = vec![automatic, hd30, hd60];
         for row in &mut rows {
             row.audio_language = Some("en".into());
             row.crop_start_time = Some(0);
             row.crop_end_time = Some(10);
         }
-        let audio = |file_id, format_key: Option<&str>| DownloadedMedia {
+        let audio = |file_id, media_format_id| DownloadedMedia {
             media_type: MediaType::Audio,
-            format_key: format_key.map(str::to_owned),
+            media_format_id,
             ..video(file_id, "synthetic-id", None, EXAMPLE)
         };
-        rows.extend([audio("automatic-audio", None), audio("selected-audio", Some("audio-128"))]);
+        rows.extend([audio("automatic-audio", None), audio("selected-audio", Some(3))]);
 
         let db = Db::with_rows(rows).await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
-        for (format_key, expected) in [(None, "automatic"), (Some("video-30"), "hd30"), (Some("video-60"), "hd60")] {
+        for (media_format_id, expected) in [(None, "automatic"), (Some(1), "hd30"), (Some(2), "hd60")] {
             let cached = reader
-                .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), format_key)
+                .get(
+                    "synthetic-id",
+                    EXAMPLE,
+                    Some("en"),
+                    MediaType::Video,
+                    Some(0),
+                    Some(10),
+                    media_format_id,
+                )
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(cached.file_id, expected);
-            assert_eq!(cached.format_key.as_deref(), format_key);
+            assert_eq!(cached.media_format_id, media_format_id);
         }
-        for (search, domain, language, key) in [
-            ("synthetic-id", EXAMPLE, Some("en"), "video-1080"),
-            (
-                "https://example.com/?list=synthetic-id&v=another-id",
-                EXAMPLE,
-                Some("en"),
-                "video-30",
-            ),
-            ("synthetic-id", Some("other.example.com"), Some("en"), "video-30"),
-            ("synthetic-id", EXAMPLE, None, "video-30"),
+        for (search, domain, language, media_format_id) in [
+            ("synthetic-id", EXAMPLE, Some("en"), 4),
+            ("https://example.com/?list=synthetic-id&v=another-id", EXAMPLE, Some("en"), 1),
+            ("synthetic-id", Some("other.example.com"), Some("en"), 1),
+            ("synthetic-id", EXAMPLE, None, 1),
         ] {
             assert!(reader
-                .get(search, domain, language, MediaType::Video, Some(0), Some(10), Some(key))
+                .get(search, domain, language, MediaType::Video, Some(0), Some(10), Some(media_format_id))
                 .await
                 .unwrap()
                 .is_none());
         }
 
         SeaOrmDownloadedMediaRepo::new(&db.conn)
-            .insert_or_replace(audio("replacement", Some("audio-128")))
+            .insert_or_replace(audio("replacement", Some(3)))
             .await
             .unwrap();
-        for (key, file_id) in [(None, "automatic-audio"), (Some("audio-128"), "replacement")] {
+        for (media_format_id, file_id) in [(None, "automatic-audio"), (Some(3), "replacement")] {
             let cached = reader
-                .get("synthetic-id", EXAMPLE, None, MediaType::Audio, None, None, key)
+                .get("synthetic-id", EXAMPLE, None, MediaType::Audio, None, None, media_format_id)
                 .await
                 .unwrap()
                 .unwrap();
@@ -369,17 +381,46 @@ mod tests {
 
     #[tokio::test]
     async fn descriptions_are_nullable_and_replaced_with_cached_media() {
-        let mut original = video("original", "synthetic-id", None, EXAMPLE);
-        original.audio_language = Some("en".to_owned());
-        original.crop_start_time = Some(0);
-        original.crop_end_time = Some(10);
-        let db = Db::with_rows(vec![original]).await;
+        let db = Db::new().await;
+        let media_cache_migration = Migrator::migrations()
+            .iter()
+            .position(|migration| migration.name() == "m20261113_000000_add_media_cache")
+            .unwrap();
+        Migrator::up(&db.conn, Some(u32::try_from(media_cache_migration).unwrap()))
+            .await
+            .unwrap();
+        let original = Query::insert()
+            .into_table(Entity)
+            .columns([
+                Column::FileId,
+                Column::Id,
+                Column::Domain,
+                Column::MediaType,
+                Column::AudioLanguage,
+                Column::CropStartTime,
+                Column::CropEndTime,
+            ])
+            .values_panic([
+                Expr::val("original"),
+                Expr::val("synthetic-id"),
+                Expr::val(EXAMPLE),
+                Expr::val("video").cast_as("media_type"),
+                Expr::val("en"),
+                Expr::val(0),
+                Expr::val(10),
+            ])
+            .to_owned();
+        db.conn.execute(&original).await.unwrap();
+        Migrator::up(&db.conn, None).await.unwrap();
+
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         let mut cached = reader
             .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(cached.file_id, "original");
+        assert!(cached.media_format_id.is_none());
         assert!(cached.description.is_none());
         cached.file_id = "replacement".to_owned();
         cached.description = Some("Synthetic <description> & опис".to_owned());

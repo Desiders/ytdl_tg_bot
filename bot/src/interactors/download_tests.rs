@@ -1420,6 +1420,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         ..Default::default()
     };
     let selected = SelectedMedia {
+        media_format_id: 21,
         source_id: "synthetic-audio".into(),
         source_url: "https://example.test/selected/audio".parse().unwrap(),
         title: None,
@@ -1442,6 +1443,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         Arc::new(TxManagerFactories::default()),
     )));
     let other_source = SelectedMedia {
+        media_format_id: 22,
         source_url: "https://example.test/other/audio".parse().unwrap(),
         ..selected.clone()
     };
@@ -1451,7 +1453,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             id: other_source.source_id.clone(),
             display_id: None,
             description: None,
-            format_key: Some(other_source.cache_key()),
+            media_format_id: Some(other_source.media_format_id),
             domain: other_source.source_url.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,

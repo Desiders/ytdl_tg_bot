@@ -1115,6 +1115,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .job;
     assert_eq!(job.media_type, MediaType::Audio);
     let selected = job.selected_media.as_ref().unwrap();
+    assert_eq!(selected.media_format_id, media.formats[2].id);
     assert_eq!(selected.source_id, media.source_id);
     assert_eq!(selected.source_url.as_str(), media.source_url);
     assert_eq!(selected.uploader, media.uploader);
@@ -1189,4 +1190,27 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.starts_with("edit rich ") && !menu.contains("[Download") && !menu.contains("◉"));
     assert!(!menu.contains("Synthetic video"));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
+
+    let mut previous = changed;
+    let new_source_url = "https://source.example.test/canonical/replacement";
+    for (source_id, source_url) in [
+        (media.source_id.as_str(), new_source_url),
+        ("synthetic-replacement", new_source_url),
+    ] {
+        let mut replacement = previous.clone();
+        replacement.source_id = source_id.into();
+        replacement.source_url = source_url.into();
+        let tx = db.tx_manager.begin().await.unwrap();
+        let replacement = tx.media_repo().replace(replacement).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(replacement.id, previous.id);
+        let persisted = db.tx_manager.media_reader().get(replacement.id).await.unwrap().unwrap();
+        assert_eq!(persisted.source_id, source_id);
+        assert_eq!(persisted.source_url, source_url);
+        assert_eq!(persisted.formats.len(), previous.formats.len());
+        for (old, new) in previous.formats.iter().zip(&persisted.formats) {
+            assert_ne!(old.id, new.id);
+        }
+        previous = persisted;
+    }
 }

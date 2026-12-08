@@ -1,24 +1,17 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use crate::{entities::MediaFormat, value_objects::MediaType};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SelectedMedia {
+    pub media_format_id: i64,
     pub source_id: String,
     pub source_url: Url,
     pub title: Option<String>,
     pub description: Option<String>,
     pub uploader: Option<String>,
     pub format: SelectedFormat,
-}
-
-impl SelectedMedia {
-    pub fn cache_key(&self) -> String {
-        let payload = serde_json::to_vec(&(&self.source_url, &self.format)).expect("Can serialize a selected source and format");
-        format!("{:x}", Sha256::digest(payload))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -25,7 +25,7 @@ impl MigrationTrait for Migration {
                     .table(DownloadedMedia::Table)
                     .drop_constraint(SECTIONS_CONSTRAINT)
                     .add_column(text_null(DownloadedMedia::Description))
-                    .add_column(text_null(DownloadedMedia::FormatKey))
+                    .add_column(big_integer_null(DownloadedMedia::MediaFormatId))
                     .to_owned(),
             )
             .await?;
@@ -41,7 +41,7 @@ impl MigrationTrait for Migration {
                     .col(DownloadedMedia::CropStartTime)
                     .col(DownloadedMedia::CropEndTime)
                     .unique()
-                    .and_where(Expr::col(DownloadedMedia::FormatKey).is_null())
+                    .and_where(Expr::col(DownloadedMedia::MediaFormatId).is_null())
                     .to_owned(),
             )
             .await?;
@@ -57,10 +57,10 @@ impl MigrationTrait for Migration {
                     .col(DownloadedMedia::AudioLanguage)
                     .col(DownloadedMedia::CropStartTime)
                     .col(DownloadedMedia::CropEndTime)
-                    .col(DownloadedMedia::FormatKey)
+                    .col(DownloadedMedia::MediaFormatId)
                     .unique()
                     .nulls_not_distinct()
-                    .and_where(Expr::col(DownloadedMedia::FormatKey).is_not_null())
+                    .and_where(Expr::col(DownloadedMedia::MediaFormatId).is_not_null())
                     .to_owned(),
             )
             .await?;
@@ -185,7 +185,7 @@ impl MigrationTrait for Migration {
         let rows = Query::select()
             .columns(columns)
             .from(DownloadedMediaWithFormats)
-            .and_where(Expr::col(DownloadedMedia::FormatKey).is_null())
+            .and_where(Expr::col(DownloadedMedia::MediaFormatId).is_null())
             .to_owned();
         manager
             .execute(
@@ -214,7 +214,7 @@ enum DownloadedMedia {
     AudioLanguage,
     CropStartTime,
     CropEndTime,
-    FormatKey,
+    MediaFormatId,
 }
 
 #[derive(DeriveIden)]

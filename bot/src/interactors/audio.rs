@@ -347,7 +347,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            format_key: input.selected_media.map(SelectedMedia::cache_key),
+                            media_format_id: input.selected_media.map(|selected| selected.media_format_id),
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),

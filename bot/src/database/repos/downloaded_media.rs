@@ -32,7 +32,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             domain,
             display_id,
             description,
-            format_key,
+            media_format_id,
             media_type,
             created_at,
             audio_language,
@@ -47,7 +47,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id: Set(id),
             display_id: Set(display_id),
             description: Set(description),
-            format_key: Set(format_key),
+            media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),
@@ -72,7 +72,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             domain,
             display_id,
             description,
-            format_key,
+            media_format_id,
             media_type,
             created_at,
             audio_language,
@@ -83,26 +83,26 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         use downloaded_media::{
             ActiveModel,
             Column::{
-                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, FormatKey, Id, MediaType,
+                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaFormatId, MediaType,
             },
             Entity,
         };
 
         let columns = [Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime];
-        let (mut conflict, format_condition) = if format_key.is_some() {
+        let (mut conflict, format_condition) = if media_format_id.is_some() {
             (
-                OnConflict::columns(columns.into_iter().chain([FormatKey])),
-                Expr::col(FormatKey).is_not_null(),
+                OnConflict::columns(columns.into_iter().chain([MediaFormatId])),
+                Expr::col(MediaFormatId).is_not_null(),
             )
         } else {
-            (OnConflict::columns(columns), Expr::col(FormatKey).is_null())
+            (OnConflict::columns(columns), Expr::col(MediaFormatId).is_null())
         };
         let model = ActiveModel {
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
             description: Set(description),
-            format_key: Set(format_key),
+            media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),

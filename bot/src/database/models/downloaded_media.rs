@@ -19,8 +19,7 @@ pub struct Model {
     pub crop_end_time: Option<i32>,
     #[sea_orm(column_type = "Text", nullable)]
     pub description: Option<String>,
-    #[sea_orm(column_type = "Text", nullable)]
-    pub format_key: Option<String>,
+    pub media_format_id: Option<i64>,
 }
 
 impl ActiveModelBehavior for ActiveModel {}
