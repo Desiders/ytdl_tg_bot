@@ -6,6 +6,7 @@ use sea_orm_migration::{
         timestamp_with_time_zone, uuid,
     },
     sea_orm::Iterable as _,
+    sea_query::Func,
 };
 
 use crate::m20220101_000001_create_table::MediaTypeVariants;
@@ -155,14 +156,18 @@ async fn create_media_tables(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                 .col(text_null(Media::Title))
                 .col(text_null(Media::Description))
                 .col(text_null(Media::Uploader))
-                .index(
-                    Index::create()
-                        .name("idx_media_source")
-                        .col(Media::Url)
-                        .col(Media::AudioLanguage)
-                        .col(Media::MaxFileSize)
-                        .unique(),
-                )
+                .to_owned(),
+        )
+        .await?;
+    manager
+        .create_index(
+            Index::create()
+                .table(Media::Table)
+                .name("idx_media_source")
+                .col(Func::md5(Expr::col(Media::Url)))
+                .col(Media::AudioLanguage)
+                .col(Media::MaxFileSize)
+                .unique()
                 .to_owned(),
         )
         .await?;

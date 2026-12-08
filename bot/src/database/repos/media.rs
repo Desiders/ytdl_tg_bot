@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use sea_orm::{
-    sea_query::OnConflict,
+    sea_query::{Expr, ExprTrait as _, Func, OnConflict},
     ActiveModelTrait as _,
     ActiveValue::{NotSet, Set},
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, IntoActiveModel as _, QueryFilter as _,
@@ -49,8 +49,11 @@ impl<Conn: ConnectionTrait> MediaRepo for SeaOrmMediaRepo<'_, Conn> {
             uploader: Set(media.uploader.clone()),
         })
         .on_conflict(
-            OnConflict::columns([Url, AudioLanguage, MaxFileSize])
+            OnConflict::columns([AudioLanguage, MaxFileSize])
+                .expr(Func::md5(Expr::col(Url)))
                 .update_columns([Title, Description, Uploader])
+                // A digest collision must leave the existing catalog intact.
+                .action_and_where(Expr::col((Entity, Url)).equals(("excluded", Url)))
                 .to_owned(),
         )
         .exec_with_returning(self.conn)

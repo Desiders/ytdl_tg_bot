@@ -926,6 +926,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         },
     };
 
+    use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
     use telers::callback_data::CallbackData as _;
     use uuid::Uuid;
 
@@ -940,9 +941,16 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let other_fsm = Fsm::new(storage, StorageKey::new(1, 2, 2, None, None).destiny(FORMAT_FSM_DESTINY));
     let events = Arc::new(Mutex::new(vec![]));
     let messenger = Arc::new(RecordingMessenger(events.clone(), Arc::new(Mutex::new(None))));
+    // Repeated text could compress enough to fit in the old URL index.
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let signature: String = (0..440)
+        .flat_map(|index| hasher.hash_one(index).to_le_bytes())
+        .map(|byte| char::from(alphabet[usize::from(byte & 63)]))
+        .collect();
     let media = CachedMedia {
         id: Uuid::now_v7(),
-        url: "https://source.example.test/video".into(),
+        url: format!("https://source.example.test/video?signature={signature}"),
         source_id: "synthetic-video".into(),
         source_url: "https://source.example.test/canonical/video".into(),
         audio_language: String::new(),

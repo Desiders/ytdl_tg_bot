@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _, Select};
+use sea_orm::{
+    sea_query::{Expr, ExprTrait as _, Func},
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _, Select,
+};
 use std::convert::Infallible;
 use uuid::Uuid;
 
@@ -75,6 +78,7 @@ impl<Conn: ConnectionTrait> MediaReader for SeaOrmMediaReader<'_, Conn> {
         };
 
         let query = Entity::find()
+            .filter(Expr::from(Func::md5(Expr::col(Url))).eq(Func::md5(url)))
             .filter(Url.eq(url))
             .filter(AudioLanguage.eq(audio_language))
             .filter(MaxFileSize.eq(max_file_size));

@@ -8,15 +8,13 @@ use sea_orm::entity::prelude::*;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: Uuid,
-    #[sea_orm(column_type = "Text", unique_key = "idx_media_source")]
+    #[sea_orm(column_type = "Text")]
     pub url: String,
     #[sea_orm(column_type = "Text")]
     pub source_id: String,
     #[sea_orm(column_type = "Text")]
     pub source_url: String,
-    #[sea_orm(unique_key = "idx_media_source")]
     pub audio_language: String,
-    #[sea_orm(unique_key = "idx_media_source")]
     pub max_file_size: i64,
     #[sea_orm(column_type = "Text", nullable)]
     pub title: Option<String>,
