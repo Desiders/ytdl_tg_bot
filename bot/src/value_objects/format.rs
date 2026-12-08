@@ -31,7 +31,6 @@ pub enum Action {
     Choose(Choice),
     Confirm(Choice),
     Page(u16),
-    Cancel,
 }
 
 impl CallbackDataValue for Action {
@@ -40,14 +39,10 @@ impl CallbackDataValue for Action {
             Self::Choose(choice) => format!("s.{}", choice.encode()),
             Self::Confirm(choice) => format!("d.{}", choice.encode()),
             Self::Page(page) => format!("p.{page}"),
-            Self::Cancel => "cancel".to_owned(),
         })
     }
 
     fn decode(value: &str, field: &'static str) -> Result<Self, CallbackDataError> {
-        if value == "cancel" {
-            return Ok(Self::Cancel);
-        }
         let invalid = || CallbackDataError::InvalidValue {
             field,
             value: value.into(),

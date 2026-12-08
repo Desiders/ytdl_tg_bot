@@ -301,17 +301,6 @@ where
             }
         }
         let locale = selection.job.chat_cfg.locale();
-        if input.data.action == Action::Cancel {
-            input.fsm.remove_data().await?;
-            drop(updates);
-            let _ = self.answer(&input, None).await;
-            return self
-                .edit(
-                    &input,
-                    &[RichBlock::Paragraph(t!("format.cancelled", locale = locale.as_str()).into_owned())],
-                )
-                .await;
-        }
 
         let media = match self.tx_manager.media_reader().get(selection.media_id).await {
             Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
@@ -369,7 +358,6 @@ where
                 }
                 (None, None)
             }
-            Action::Cancel => return Ok(()),
         };
         selection.choice = choice;
         input.fsm.set_value(SELECTION_KEY, selection).await?;

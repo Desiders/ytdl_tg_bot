@@ -104,12 +104,12 @@ fn controls(page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -
     if !pages.is_empty() {
         blocks.push(RichBlock::Buttons(pages));
     }
-    let mut actions = vec![];
     if let Some(choice) = selected {
-        actions.push(button(t!("format.confirm", locale = locale).into_owned(), Action::Confirm(choice)));
+        blocks.push(RichBlock::Buttons(vec![button(
+            t!("format.confirm", locale = locale).into_owned(),
+            Action::Confirm(choice),
+        )]));
     }
-    actions.push(button(t!("format.cancel", locale = locale).into_owned(), Action::Cancel));
-    blocks.push(RichBlock::Buttons(actions));
     blocks
 }
 

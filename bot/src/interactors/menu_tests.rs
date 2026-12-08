@@ -1048,6 +1048,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
     assert!(menu.contains("WEBM · opus · 128 kbps"));
     assert!(!menu.contains("◉") && !menu.contains("[Download"));
+    assert!(!menu.contains("[Cancel"));
     let video = Choice::Format(media.formats[1].id);
     let audio = Choice::Format(media.formats[2].id);
     assert!(menu
@@ -1075,6 +1076,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     interactor.execute(input(&choose_audio)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
     assert!(menu.contains("◉ [WEBM · opus · 128 kbps") && menu.contains("[Download"));
+    assert!(!menu.contains("[Cancel"));
     assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
 
@@ -1134,13 +1136,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
             message_id: 10
         }
     ));
-    assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
-
-    opener.execute(open_input()).await.unwrap();
-    interactor.execute(input(&choose_audio)).await.unwrap();
-    let cancel = SelectFormat { action: Action::Cancel };
-    interactor.execute(input(&cancel)).await.unwrap();
-    assert!(events.lock().unwrap().last().unwrap().contains("Cancelled"));
     interactor.execute(input(&confirm_audio)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
