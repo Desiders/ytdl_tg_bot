@@ -1,9 +1,10 @@
 use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
 
-use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
+use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use telers::errors::HandlerError;
 use tokio::time::timeout;
+use tonic::Code;
 use tracing::{error, instrument};
 use url::Url;
 use uuid::Uuid;
@@ -19,7 +20,7 @@ use crate::{
         messenger::{
             format::render, AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat,
         },
-        node_router::{get_media_info, NodeRouter},
+        node_router::{list_media_formats, GetMediaInfoErrorKind, NodeRouter},
         queue::RedisJobQueue,
     },
     utils::ErrorFormatter,
@@ -71,21 +72,23 @@ impl<Messenger> Open<Messenger> {
         }
         let response = timeout(
             Duration::from_secs(180),
-            get_media_info(
+            list_media_formats(
                 &self.node_router,
                 url.domain(),
-                MediaInfoRequest {
+                ListMediaFormatsRequest {
                     url: url.to_string(),
                     audio_language: audio_language.to_owned(),
                     max_file_size: self.node_router.max_file_size(),
-                    list_formats: true,
-                    ..Default::default()
                 },
             ),
         )
         .await
-        .map_err(|err| err.to_string())?
-        .map_err(|err| self.error_formatter.format(&err).into_owned())?;
+        .map_err(|err| err.to_string())?;
+        let response = match response {
+            Ok(response) => response,
+            Err(GetMediaInfoErrorKind::Rpc(status)) if matches!(status.code(), Code::NotFound | Code::Unimplemented) => return Ok(None),
+            Err(err) => return Err(self.error_formatter.format(&err).into_owned()),
+        };
         let Some(media) = cached_media(response, url, audio_language, max_file_size) else {
             return Ok(None);
         };
@@ -436,47 +439,40 @@ async fn edit_notice(
         .map_err(HandlerError::new)
 }
 
-fn cached_media(response: MediaInfoResponse, url: &Url, audio_language: &str, max_file_size: i64) -> Option<CachedMedia> {
-    if !response.format_selection_supported || response.entries.len() != 1 {
-        return None;
-    }
-    let entry = response.entries.into_iter().next()?;
-    if entry.id.trim().is_empty() {
+fn cached_media(catalog: MediaFormatCatalog, url: &Url, audio_language: &str, max_file_size: i64) -> Option<CachedMedia> {
+    if catalog.id.trim().is_empty() {
         return None;
     }
     let mut ids = HashSet::new();
     let mut formats = vec![];
-    for format in entry.formats {
-        let media_type = match format.media_type.as_str() {
-            "video" => MediaType::Video,
-            "audio" => MediaType::Audio,
-            _ => continue,
-        };
-        let entry = CachedMediaFormat {
-            id: 0,
-            media_type,
-            format: format.into(),
-        };
-        if SelectedFormat::new(&entry.format, media_type).is_some() && ids.insert((media_type, entry.format.format_id.clone())) {
-            formats.push(entry);
+    for (media_type, entries) in [(MediaType::Video, catalog.video_formats), (MediaType::Audio, catalog.audio_formats)] {
+        for format in entries {
+            let entry = CachedMediaFormat {
+                id: 0,
+                media_type,
+                format: format.into(),
+            };
+            if SelectedFormat::new(&entry.format, media_type).is_some() && ids.insert((media_type, entry.format.format_id.clone())) {
+                formats.push(entry);
+            }
         }
     }
     if formats.is_empty() {
         return None;
     }
-    let source_url = Url::parse(&entry.webpage_url)
+    let source_url = Url::parse(&catalog.webpage_url)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"));
     Some(CachedMedia {
         id: Uuid::now_v7(),
         url: url.to_string(),
-        source_id: entry.id,
+        source_id: catalog.id,
         source_url: source_url.as_ref().unwrap_or(url).to_string(),
         audio_language: audio_language.to_owned(),
         max_file_size,
-        title: entry.title,
-        description: entry.description,
-        uploader: entry.uploader,
+        title: catalog.title,
+        description: catalog.description,
+        uploader: catalog.uploader,
         formats,
     })
 }

@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, future::Future};
 
-use proto::downloader::{downloader_client::DownloaderClient, MediaInfoRequest, MediaInfoResponse};
-use tonic::Code;
+use proto::downloader::{
+    downloader_client::DownloaderClient, ListMediaFormatsRequest, MediaFormatCatalog, MediaInfoRequest, MediaInfoResponse,
+};
+use tonic::{transport::Channel, Code, Request, Response, Status};
 use tracing::info;
 
 use crate::{
@@ -22,6 +24,39 @@ pub async fn get_media_info(
     domain: Option<&str>,
     request: MediaInfoRequest,
 ) -> Result<MediaInfoResponse, GetMediaInfoErrorKind> {
+    fetch_media_info(router, domain, request, |mut client, request| async move {
+        client.get_media_info(request).await
+    })
+    .await
+}
+
+/// Lists native media formats from a routed downloader node.
+///
+/// # Errors
+///
+/// Returns an error if no node is available, authentication metadata cannot be
+/// built, or the RPC fails.
+pub async fn list_media_formats(
+    router: &NodeRouter,
+    domain: Option<&str>,
+    request: ListMediaFormatsRequest,
+) -> Result<MediaFormatCatalog, GetMediaInfoErrorKind> {
+    fetch_media_info(router, domain, request, |mut client, request| async move {
+        client.list_media_formats(request).await
+    })
+    .await
+}
+
+async fn fetch_media_info<T, U, Fut>(
+    router: &NodeRouter,
+    domain: Option<&str>,
+    request: T,
+    call: impl Fn(DownloaderClient<Channel>, Request<T>) -> Fut,
+) -> Result<U, GetMediaInfoErrorKind>
+where
+    T: Clone,
+    Fut: Future<Output = Result<Response<U>, Status>>,
+{
     let mut capacity = router.subscribe_capacity();
     let mut waiting_for_node = false;
     loop {
@@ -31,9 +66,10 @@ pub async fn get_media_info(
             domain,
             |node| {
                 let request = request.clone();
+                let call = &call;
                 async move {
-                    let mut client = DownloaderClient::new(node.channel.clone()).max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE);
-                    let response = client.get_media_info(authenticated_request(request, &node.token)?).await?;
+                    let client = DownloaderClient::new(node.channel.clone()).max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE);
+                    let response = call(client, authenticated_request(request, &node.token)?).await?;
                     record_execution_progress();
                     Ok::<_, GetMediaInfoErrorKind>(response.into_inner())
                 }

@@ -436,7 +436,6 @@ async fn get_media_by_url(
                         playlist_range: Some(Range::default().into()),
                         media_type: media_type_str.to_owned(),
                         max_file_size: router.max_file_size(),
-                        ..Default::default()
                     },
                 )
                 .await
@@ -460,7 +459,6 @@ async fn get_media_by_url(
                 playlist_range: Some(request_range.into()),
                 media_type: media_type_str.to_owned(),
                 max_file_size: router.max_file_size(),
-                ..Default::default()
             },
         )
         .await

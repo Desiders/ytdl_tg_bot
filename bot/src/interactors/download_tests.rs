@@ -16,8 +16,8 @@ use proto::{
         download_chunk::Payload,
         downloader_server::{Downloader, DownloaderServer},
         node_capabilities_server::{NodeCapabilities, NodeCapabilitiesServer},
-        DownloadChunk, DownloadMeta, DownloadRequest, Empty, ExactFormat, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse,
-        NodeStatus, PostEntry, SupportedDomainsResponse,
+        CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest, Empty, ExactFormat, ListMediaFormatsRequest, MediaFormatCatalog,
+        MediaInfoRequest, MediaInfoResponse, NodeStatus, PostEntry, SupportedDomainsResponse,
     },
     FORMAT_UNAVAILABLE, TERMINAL_DOWNLOAD_STATUS_HEADER,
 };
@@ -108,6 +108,10 @@ struct FakeNode(Arc<State>);
 #[tonic::async_trait]
 impl Downloader for FakeNode {
     type DownloadMediaStream = Pin<Box<dyn Stream<Item = Result<DownloadChunk, Status>> + Send>>;
+
+    async fn list_media_formats(&self, _: Request<ListMediaFormatsRequest>) -> Result<Response<MediaFormatCatalog>, Status> {
+        Err(Status::unimplemented("Download tests do not fetch format catalogs"))
+    }
 
     async fn get_media_info(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
         let request = request.into_inner();
@@ -1436,7 +1440,7 @@ async fn missing_selected_format_returns_to_selection_before_upload() {
     let mut params = Params::default();
     params.0.insert("overwrite".into(), "true".into());
     let chat = ChatConfig::new(1, false, "en".into());
-    let format = MediaFormatEntry {
+    let format = CatalogFormatEntry {
         format_id: "video1+audio1".into(),
         ext: "mp4".into(),
         width: Some(1920),
@@ -1508,7 +1512,7 @@ async fn missing_selected_format_returns_to_selection_before_upload() {
 
 #[tokio::test]
 async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_message() {
-    let format = MediaFormatEntry {
+    let format = CatalogFormatEntry {
         format_id: "audio1".into(),
         ext: "webm".into(),
         acodec: Some("opus".into()),

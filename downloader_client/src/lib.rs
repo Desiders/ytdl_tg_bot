@@ -18,7 +18,7 @@ pub use cookie_assignment::{AssignmentNodeClient, AssignmentNodeHandle, Assignme
 pub use download::{download_media, DownloadEvent, DownloadSession};
 pub use errors::{DownloadErrorKind, GetMediaInfoErrorKind, RecognizeSongErrorKind, ResolveSourceErrorKind};
 pub use handle::{NodeHandle, NodeHandleError};
-pub use media_info::get_media_info;
+pub use media_info::{get_media_info, list_media_formats};
 pub use recognize::{recognize_song, RecognizedSong};
 pub use resolve::{resolve_drm_free_source, resolve_to_drm_free};
 pub use retry::{with_node_failover, NodeAttemptErrorKind, NodeFailoverError};

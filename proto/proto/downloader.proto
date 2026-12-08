@@ -15,15 +15,11 @@ message Section {
 }
 
 message MediaInfoRequest {
-  reserved 7;
-
   string url = 1;
   string audio_language = 2;
   Range playlist_range = 3;
   string media_type = 4;
   uint64 max_file_size = 5;
-  // Lists video and audio variants for one item without returning download payloads.
-  bool list_formats = 6;
 }
 
 message MediaFormatEntry {
@@ -36,12 +32,6 @@ message MediaFormatEntry {
   // Filled only by an older downloader.
   string raw_info_json = 7;
   string raw_format_json = 8;
-  optional double fps = 9;
-  optional string vcodec = 10;
-  optional string acodec = 11;
-  // Source audio bitrate in kilobits per second.
-  optional double abr = 12;
-  string media_type = 13;
 }
 
 message MediaEntry {
@@ -68,11 +58,37 @@ message PostEntry {
 }
 
 message MediaInfoResponse {
-  reserved 3;
-
   repeated MediaEntry entries = 1;
   repeated PostEntry posts = 2;
-  bool format_selection_supported = 4;
+}
+
+message ListMediaFormatsRequest {
+  string url = 1;
+  string audio_language = 2;
+  uint64 max_file_size = 3;
+}
+
+message MediaFormatCatalog {
+  string id = 1;
+  string webpage_url = 2;
+  optional string title = 3;
+  optional string uploader = 4;
+  optional string description = 5;
+  repeated CatalogFormatEntry video_formats = 6;
+  repeated CatalogFormatEntry audio_formats = 7;
+}
+
+message CatalogFormatEntry {
+  string format_id = 1;
+  string ext = 2;
+  optional int64 width = 3;
+  optional int64 height = 4;
+  optional uint64 filesize_approx = 5;
+  optional double fps = 6;
+  optional string vcodec = 7;
+  optional string acodec = 8;
+  // Source audio bitrate in kilobits per second.
+  optional double abr = 9;
 }
 
 message DownloadRequest {
@@ -166,6 +182,7 @@ message RecognizeSongResponse {
 
 service Downloader {
   rpc GetMediaInfo(MediaInfoRequest) returns (MediaInfoResponse);
+  rpc ListMediaFormats(ListMediaFormatsRequest) returns (MediaFormatCatalog);
   rpc DownloadMedia(DownloadRequest) returns (stream DownloadChunk);
 }
 

@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use futures_util::Stream;
-use proto::downloader::MediaFormatEntry;
+use proto::downloader::{CatalogFormatEntry, MediaFormatEntry};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -388,11 +388,29 @@ impl From<MediaFormatEntry> for MediaFormat {
             ext: format.ext,
             width: format.width,
             height: format.height,
+            fps: None,
+            vcodec: None,
+            acodec: None,
+            abr: None,
+            aspect_ratio: format.aspect_ratio,
+            filesize_approx: format.filesize_approx,
+        }
+    }
+}
+
+impl From<CatalogFormatEntry> for MediaFormat {
+    fn from(format: CatalogFormatEntry) -> Self {
+        Self {
+            format_id: format.format_id,
+            format_note: None,
+            ext: format.ext,
+            width: format.width,
+            height: format.height,
             fps: format.fps,
             vcodec: format.vcodec,
             acodec: format.acodec,
             abr: format.abr,
-            aspect_ratio: format.aspect_ratio,
+            aspect_ratio: None,
             filesize_approx: format.filesize_approx,
         }
     }
