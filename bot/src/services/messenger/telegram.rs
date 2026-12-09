@@ -2,7 +2,7 @@ use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
-    utils::{media_link, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS},
+    utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
 };
 
 use backoff::ExponentialBackoff;
@@ -31,7 +31,7 @@ use telers::{
         InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent,
         LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
-    utils::text::{html_expandable_blockquote, html_quote},
+    utils::text::html_expandable_blockquote,
     Bot,
 };
 use tokio::{
@@ -39,6 +39,8 @@ use tokio::{
     time::{timeout, Instant},
 };
 use tracing::{error, warn};
+
+mod description;
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
 const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(5);
@@ -976,8 +978,10 @@ fn caption_with_link(
         } else {
             0
         };
-        let text = truncate_text(description, CAPTION_UNITS - footer_units);
-        Some(html_expandable_blockquote(html_quote(text)))
+        Some(html_expandable_blockquote(description::render(
+            description,
+            CAPTION_UNITS - footer_units,
+        )))
     });
     match (caption, link) {
         (Some(caption), Some(link)) => Some(format!("{caption}\n\n{link}")),
@@ -1432,6 +1436,17 @@ mod rate_limit_tests {
         let fixture = Fixture::new().await;
         let url = Url::parse("https://example.test/media?a=1&b=2").unwrap();
         let base_text = "<b>Synthetic artist — Synthetic song</b>";
+        let description = concat!(
+            "  **Source** *details*\n**[Documentation](https://docs.example.test/?a=1&b=2)**\n\n",
+            "Unsafe [link](javascript:alert) & <iframe src=\"unsafe\">\n",
+            "**Unclosed and [broken](https://example.test  "
+        );
+        let description_html = concat!(
+            "<blockquote expandable><b>Source</b> <i>details</i>\n",
+            "<b><a href=\"https://docs.example.test/?a=1&amp;b=2\">Documentation</a></b>\n\n",
+            "Unsafe link &amp; &lt;iframe src=\"unsafe\"&gt;\n",
+            "**Unclosed and [broken](https://example.test</blockquote>"
+        );
         for kind in ["video", "audio", "photo"] {
             for is_inline in [false, true] {
                 for link_is_visible in [false, true] {
@@ -1458,7 +1473,7 @@ mod rate_limit_tests {
                         webpage_url: Some(&url),
                         link_is_visible,
                         caption,
-                        description: Some("  Synthetic <source> & details  "),
+                        description: Some(description),
                     };
                     let messenger = test_messenger(server.address, &fixture);
                     match kind {
@@ -1489,10 +1504,7 @@ mod rate_limit_tests {
                     }
                     let actual_caption = media["caption"].as_str().unwrap_or_default();
                     assert_eq!(actual_caption.contains(base_text), caption.is_some());
-                    assert_eq!(
-                        actual_caption.contains("<blockquote expandable>Synthetic &lt;source&gt; &amp; details</blockquote>"),
-                        caption.is_none()
-                    );
+                    assert_eq!(actual_caption.contains(description_html), caption.is_none(), "{actual_caption}");
                     assert_eq!(actual_caption.contains(url.as_str()), link_is_visible);
                     if caption.is_some() && link_is_visible {
                         assert!(actual_caption.starts_with(&format!("{base_text}\n\n")));

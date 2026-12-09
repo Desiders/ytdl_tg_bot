@@ -325,7 +325,7 @@ Auto jobs first use the existing media classification, cache and delivery path. 
 9. The downloader streams progress, then thumbnail and media bytes back to the bot.
 10. The bot forwards media and thumbnail streams to Telegram, stores the returned `file_id` in the cache, and clears the acknowledgment reaction.
 
-Media metadata includes an optional `description` from yt-dlp. It is stored as nullable text in `downloaded_media` alongside the file ID and carried through cache hits. Each item uses its own description in an expandable caption, with HTML escaping and truncation to Telegram's limit. Automatic downloads can replace the caption with native post text and context when available. Existing cache rows remain nullable and acquire a description on a fresh download or `overwrite=true`. Native post chains and text-only posts still use the existing uncached post extraction.
+Media metadata includes an optional `description` from yt-dlp. It is stored as nullable text in `downloaded_media` alongside the file ID and carried through cache hits. Each item uses its own description in an expandable caption. Render source Markdown emphasis and HTTP(S) links as Telegram HTML, escape source text, and count only rendered text toward the caption limit. Automatic downloads can replace the caption with native post text and context when available. Existing cache rows remain nullable and acquire a description on a fresh download or `overwrite=true`. Native post chains and text-only posts still use the existing uncached post extraction.
 
 ## Current Stream Contract
 
