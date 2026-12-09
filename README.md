@@ -84,12 +84,8 @@ For a single download, send `/format <url>` or reply to a link with `/f`. Choose
 video or audio format and tap **Download**. Use `/format [overwrite=true] <url>` to
 refresh the list.
 
-Automatic downloads add available post text and context after sending media; explicit media
-commands skip this step. Long text is truncated to Telegram limits and uses expandable quotes.
-Descriptions returned by yt-dlp are saved with cached media and used for automatic
-single-media captions when native post text is unavailable. Existing cached files
-without descriptions are kept; `overwrite=true` refreshes them. Apply database
-migrations before deploying a bot version that uses the description column.
+Source descriptions appear in expandable captions. Automatic downloads also add available
+post text and context. Use `overwrite=true` to refresh a cached file without a description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item. Mixed photo/video albums are
 currently unsupported.

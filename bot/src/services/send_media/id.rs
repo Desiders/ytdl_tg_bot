@@ -17,6 +17,7 @@ pub struct SendMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
+    pub description: Option<&'a str>,
     pub caption: Option<&'a str>,
 }
 
@@ -34,6 +35,7 @@ pub struct EditMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
+    pub description: Option<&'a str>,
 }
 
 pub struct SendVideo<Messenger> {
@@ -66,6 +68,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
                 .await
@@ -83,6 +86,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
             .await?;
@@ -140,6 +144,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
                 .await
@@ -157,6 +162,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
             .await?;
@@ -191,6 +197,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
                 .await?;
@@ -203,6 +210,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
             .await
@@ -236,6 +244,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -280,6 +289,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -302,6 +312,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -340,6 +351,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -356,6 +368,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,
@@ -408,6 +421,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -424,6 +438,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,
@@ -454,6 +469,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -470,6 +486,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,

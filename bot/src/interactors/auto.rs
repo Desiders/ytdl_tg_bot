@@ -26,8 +26,8 @@ use crate::{
 };
 
 pub enum AutoResult {
-    Sent(SentMessage, Option<String>),
-    SentInline(Option<String>),
+    Sent(SentMessage),
+    SentInline,
     NoMedia,
     Failed,
 }
@@ -85,7 +85,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id, _) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -96,6 +96,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -234,7 +235,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id, _) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -245,6 +246,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -441,14 +443,13 @@ where
             debug!("Auto found no downloadable media");
             return Ok(AutoResult::NoMedia);
         };
-        let description = result.description();
         let sent_message = match media_type {
             MediaType::Video => self.video.fulfill(result, &ctx).await,
             MediaType::Audio => self.audio.fulfill(result, &ctx).await,
             MediaType::Photo => self.photo.fulfill(result, &ctx).await,
         };
 
-        Ok(sent_message.map_or(AutoResult::Failed, |message| AutoResult::Sent(message, description)))
+        Ok(sent_message.map_or(AutoResult::Failed, AutoResult::Sent))
     }
 }
 
@@ -722,7 +723,6 @@ where
             return Ok(AutoResult::NoMedia);
         }
 
-        let description = prefetched.as_ref().and_then(GetMediaByURLKind::description);
         let sent_message = match media_type {
             MediaType::Video => {
                 self.video
@@ -773,7 +773,7 @@ where
                     .await
             }
         }?;
-        Ok(sent_message.map_or(AutoResult::Failed, |message| AutoResult::Sent(message, description)))
+        Ok(sent_message.map_or(AutoResult::Failed, AutoResult::Sent))
     }
 }
 

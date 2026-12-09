@@ -2,7 +2,7 @@ use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
-    utils::{media_link, sanitize_send_filename, ErrorFormatter},
+    utils::{media_link, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS},
 };
 
 use backoff::ExponentialBackoff;
@@ -31,6 +31,7 @@ use telers::{
         InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent,
         LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
+    utils::text::{html_expandable_blockquote, html_quote},
     Bot,
 };
 use tokio::{
@@ -551,11 +552,12 @@ impl MessengerPort for TelegramMessenger {
                         .reply_to_message_id
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
-                .caption_option(if request.link_is_visible {
-                    media_link(request.webpage_url)
-                } else {
-                    None
-                })
+                .caption_option(caption_with_link(
+                    request.caption,
+                    request.description,
+                    request.link_is_visible,
+                    request.webpage_url,
+                ))
                 .disable_notification(true)
                 .supports_streaming(true)
                 .parse_mode(ParseMode::HTML),
@@ -579,7 +581,8 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -604,11 +607,12 @@ impl MessengerPort for TelegramMessenger {
                         .reply_to_message_id
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
-                .caption_option(if request.link_is_visible {
-                    media_link(request.webpage_url)
-                } else {
-                    None
-                })
+                .caption_option(caption_with_link(
+                    request.caption,
+                    request.description,
+                    request.link_is_visible,
+                    request.webpage_url,
+                ))
                 .disable_notification(true)
                 .parse_mode(ParseMode::HTML),
             2,
@@ -624,7 +628,8 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaVideo::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -643,7 +648,8 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaAudio::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -661,7 +667,8 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaPhoto::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -686,6 +693,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible: request.link_is_visible,
                     caption: request.caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -698,11 +706,12 @@ impl MessengerPort for TelegramMessenger {
                 .into_iter()
                 .map(|item| {
                     InputMediaVideo::new(InputFile::id(item.remote_id))
-                        .caption_option(if request.link_is_visible {
-                            media_link(item.webpage_url.as_ref())
-                        } else {
-                            None
-                        })
+                        .caption_option(caption_with_link(
+                            request.caption.as_deref(),
+                            item.description.as_deref(),
+                            request.link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -734,6 +743,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible,
                     caption: caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -744,9 +754,13 @@ impl MessengerPort for TelegramMessenger {
             items
                 .into_iter()
                 .map(|item| {
-                    let item_caption = caption_with_link(caption.clone(), link_is_visible, item.webpage_url.as_ref());
                     InputMediaAudio::new(InputFile::id(item.remote_id))
-                        .caption_option(item_caption)
+                        .caption_option(caption_with_link(
+                            caption.as_deref(),
+                            item.description.as_deref(),
+                            link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -769,6 +783,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible: request.link_is_visible,
                     caption: request.caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -781,11 +796,12 @@ impl MessengerPort for TelegramMessenger {
                 .into_iter()
                 .map(|item| {
                     InputMediaPhoto::new(InputFile::id(item.remote_id))
-                        .caption_option(if request.link_is_visible {
-                            media_link(item.webpage_url.as_ref())
-                        } else {
-                            None
-                        })
+                        .caption_option(caption_with_link(
+                            request.caption.as_deref(),
+                            item.description.as_deref(),
+                            request.link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -941,10 +957,28 @@ fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), Messeng
     Err(err.into())
 }
 
-/// Builds a media caption: an optional custom caption (e.g. recognized-song metadata) followed by
-/// the source "Link" when visible. Either part may be absent.
-fn caption_with_link(caption: Option<String>, link_is_visible: bool, webpage_url: Option<&url::Url>) -> Option<String> {
+/// A custom caption, or the expandable source description, followed by the source link when visible.
+fn caption_with_link(
+    caption: Option<&str>,
+    description: Option<&str>,
+    link_is_visible: bool,
+    webpage_url: Option<&url::Url>,
+) -> Option<String> {
     let link = if link_is_visible { media_link(webpage_url) } else { None };
+    let caption = caption.map(ToOwned::to_owned).or_else(|| {
+        let description = description?.trim();
+        if description.is_empty() {
+            return None;
+        }
+        // The link footer contains two invisible characters before "Link".
+        let footer_units = if link.is_some() {
+            "\n\n\u{200b}\u{200b}Link".encode_utf16().count()
+        } else {
+            0
+        };
+        let text = truncate_text(description, CAPTION_UNITS - footer_units);
+        Some(html_expandable_blockquote(html_quote(text)))
+    });
     match (caption, link) {
         (Some(caption), Some(link)) => Some(format!("{caption}\n\n{link}")),
         (Some(text), None) | (None, Some(text)) => Some(text),
@@ -1313,21 +1347,12 @@ mod rate_limit_tests {
     #[tokio::test]
     async fn media_playlists_return_the_first_delivered_message() {
         let fixture = Fixture::new().await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_http_request(&mut socket).await;
-            let first_line = String::from_utf8_lossy(&request).lines().next().unwrap().to_owned();
-            let body = r#"{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            first_line
-        });
-        let messenger = test_messenger(address, &fixture);
+        let server = reply_once(
+            "200 OK",
+            r#"{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}}"#,
+        )
+        .await;
+        let messenger = test_messenger(server.address, &fixture);
         let sent = messenger
             .send_photo_group(SendMediaGroupRequest {
                 chat_id: 1,
@@ -1335,6 +1360,7 @@ mod rate_limit_tests {
                 items: vec![MediaGroupItem {
                     remote_id: "synthetic-photo".into(),
                     webpage_url: None,
+                    description: Some("  Synthetic <photo> & description  ".into()),
                 }],
                 link_is_visible: false,
                 caption: None,
@@ -1342,8 +1368,11 @@ mod rate_limit_tests {
             .await
             .unwrap();
         assert_eq!(sent.unwrap().message_id, 1);
-        assert!(server.await.unwrap().contains("/sendPhoto "));
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/sendPhoto "));
+        assert!(request.contains("<blockquote expandable>Synthetic &lt;photo&gt; &amp; description</blockquote>"));
 
+        let url = Url::parse("https://example.test/first").unwrap();
         let server = reply_once(
             "200 OK",
             r#"{"ok":true,"result":[{"message_id":42,"date":1,"chat":{"id":1,"type":"private"}},{"message_id":43,"date":1,"chat":{"id":1,"type":"private"}}]}"#,
@@ -1357,20 +1386,34 @@ mod rate_limit_tests {
                 items: vec![
                     MediaGroupItem {
                         remote_id: "synthetic-first-photo".into(),
-                        webpage_url: None,
+                        webpage_url: Some(url.clone()),
+                        description: Some("😀".repeat(512)),
                     },
                     MediaGroupItem {
                         remote_id: "synthetic-second-photo".into(),
                         webpage_url: None,
+                        description: Some(" \n\t ".into()),
                     },
                 ],
-                link_is_visible: false,
+                link_is_visible: true,
                 caption: None,
             })
             .await
             .unwrap();
         assert_eq!(sent.unwrap().message_id, 42);
-        assert!(server.request.await.unwrap().contains("/sendMediaGroup "));
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/sendMediaGroup "));
+        let media = request.split_once("name=\"media\"\r\n\r\n").unwrap().1;
+        let media: serde_json::Value = serde_json::from_str(media.split_once("\r\n--").unwrap().0).unwrap();
+        assert_eq!(
+            media[0]["caption"],
+            format!(
+                "<blockquote expandable>{}…</blockquote>\n\n{}",
+                "😀".repeat(507),
+                media_link(Some(&url)).unwrap(),
+            )
+        );
+        assert!(media[1]["caption"].is_null());
         let sent = messenger
             .send_photo_group(SendMediaGroupRequest {
                 chat_id: 1,
@@ -1415,6 +1458,7 @@ mod rate_limit_tests {
                         webpage_url: Some(&url),
                         link_is_visible,
                         caption,
+                        description: Some("  Synthetic <source> & details  "),
                     };
                     let messenger = test_messenger(server.address, &fixture);
                     match kind {
@@ -1445,6 +1489,10 @@ mod rate_limit_tests {
                     }
                     let actual_caption = media["caption"].as_str().unwrap_or_default();
                     assert_eq!(actual_caption.contains(base_text), caption.is_some());
+                    assert_eq!(
+                        actual_caption.contains("<blockquote expandable>Synthetic &lt;source&gt; &amp; details</blockquote>"),
+                        caption.is_none()
+                    );
                     assert_eq!(actual_caption.contains(url.as_str()), link_is_visible);
                     if caption.is_some() && link_is_visible {
                         assert!(actual_caption.starts_with(&format!("{base_text}\n\n")));

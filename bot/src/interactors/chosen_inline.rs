@@ -242,7 +242,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, _)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -250,6 +250,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -283,6 +284,7 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -406,6 +408,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -540,7 +543,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, _)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -548,6 +551,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -581,6 +585,7 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -703,6 +708,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -807,7 +813,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, _)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -815,6 +821,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -846,6 +853,7 @@ where
                     id: &media.file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -918,6 +926,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -1081,7 +1090,6 @@ where
             return Ok(auto::AutoResult::NoMedia);
         }
 
-        let description = prefetched.as_ref().and_then(GetMediaByURLKind::description);
         let input = DownloadInput { prefetched, ..input };
         let sent = match media_type {
             MediaType::Video => self.video.execute(input).await?,
@@ -1089,7 +1097,7 @@ where
             MediaType::Photo => self.photo.execute(input).await?,
         };
         Ok(if sent {
-            auto::AutoResult::SentInline(description)
+            auto::AutoResult::SentInline
         } else {
             auto::AutoResult::Failed
         })

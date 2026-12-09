@@ -216,10 +216,15 @@ impl RecordingMessenger {
         }
         match request.target {
             EditTarget::ChatMessage { chat_id, message_id } => {
-                self.0.media_edits.lock().unwrap().push(format!(
+                let mut event = format!(
                     "{kind} chat:{chat_id}:{message_id} id={} caption={:?}",
                     request.remote_id, request.caption
-                ));
+                );
+                if let Some(description) = request.description {
+                    event.push_str(" description=");
+                    event.push_str(description);
+                }
+                self.0.media_edits.lock().unwrap().push(event);
                 self.0.event("final command edit");
             }
             EditTarget::InlineMessage { inline_message_id } => {
@@ -1191,7 +1196,9 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let short = "Synthetic <caption> & text";
         let footer = "<a href=\"https://example.test/playlist\">Link</a>";
-        let short_rendered = format!("Synthetic &lt;caption&gt; &amp; text\n\n{footer}");
+        let short_text = "Synthetic &lt;caption&gt; &amp; text";
+        let short_rendered = format!("{short_text}\n\n{footer}");
+        let short_caption = format!("<blockquote expandable>{short_text}</blockquote>\n\n{footer}");
         let long = "Long caption 😀<&> ".repeat(110);
         let very_long = "Long post 😀<&> ".repeat(500);
         let assert_truncated = |event: &str, prefix: &str, limit: usize| {
@@ -1234,7 +1241,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
                 response(short),
                 response(short),
                 Err(Status::not_found("Synthetic metadata failure")),
-                Err(Status::not_found("Synthetic metadata failure")),
                 response(&long),
                 response(short),
                 response(&long),
@@ -1265,7 +1271,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert_eq!(message.message_id, 1);
         assert!(display
             .execute(post::DisplayInput {
-                description: Some("Synthetic fallback should not replace native context"),
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1274,14 +1279,13 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap());
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit chat:1:1 caption=true: {short_rendered}")
+            &format!("post edit chat:1:1 caption=true: {short_caption}")
         );
 
         let edits = fixture.state.edits.lock().unwrap().len();
         *fixture.state.post_edit_error.lock().unwrap() = Some(MessengerError::new("Synthetic caption edit failure"));
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1293,7 +1297,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         assert!(!display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1305,20 +1308,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         assert!(display
             .execute(post::DisplayInput {
-                description: Some("Synthetic <description> & text"),
-                job: &job,
-                message: Some(&message),
-                has_media: true,
-            })
-            .await
-            .unwrap());
-        let text = fixture.state.edits.lock().unwrap().last().unwrap().clone();
-        assert!(text.contains("Synthetic &lt;description&gt; &amp; text"));
-        assert!(text.contains("https://example.test/playlist"));
-
-        assert!(display
-            .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1338,7 +1327,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         };
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: true
@@ -1347,11 +1335,10 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap());
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit inline:synthetic-inline caption=true: {short_rendered}")
+            &format!("post edit inline:synthetic-inline caption=true: {short_caption}")
         );
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: true
@@ -1366,7 +1353,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1379,7 +1365,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         );
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1395,7 +1380,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         job.target = JobTarget::Command { chat_id: 1, message_id: 9 };
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1408,7 +1392,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         );
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1424,7 +1407,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         job.link_is_visible = false;
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1435,13 +1417,12 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let hidden = hidden.strip_prefix("post edit chat:1:1 caption=true: ").unwrap();
         assert!(hidden.contains("Synthetic &lt;caption&gt; &amp; text"));
         assert!(hidden.contains("<b>Synthetic Context Author (@synthetic_context)</b>\nSynthetic &lt;context&gt; &amp; text"));
-        assert!(hidden.ends_with("Synthetic &lt;caption&gt; &amp; text"));
+        assert!(hidden.ends_with("<blockquote expandable>Synthetic &lt;caption&gt; &amp; text</blockquote>"));
         assert!(!hidden.contains("href=") && !hidden.contains("https://example.test/"));
 
         *fixture.state.post_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic <delivery> failure & text token=test"));
         let error = display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false,
@@ -1462,7 +1443,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         *fixture.state.post_edit_error.lock().unwrap() = Some(MessengerError::new("Synthetic <edit> failure & text"));
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1479,7 +1459,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         *fixture.state.post_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic quiet delivery failure"));
         assert!(display
             .execute(post::DisplayInput {
-                description: None,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1493,7 +1472,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(!events
             .iter()
             .any(|event| event.starts_with("post text 1 reply=Some(1):") || event.starts_with("post text 1 reply=None:")));
-        assert_eq!(events.iter().filter(|event| *event == "post metadata").count(), 15);
+        assert_eq!(events.iter().filter(|event| *event == "post metadata").count(), 14);
         assert_eq!(events.iter().filter(|event| event.starts_with("download ")).count(), 2);
         assert_eq!(events.iter().filter(|event| *event == "upload finished").count(), 2);
         assert_eq!(events.iter().filter(|event| *event == "final command edit").count(), 1);
@@ -1610,7 +1589,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         source_id: "synthetic-audio".into(),
         source_url: "https://example.test/selected/audio".parse().unwrap(),
         title: None,
-        description: None,
+        description: Some("Synthetic <audio> description".into()),
         uploader: Some("Synthetic artist".into()),
         format: SelectedFormat::new(&format.into(), MediaType::Audio).unwrap(),
     };
@@ -1695,8 +1674,8 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
     assert_eq!(
         fixture.state.media_edits.lock().unwrap().as_slice(),
         [
-            "audio chat:1:2 id=synthetic-file-id caption=None",
-            "audio chat:1:3 id=synthetic-file-id caption=None",
+            "audio chat:1:2 id=synthetic-file-id caption=None description=Synthetic <audio> description",
+            "audio chat:1:3 id=synthetic-file-id caption=None description=Synthetic <audio> description",
         ],
     );
 }

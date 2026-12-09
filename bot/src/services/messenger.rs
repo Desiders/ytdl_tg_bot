@@ -241,6 +241,7 @@ pub struct SendMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
     pub caption: Option<&'a str>,
+    pub description: Option<&'a str>,
 }
 
 pub struct EditMediaByIdRequest<'a> {
@@ -249,11 +250,13 @@ pub struct EditMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
     pub caption: Option<&'a str>,
+    pub description: Option<&'a str>,
 }
 
 pub struct MediaGroupItem {
     pub remote_id: Box<str>,
     pub webpage_url: Option<Url>,
+    pub description: Option<String>,
 }
 
 pub struct SendMediaGroupRequest {

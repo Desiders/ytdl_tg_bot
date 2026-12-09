@@ -364,22 +364,20 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
         };
         let display = child.get::<post::Display<TelegramMessenger>>().await.unwrap();
         match result {
-            auto::AutoResult::Sent(message, description) => {
+            auto::AutoResult::Sent(message) => {
                 Box::pin(display.execute(post::DisplayInput {
                     job,
                     message: Some(&message),
                     has_media: true,
-                    description: description.as_deref(),
                 }))
                 .await?;
                 return Ok(());
             }
-            auto::AutoResult::SentInline(description) => {
+            auto::AutoResult::SentInline => {
                 Box::pin(display.execute(post::DisplayInput {
                     job,
                     message: None,
                     has_media: true,
-                    description: description.as_deref(),
                 }))
                 .await?;
                 return Ok(());
@@ -390,7 +388,6 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     job,
                     message: None,
                     has_media: false,
-                    description: None,
                 }))
                 .await?
                     || job.quiet

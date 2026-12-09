@@ -79,20 +79,6 @@ pub enum GetMediaByURLKind {
     Empty,
 }
 
-impl GetMediaByURLKind {
-    pub fn description(&self) -> Option<String> {
-        let description = match self {
-            Self::SingleCached(_, description) => description.as_deref(),
-            Self::Playlist { cached, uncached } if cached.len() + uncached.len() == 1 => cached
-                .first()
-                .and_then(|media| media.description.as_deref())
-                .or_else(|| uncached.first().and_then(|(media, _)| media.description.as_deref())),
-            Self::Playlist { .. } | Self::Empty => None,
-        };
-        description.filter(|text| !text.trim().is_empty()).map(ToOwned::to_owned)
-    }
-}
-
 pub struct GetVideoByURL {
     node_router: Arc<NodeRouter>,
     url_cleaner: Arc<UrlCleaner>,

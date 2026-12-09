@@ -194,7 +194,7 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id, _)) => {
+            Ok(SingleCached(file_id, description)) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -205,6 +205,7 @@ where
                         webpage_url: Some(input.url),
                         link_is_visible: input.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -574,7 +575,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id, _) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -585,6 +586,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
