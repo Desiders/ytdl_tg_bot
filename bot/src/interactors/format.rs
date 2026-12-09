@@ -391,6 +391,10 @@ where
                     input.fsm.remove_data().await?;
                     drop(updates);
                     let _ = self.answer(&input, None).await;
+                    let blocks = [RichBlock::Paragraph(
+                        t!("download.preparing", locale = locale.as_str()).into_owned(),
+                    )];
+                    let _ = self.edit(&input, &blocks).await;
                     return self.enqueue(&input, &selection.job).await;
                 }
                 (None, None)
@@ -398,9 +402,10 @@ where
         };
         selection.choice = choice;
         input.fsm.set_value(SELECTION_KEY, selection).await?;
-        drop(updates);
         let _ = self.answer(&input, None).await;
-        self.edit(&input, &render(&media, page, choice, locale)).await
+        let result = self.edit(&input, &render(&media, page, choice, locale)).await;
+        drop(updates);
+        result
     }
 }
 

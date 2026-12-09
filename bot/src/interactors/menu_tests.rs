@@ -1133,6 +1133,11 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let (first, second) = tokio::join!(interactor.execute(input(&confirm_audio)), interactor.execute(input(&confirm_audio)));
     first.unwrap();
     second.unwrap();
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "edit rich Preparing download..."));
     let job = fixture
         .queue
         .read_next(&mut fixture.connection(), "test")
