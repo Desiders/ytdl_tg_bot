@@ -2,7 +2,7 @@ use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
-    utils::{media_link, sanitize_send_filename, ErrorFormatter},
+    utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
 };
 
 use backoff::ExponentialBackoff;
@@ -23,13 +23,15 @@ use telers::{
     errors::{SessionErrorKind, TelegramErrorKind},
     methods::{
         self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteMessage, EditEphemeralMessageText, EditMessageText,
-        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, TelegramMethod,
+        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
     },
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
-        InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputTextMessageContent,
-        LinkPreviewOptions, Message, ReplyParameters,
+        InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
+        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent,
+        LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
+    utils::text::html_expandable_blockquote,
     Bot,
 };
 use tokio::{
@@ -37,6 +39,8 @@ use tokio::{
     time::{timeout, Instant},
 };
 use tracing::{error, warn};
+
+mod description;
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
 const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(5);
@@ -46,10 +50,11 @@ const REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 use super::{
-    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, ButtonAction, DeleteMessageRequest,
-    EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditTarget, EditTextRequest, InlineQueryArticle, Keyboard, MenuMessage,
-    MessengerError, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest, SentMessage, TextFormat,
-    UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction, ButtonStyle,
+    DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest,
+    InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest,
+    SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
+    UploadVideoRequest,
 };
 
 #[derive(Clone)]
@@ -130,7 +135,7 @@ impl From<SessionErrorKind> for MessengerError {
 
 impl MessengerPort for TelegramMessenger {
     async fn username(&self) -> Result<String, MessengerError> {
-        let me = with_retries(self, GetMe {}, 0, None).await?;
+        let me = with_retries(self, GetMe::new(), 0, None).await?;
         Ok(me.username.expect("Bots always have a username").into())
     }
 
@@ -154,13 +159,14 @@ impl MessengerPort for TelegramMessenger {
     async fn send_text(&self, request: SendTextRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            SendMessage::new(request.chat_id, request.text)
+            SendMessage::new(request.text)
+                .chat_id(request.chat_id)
                 .parse_mode_option(request.format.map(ParseMode::from))
                 .link_preview_options(LinkPreviewOptions::new().is_disabled(request.disable_link_preview))
                 .ephemeral_message_parameters_option(
                     request
                         .ephemeral
-                        .map(|target| EphemeralMessageParameters::new(target.receiver_user_id)),
+                        .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
                 .reply_parameters_option(match request.ephemeral {
                     Some(target) => target
@@ -244,13 +250,14 @@ impl MessengerPort for TelegramMessenger {
     async fn send_menu(&self, request: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         with_retries(
             self,
-            SendMessage::new(request.chat_id, request.text)
+            SendMessage::new(request.text)
+                .chat_id(request.chat_id)
                 .parse_mode(ParseMode::HTML)
                 .link_preview_options(LinkPreviewOptions::new().is_disabled(true))
                 .ephemeral_message_parameters_option(
                     request
                         .ephemeral
-                        .map(|target| EphemeralMessageParameters::new(target.receiver_user_id)),
+                        .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
                 .reply_parameters_option(
                     request
@@ -293,6 +300,31 @@ impl MessengerPort for TelegramMessenger {
         };
 
         match result {
+            Err(err) if !is_message_not_modified(&err) => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<SentMessage, MessengerError> {
+        let method = SendRichMessage::new(rich_message(request.blocks))
+            .chat_id(request.chat_id)
+            .reply_parameters_option(
+                request
+                    .reply_to_message_id
+                    .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
+            );
+        let message = with_retries(self, method, 0, None).await?;
+        Ok(SentMessage {
+            message_id: message.message_id(),
+        })
+    }
+
+    async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
+        let method = EditMessageText::new()
+            .chat_id(request.chat_id)
+            .message_id(request.message_id)
+            .rich_message(rich_message(request.blocks));
+        match with_retries(self, method, 0, None).await {
             Err(err) if !is_message_not_modified(&err) => Err(err.into()),
             _ => Ok(()),
         }
@@ -357,7 +389,8 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendVideo::new(chat_id, video)
+        let method = methods::SendVideo::new(video)
+            .chat_id(chat_id)
             .width_option(width)
             .height_option(height)
             .supports_streaming(true)
@@ -407,7 +440,8 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendAudio::new(chat_id, audio)
+        let method = methods::SendAudio::new(audio)
+            .chat_id(chat_id)
             .title_option(title)
             .duration_option(duration)
             .disable_notification(true)
@@ -453,7 +487,8 @@ impl MessengerPort for TelegramMessenger {
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream), &send_name);
-        let method = methods::SendPhoto::new(chat_id, photo)
+        let method = methods::SendPhoto::new(photo)
+            .chat_id(chat_id)
             .disable_notification(true)
             .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
             .parse_mode(ParseMode::HTML)
@@ -486,7 +521,8 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_is_visible,
         } = request;
-        let method = methods::SendPhoto::new(chat_id, InputFile::url(photo_url.as_str()))
+        let method = methods::SendPhoto::new(InputFile::url(photo_url.as_str()))
+            .chat_id(chat_id)
             .disable_notification(true)
             .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
             .parse_mode(ParseMode::HTML)
@@ -511,17 +547,19 @@ impl MessengerPort for TelegramMessenger {
     async fn send_video_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendVideo::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendVideo::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
-                .caption_option(if request.link_is_visible {
-                    media_link(request.webpage_url)
-                } else {
-                    None
-                })
+                .caption_option(caption_with_link(
+                    request.caption,
+                    request.description,
+                    request.link_is_visible,
+                    request.webpage_url,
+                ))
                 .disable_notification(true)
                 .supports_streaming(true)
                 .parse_mode(ParseMode::HTML),
@@ -537,14 +575,16 @@ impl MessengerPort for TelegramMessenger {
     async fn send_audio_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendAudio::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendAudio::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -562,17 +602,19 @@ impl MessengerPort for TelegramMessenger {
     async fn send_photo_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         let message = with_retries(
             self,
-            methods::SendPhoto::new(request.chat_id, InputFile::id(request.remote_id))
+            methods::SendPhoto::new(InputFile::id(request.remote_id))
+                .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
                         .reply_to_message_id
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
-                .caption_option(if request.link_is_visible {
-                    media_link(request.webpage_url)
-                } else {
-                    None
-                })
+                .caption_option(caption_with_link(
+                    request.caption,
+                    request.description,
+                    request.link_is_visible,
+                    request.webpage_url,
+                ))
                 .disable_notification(true)
                 .parse_mode(ParseMode::HTML),
             2,
@@ -588,7 +630,8 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaVideo::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -600,15 +643,15 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        Ok(())
+        media_edit_result(with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await.map(|_| ()))
     }
 
     async fn edit_audio_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         let method = methods::EditMessageMedia::new(
             InputMediaAudio::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -619,15 +662,15 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        Ok(())
+        media_edit_result(with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await.map(|_| ()))
     }
 
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         let method = methods::EditMessageMedia::new(
             InputMediaPhoto::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
-                    request.caption.map(ToOwned::to_owned),
+                    request.caption,
+                    request.description,
                     request.link_is_visible,
                     request.webpage_url,
                 ))
@@ -652,6 +695,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible: request.link_is_visible,
                     caption: request.caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -664,11 +708,12 @@ impl MessengerPort for TelegramMessenger {
                 .into_iter()
                 .map(|item| {
                     InputMediaVideo::new(InputFile::id(item.remote_id))
-                        .caption_option(if request.link_is_visible {
-                            media_link(item.webpage_url.as_ref())
-                        } else {
-                            None
-                        })
+                        .caption_option(caption_with_link(
+                            request.caption.as_deref(),
+                            item.description.as_deref(),
+                            request.link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -700,6 +745,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible,
                     caption: caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -710,9 +756,13 @@ impl MessengerPort for TelegramMessenger {
             items
                 .into_iter()
                 .map(|item| {
-                    let item_caption = caption_with_link(caption.clone(), link_is_visible, item.webpage_url.as_ref());
                     InputMediaAudio::new(InputFile::id(item.remote_id))
-                        .caption_option(item_caption)
+                        .caption_option(caption_with_link(
+                            caption.as_deref(),
+                            item.description.as_deref(),
+                            link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -735,6 +785,7 @@ impl MessengerPort for TelegramMessenger {
                     webpage_url: item.webpage_url.as_ref(),
                     link_is_visible: request.link_is_visible,
                     caption: request.caption.as_deref(),
+                    description: item.description.as_deref(),
                 })
                 .await
                 .map(Some);
@@ -747,11 +798,12 @@ impl MessengerPort for TelegramMessenger {
                 .into_iter()
                 .map(|item| {
                     InputMediaPhoto::new(InputFile::id(item.remote_id))
-                        .caption_option(if request.link_is_visible {
-                            media_link(item.webpage_url.as_ref())
-                        } else {
-                            None
-                        })
+                        .caption_option(caption_with_link(
+                            request.caption.as_deref(),
+                            item.description.as_deref(),
+                            request.link_is_visible,
+                            item.webpage_url.as_ref(),
+                        ))
                         .parse_mode(ParseMode::HTML)
                 })
                 .collect(),
@@ -829,20 +881,108 @@ impl From<&Keyboard> for InlineKeyboardMarkup {
     }
 }
 
+impl From<&Button> for RichMessageButton {
+    fn from(button: &Button) -> Self {
+        let rich_button = Self::new(button.text.as_str());
+        match &button.action {
+            ButtonAction::Callback(data) => rich_button.callback_data(data.as_str()),
+            ButtonAction::Url(url) => rich_button.url(url.as_str()),
+        }
+    }
+}
+
+impl From<&RichBlock> for InputRichBlock {
+    fn from(block: &RichBlock) -> Self {
+        match block {
+            RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
+            RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
+            RichBlock::Choice { button, selected, is_best } => {
+                let marker = if *selected { "◉" } else { "○" };
+                let label = format!("{marker} {}", button.text);
+                let style = if *is_best { "success" } else { "primary" };
+                InputRichBlockButtons::new([RichMessageButton::from(button).text(label).style(style)])
+                    .align("left")
+                    .into()
+            }
+            RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
+            RichBlock::StyledButtons(buttons) => InputRichBlockButtons::new(buttons.iter().map(|(button, style)| {
+                let style = match style {
+                    ButtonStyle::Default => None,
+                    ButtonStyle::Success => Some("success"),
+                    ButtonStyle::Danger => Some("danger"),
+                };
+                RichMessageButton::from(button).style_option(style)
+            }))
+            .into(),
+        }
+    }
+}
+
+fn rich_message(blocks: &[RichBlock]) -> InputRichMessage {
+    let blocks = blocks.iter().map(InputRichBlock::from).collect::<Vec<_>>();
+    InputRichMessage::new().blocks(blocks).skip_entity_detection(true)
+}
+
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
 //  https://github.com/tdlib/telegram-bot-api/blob/e3e9dd8e5b3d7ab8537cd5a10dc31d5ffa8f82d1/telegram-bot-api/Client.cpp#L110-L112
 fn is_message_not_modified(error: &SessionErrorKind) -> bool {
-    matches!(
-        error,
-        SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message })
-            if message.to_ascii_lowercase().contains("message is not modified")
-    )
+    let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("message is not modified") || message.contains("message_not_modified")
 }
 
-/// Builds a media caption: an optional custom caption (e.g. recognized-song metadata) followed by
-/// the source "Link" when visible. Either part may be absent.
-fn caption_with_link(caption: Option<String>, link_is_visible: bool, webpage_url: Option<&url::Url>) -> Option<String> {
+fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), MessengerError> {
+    let Err(err) = result else {
+        return Ok(());
+    };
+    if is_message_not_modified(&err) {
+        return Ok(());
+    }
+    if let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = &err {
+        let message = message.trim().to_ascii_lowercase();
+        if matches!(
+            message.strip_prefix("bad request: ").unwrap_or(&message),
+            "message to edit not found"
+                | "message not found"
+                | "message can't be edited"
+                | "message media can't be edited"
+                | "there is no media in the message to edit"
+                | "message_id_invalid"
+                | "message_author_required"
+                | "message_edit_time_expired"
+        ) {
+            return Err(MessengerError::EditTargetUnavailable(err.to_string().into()));
+        }
+    }
+    Err(err.into())
+}
+
+/// A custom caption, or the expandable source description, followed by the source link when visible.
+fn caption_with_link(
+    caption: Option<&str>,
+    description: Option<&str>,
+    link_is_visible: bool,
+    webpage_url: Option<&url::Url>,
+) -> Option<String> {
     let link = if link_is_visible { media_link(webpage_url) } else { None };
+    let caption = caption.map(ToOwned::to_owned).or_else(|| {
+        let description = description?.trim();
+        if description.is_empty() {
+            return None;
+        }
+        // The link footer contains two invisible characters before "Link".
+        let footer_units = if link.is_some() {
+            "\n\n\u{200b}\u{200b}Link".encode_utf16().count()
+        } else {
+            0
+        };
+        Some(html_expandable_blockquote(description::render(
+            description,
+            CAPTION_UNITS - footer_units,
+        )))
+    });
     match (caption, link) {
         (Some(caption), Some(link)) => Some(format!("{caption}\n\n{link}")),
         (Some(text), None) | (None, Some(text)) => Some(text),
@@ -1130,6 +1270,27 @@ mod rate_limit_tests {
     use url::Url;
 
     #[test]
+    fn media_edit_fallback_requires_a_definitive_target_rejection() {
+        let bad_request = |message: &str| SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message: message.into() });
+
+        assert!(media_edit_result(Err(bad_request("Bad Request: MESSAGE_NOT_MODIFIED"))).is_ok());
+        assert!(matches!(
+            media_edit_result(Err(bad_request("Bad Request: Message media can't be edited"))),
+            Err(MessengerError::EditTargetUnavailable(_))
+        ));
+        assert!(matches!(
+            media_edit_result(Err(bad_request("Bad Request: wrong file identifier specified"))),
+            Err(MessengerError::Other(_))
+        ));
+        assert!(matches!(
+            media_edit_result(Err(SessionErrorKind::Telegram(TelegramErrorKind::NetworkError {
+                message: "Synthetic request timeout".into(),
+            }))),
+            Err(MessengerError::Other(_))
+        ));
+    }
+
+    #[test]
     fn partial_media_group_failure_is_reported() {
         let failure = SessionErrorKind::Telegram(TelegramErrorKind::BadRequest {
             message: "Synthetic rejection".into(),
@@ -1190,21 +1351,12 @@ mod rate_limit_tests {
     #[tokio::test]
     async fn media_playlists_return_the_first_delivered_message() {
         let fixture = Fixture::new().await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_http_request(&mut socket).await;
-            let first_line = String::from_utf8_lossy(&request).lines().next().unwrap().to_owned();
-            let body = r#"{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            first_line
-        });
-        let messenger = test_messenger(address, &fixture);
+        let server = reply_once(
+            "200 OK",
+            r#"{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}}"#,
+        )
+        .await;
+        let messenger = test_messenger(server.address, &fixture);
         let sent = messenger
             .send_photo_group(SendMediaGroupRequest {
                 chat_id: 1,
@@ -1212,6 +1364,7 @@ mod rate_limit_tests {
                 items: vec![MediaGroupItem {
                     remote_id: "synthetic-photo".into(),
                     webpage_url: None,
+                    description: Some("  Synthetic <photo> & description  ".into()),
                 }],
                 link_is_visible: false,
                 caption: None,
@@ -1219,8 +1372,11 @@ mod rate_limit_tests {
             .await
             .unwrap();
         assert_eq!(sent.unwrap().message_id, 1);
-        assert!(server.await.unwrap().contains("/sendPhoto "));
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/sendPhoto "));
+        assert!(request.contains("<blockquote expandable>Synthetic &lt;photo&gt; &amp; description</blockquote>"));
 
+        let url = Url::parse("https://example.test/first").unwrap();
         let server = reply_once(
             "200 OK",
             r#"{"ok":true,"result":[{"message_id":42,"date":1,"chat":{"id":1,"type":"private"}},{"message_id":43,"date":1,"chat":{"id":1,"type":"private"}}]}"#,
@@ -1234,20 +1390,34 @@ mod rate_limit_tests {
                 items: vec![
                     MediaGroupItem {
                         remote_id: "synthetic-first-photo".into(),
-                        webpage_url: None,
+                        webpage_url: Some(url.clone()),
+                        description: Some("😀".repeat(512)),
                     },
                     MediaGroupItem {
                         remote_id: "synthetic-second-photo".into(),
                         webpage_url: None,
+                        description: Some(" \n\t ".into()),
                     },
                 ],
-                link_is_visible: false,
+                link_is_visible: true,
                 caption: None,
             })
             .await
             .unwrap();
         assert_eq!(sent.unwrap().message_id, 42);
-        assert!(server.request.await.unwrap().contains("/sendMediaGroup "));
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/sendMediaGroup "));
+        let media = request.split_once("name=\"media\"\r\n\r\n").unwrap().1;
+        let media: serde_json::Value = serde_json::from_str(media.split_once("\r\n--").unwrap().0).unwrap();
+        assert_eq!(
+            media[0]["caption"],
+            format!(
+                "<blockquote expandable>{}…</blockquote>\n\n{}",
+                "😀".repeat(507),
+                media_link(Some(&url)).unwrap(),
+            )
+        );
+        assert!(media[1]["caption"].is_null());
         let sent = messenger
             .send_photo_group(SendMediaGroupRequest {
                 chat_id: 1,
@@ -1266,6 +1436,17 @@ mod rate_limit_tests {
         let fixture = Fixture::new().await;
         let url = Url::parse("https://example.test/media?a=1&b=2").unwrap();
         let base_text = "<b>Synthetic artist — Synthetic song</b>";
+        let description = concat!(
+            "  **Source** *details*\n**[Documentation](https://docs.example.test/?a=1&b=2)**\n\n",
+            "Unsafe [link](javascript:alert) & <iframe src=\"unsafe\">\n",
+            "**Unclosed and [broken](https://example.test  "
+        );
+        let description_html = concat!(
+            "<blockquote expandable><b>Source</b> <i>details</i>\n",
+            "<b><a href=\"https://docs.example.test/?a=1&amp;b=2\">Documentation</a></b>\n\n",
+            "Unsafe link &amp; &lt;iframe src=\"unsafe\"&gt;\n",
+            "**Unclosed and [broken](https://example.test</blockquote>"
+        );
         for kind in ["video", "audio", "photo"] {
             for is_inline in [false, true] {
                 for link_is_visible in [false, true] {
@@ -1292,6 +1473,7 @@ mod rate_limit_tests {
                         webpage_url: Some(&url),
                         link_is_visible,
                         caption,
+                        description: Some(description),
                     };
                     let messenger = test_messenger(server.address, &fixture);
                     match kind {
@@ -1322,6 +1504,7 @@ mod rate_limit_tests {
                     }
                     let actual_caption = media["caption"].as_str().unwrap_or_default();
                     assert_eq!(actual_caption.contains(base_text), caption.is_some());
+                    assert_eq!(actual_caption.contains(description_html), caption.is_none(), "{actual_caption}");
                     assert_eq!(actual_caption.contains(url.as_str()), link_is_visible);
                     if caption.is_some() && link_is_visible {
                         assert!(actual_caption.starts_with(&format!("{base_text}\n\n")));
@@ -1757,6 +1940,174 @@ mod rate_limit_tests {
 
             server.request.await.unwrap();
             assert!(error.to_string().contains("message to edit not found"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rich_menu_edits_send_native_buttons_with_radio_indicators() {
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let button = |text: &str, callback: &str| Button {
+            text: text.into(),
+            action: ButtonAction::Callback(callback.into()),
+        };
+        let choice = |text: &str, callback: &str, selected, is_best| RichBlock::Choice {
+            button: button(text, callback),
+            selected,
+            is_best,
+        };
+        let blocks = [
+            RichBlock::Heading("Synthetic title".into()),
+            RichBlock::Buttons(vec![button("▸ Video", "format:v.0"), button("Audio", "format:a.0")]),
+            RichBlock::Buttons(vec![
+                button("▸ 480×270", "format:v.0.480.270"),
+                button("320×180", "format:v.0.320.180"),
+            ]),
+            choice("Best available", "format:s.video", false, true),
+            choice("MP4 · H.264", "format:s.91", true, false),
+            choice("WebM · VP9", "format:s.92", false, false),
+            RichBlock::Buttons(vec![button("Download", "format:d.91")]),
+        ];
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: 1,
+                message_id: 42,
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editMessageText "));
+        assert!(request.contains("name=\"message_id\"\r\n\r\n42"));
+        assert!(!request.contains("name=\"reply_markup\""));
+        assert!(!request.contains("name=\"text\""));
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let mut payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        assert_eq!(
+            payload["blocks"],
+            json!([
+                {"type": "heading", "text": "Synthetic title", "size": 2},
+                {"type": "buttons", "buttons": [
+                    {"text": "▸ Video", "callback_data": "format:v.0"},
+                    {"text": "Audio", "callback_data": "format:a.0"}
+                ]},
+                {"type": "buttons", "buttons": [
+                    {"text": "▸ 480×270", "callback_data": "format:v.0.480.270"},
+                    {"text": "320×180", "callback_data": "format:v.0.320.180"}
+                ]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "○ Best available", "callback_data": "format:s.video", "style": "success"
+                }]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "◉ MP4 · H.264", "callback_data": "format:s.91", "style": "primary"
+                }]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "○ WebM · VP9", "callback_data": "format:s.92", "style": "primary"
+                }]},
+                {"type": "buttons", "buttons": [{"text": "Download", "callback_data": "format:d.91"}]},
+            ])
+        );
+
+        payload.as_object_mut().unwrap().remove("skip_entity_detection");
+        let response = json!({
+            "ok": true,
+            "result": [{
+                "update_id": 1,
+                "callback_query": {
+                    "id": "synthetic-callback",
+                    "from": {"id": 1, "is_bot": false, "first_name": "Synthetic user"},
+                    "message": {
+                        "message_id": 42,
+                        "date": 1,
+                        "chat": {"id": 1, "type": "private"},
+                        "rich_message": payload
+                    },
+                    "chat_instance": "synthetic-chat",
+                    "data": "format:d.91"
+                }
+            }]
+        });
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let updates = with_retries(&test_messenger(server.address, &fixture), methods::GetUpdates::new(), 0, None)
+            .await
+            .unwrap();
+        let telers::Either::Left(update) = &updates[0] else {
+            panic!("Rich callback did not deserialize as a Telegram update");
+        };
+        let query = update.callback_query().unwrap();
+        assert_eq!(query.data.as_deref(), Some("format:d.91"));
+        let message = query.message.as_deref().unwrap();
+        assert_eq!(message.message_id(), 42);
+        assert!(message.rich_message().is_some());
+        assert!(server.request.await.unwrap().contains("/getUpdates "));
+    }
+
+    #[tokio::test]
+    async fn rich_preference_menu_serializes_button_rows_and_colors() {
+        use crate::{locale::Locale, services::messenger::format::render_preferences, value_objects::video_preferences::VideoPreferences};
+
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let blocks = render_preferences(VideoPreferences::default(), Locale::En);
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: 1,
+                message_id: 42,
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+        let request = server.request.await.unwrap();
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        let rows: Vec<_> = payload["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["buttons"].as_array())
+            .collect();
+        let actions: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|button| button["callback_data"].as_str().unwrap().strip_prefix("video_preference:").unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                vec!["height.360", "height.480"],
+                vec!["height.720", "height.1080"],
+                vec!["height.1440", "height.2160"],
+                vec!["height.auto"],
+                vec!["codec.h264", "codec.vp9"],
+                vec!["codec.av1", "codec.hevc"],
+                vec!["codec.auto"],
+                vec!["container.mp4", "container.webm"],
+                vec!["container.mov", "container.mkv"],
+                vec!["container.auto"],
+                vec!["reset"],
+            ]
+        );
+        for (action, style) in [
+            ("height.auto", Some("success")),
+            ("codec.auto", Some("success")),
+            ("container.auto", Some("success")),
+            ("height.360", None),
+            ("codec.hevc", None),
+            ("container.mkv", None),
+            ("reset", Some("danger")),
+        ] {
+            let callback = format!("video_preference:{action}");
+            let button = rows
+                .iter()
+                .copied()
+                .flatten()
+                .find(|button| button["callback_data"] == callback)
+                .unwrap();
+            assert_eq!(button.get("style"), style.map(serde_json::Value::from).as_ref(), "{callback}");
         }
     }
 

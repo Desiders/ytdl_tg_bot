@@ -2,8 +2,8 @@ use crate::{
     entities::MediaInPlaylist,
     interactors::Interactor,
     services::messenger::{
-        EditMediaByIdRequest, EditTarget, MediaGroupItem, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest,
-        SentMessage,
+        DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MediaGroupItem, MessengerError, MessengerPort, SendMediaByIdRequest,
+        SendMediaGroupRequest, SentMessage,
     },
 };
 
@@ -17,6 +17,7 @@ pub struct SendMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
+    pub description: Option<&'a str>,
     pub caption: Option<&'a str>,
 }
 
@@ -34,6 +35,7 @@ pub struct EditMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
+    pub description: Option<&'a str>,
 }
 
 pub struct SendVideo<Messenger> {
@@ -56,7 +58,8 @@ where
 
     async fn execute(self, input: SendMediaInput<'_>) -> Result<Self::Output, Self::Err> {
         if let Some(message_id) = input.edit_message_id {
-            self.messenger
+            match self
+                .messenger
                 .edit_video_by_id(EditMediaByIdRequest {
                     target: EditTarget::ChatMessage {
                         chat_id: input.chat_id,
@@ -65,21 +68,38 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
-                .await?;
-            return Ok(SentMessage { message_id });
+                .await
+            {
+                Ok(()) => return Ok(SentMessage { message_id }),
+                Err(MessengerError::EditTargetUnavailable(_)) => {}
+                Err(err) => return Err(err),
+            }
         }
-        self.messenger
+        let sent = self
+            .messenger
             .send_video_by_id(SendMediaByIdRequest {
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
-            .await
+            .await?;
+        if let Some(message_id) = input.edit_message_id {
+            let _ = self
+                .messenger
+                .delete_message(DeleteMessageRequest {
+                    chat_id: input.chat_id,
+                    message_id,
+                })
+                .await;
+        }
+        Ok(sent)
     }
 }
 
@@ -114,7 +134,8 @@ where
 
     async fn execute(self, input: SendMediaInput<'_>) -> Result<Self::Output, Self::Err> {
         if let Some(message_id) = input.edit_message_id {
-            self.messenger
+            match self
+                .messenger
                 .edit_audio_by_id(EditMediaByIdRequest {
                     target: EditTarget::ChatMessage {
                         chat_id: input.chat_id,
@@ -123,21 +144,38 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
-                .await?;
-            return Ok(SentMessage { message_id });
+                .await
+            {
+                Ok(()) => return Ok(SentMessage { message_id }),
+                Err(MessengerError::EditTargetUnavailable(_)) => {}
+                Err(err) => return Err(err),
+            }
         }
-        self.messenger
+        let sent = self
+            .messenger
             .send_audio_by_id(SendMediaByIdRequest {
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
-            .await
+            .await?;
+        if let Some(message_id) = input.edit_message_id {
+            let _ = self
+                .messenger
+                .delete_message(DeleteMessageRequest {
+                    chat_id: input.chat_id,
+                    message_id,
+                })
+                .await;
+        }
+        Ok(sent)
     }
 }
 
@@ -159,6 +197,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_is_visible: input.link_is_visible,
+                    description: input.description,
                     caption: input.caption,
                 })
                 .await?;
@@ -171,6 +210,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: input.caption,
             })
             .await
@@ -204,6 +244,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -248,6 +289,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -270,6 +312,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_is_visible: input.link_is_visible,
+                description: input.description,
                 caption: None,
             })
             .await
@@ -308,6 +351,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -324,6 +368,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,
@@ -376,6 +421,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -392,6 +438,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,
@@ -422,6 +469,7 @@ where
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
                         link_is_visible: input.link_is_visible,
+                        description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
                     .await
@@ -438,6 +486,7 @@ where
                     .map(|item| MediaGroupItem {
                         remote_id: item.file_id.into(),
                         webpage_url: item.webpage_url,
+                        description: item.description,
                     })
                     .collect(),
                 link_is_visible: input.link_is_visible,

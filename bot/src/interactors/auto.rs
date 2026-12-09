@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::{
     config::{AudioFirstConfig, Config},
-    entities::{language::Language, ChatConfig, Media, MediaFormat, MediaInPlaylist, Params, Range, RawMediaWithFormat, Sections},
+    entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range, Sections},
     interactors::Interactor,
     services::{
         download::media,
@@ -16,12 +16,13 @@ use crate::{
         get_media::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
+            UncachedMedia,
         },
         messenger::{MessengerPort, SentMessage},
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 pub enum AutoResult {
@@ -40,6 +41,7 @@ pub struct FulfillCtx<'a> {
     pub sections: Option<&'a Sections>,
     pub audio_language: &'a Language,
     pub overwrite_cache: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 // Silent audio download+send for an already-resolved result.
@@ -83,7 +85,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -94,6 +96,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -146,6 +149,7 @@ where
                     };
 
                     downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description.clone(),
                         file_id: file_id.clone(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url.clone()),
@@ -157,6 +161,8 @@ where
                             file_id,
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
+                            description: media.description.clone(),
+                            media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),
@@ -229,7 +235,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -240,6 +246,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -276,6 +283,7 @@ where
                     };
 
                     downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description.clone(),
                         file_id: file_id.clone(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url.clone()),
@@ -287,6 +295,8 @@ where
                             file_id,
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
+                            description: media.description.clone(),
+                            media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: Language::default(),
                             sections: None,
@@ -363,6 +373,7 @@ pub struct AutoQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<AutoQuietInput<'_>> for &AutoQuiet<Messenger>
@@ -410,6 +421,7 @@ where
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,
+            video_preferences: input.video_preferences,
         };
 
         // Same classification as the loud `Auto`, then send silently via the type's fulfiller.
@@ -422,6 +434,7 @@ where
             sections.as_ref(),
             &audio_language,
             overwrite_cache,
+            input.video_preferences,
             is_audio_first(&self.audio_first, input.url),
         )
         .await;
@@ -450,17 +463,22 @@ pub(crate) async fn classify(
     sections: Option<&Sections>,
     audio_language: &Language,
     overwrite_cache: bool,
+    video_preferences: VideoPreferences,
     audio_first: bool,
 ) -> (MediaType, Option<GetMediaByURLKind>) {
     if audio_first {
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
             return (media_type, Some(result));
         }
-        if let Some((media_type, result)) = probe_video(get_video, url, range, sections, audio_language, overwrite_cache).await {
+        if let Some((media_type, result)) =
+            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
+        {
             return (media_type, Some(result));
         }
     } else {
-        if let Some((media_type, result)) = probe_video(get_video, url, range, sections, audio_language, overwrite_cache).await {
+        if let Some((media_type, result)) =
+            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
+        {
             return (media_type, Some(result));
         }
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
@@ -480,6 +498,7 @@ async fn probe_video(
     sections: Option<&Sections>,
     audio_language: &Language,
     overwrite_cache: bool,
+    video_preferences: VideoPreferences,
 ) -> Option<(MediaType, GetMediaByURLKind)> {
     match get_video
         .execute(get_media::GetMediaByURLInput {
@@ -490,11 +509,13 @@ async fn probe_video(
             audio_language,
             sections,
             overwrite_cache,
+            selected_media: None,
+            video_preferences,
         })
         .await
         .ok()?
     {
-        SingleCached(file_id) => Some((MediaType::Video, SingleCached(file_id))),
+        SingleCached(file_id, description) => Some((MediaType::Video, SingleCached(file_id, description))),
         Playlist { cached, uncached } if has_video_stream(&cached, &uncached) => Some((MediaType::Video, Playlist { cached, uncached })),
         _ => None,
     }
@@ -517,6 +538,8 @@ async fn probe_audio(
             audio_language,
             sections,
             overwrite_cache,
+            selected_media: None,
+            video_preferences: VideoPreferences::default(),
         })
         .await
         .ok()?
@@ -542,6 +565,8 @@ async fn probe_photo(
             audio_language: &Language::default(),
             sections: None,
             overwrite_cache,
+            selected_media: None,
+            video_preferences: VideoPreferences::default(),
         })
         .await
         .ok()?;
@@ -555,7 +580,7 @@ pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
 
 // Video when any uncached format has dimensions or a video container ext (generic/snapsave often
 //  omits width), or when every entry was already cached as video.
-fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFormat, RawMediaWithFormat)>)]) -> bool {
+fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[UncachedMedia]) -> bool {
     if uncached.iter().any(|(_, formats)| {
         formats
             .iter()
@@ -570,7 +595,7 @@ fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[(Media, Vec<(MediaFo
 //  format with the link's ext, or `unknown_video` when that ext is missing or unknown, and the
 //  `b*` audio fallback selects it, so a direct image link passed as audio and then failed in `ffprobe`.
 //  https://github.com/yt-dlp/yt-dlp/blob/7fd74d10097833ebce0cb162e0ccf7825de9b768/yt_dlp/extractor/generic.py#L901-L914
-fn has_audio_stream(uncached: &[(Media, Vec<(MediaFormat, RawMediaWithFormat)>)]) -> bool {
+fn has_audio_stream(uncached: &[UncachedMedia]) -> bool {
     uncached.is_empty()
         || uncached.iter().any(|(_, formats)| {
             formats
@@ -626,6 +651,7 @@ impl<Messenger> Auto<Messenger> {
         sections: Option<&Sections>,
         audio_language: &Language,
         overwrite_cache: bool,
+        video_preferences: VideoPreferences,
         audio_first: bool,
     ) -> (MediaType, Option<GetMediaByURLKind>) {
         classify(
@@ -637,6 +663,7 @@ impl<Messenger> Auto<Messenger> {
             sections,
             audio_language,
             overwrite_cache,
+            video_preferences,
             audio_first,
         )
         .await
@@ -651,6 +678,7 @@ pub struct AutoInput<'a> {
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<AutoInput<'_>> for &Auto<Messenger>
@@ -686,6 +714,7 @@ where
                 sections.as_ref(),
                 &audio_language,
                 overwrite_cache,
+                input.video_preferences,
                 is_audio_first(&self.audio_first, input.url),
             )
             .await;
@@ -706,6 +735,9 @@ where
                         chat_cfg: input.chat_cfg,
                         link_is_visible: input.link_is_visible,
                         prefetched,
+                        selected_media: None,
+                        progress_message_id: None,
+                        video_preferences: input.video_preferences,
                     })
                     .await
             }
@@ -722,6 +754,7 @@ where
                         progress_message_id: None,
                         base_text: None,
                         prefetched,
+                        selected_media: None,
                     })
                     .await
             }
@@ -765,11 +798,12 @@ fn is_image_ext(ext: &str) -> bool {
 mod tests {
     use url::Url;
 
-    use super::has_audio_stream;
-    use crate::entities::{Media, MediaFormat, RawMediaWithFormat};
+    use super::{has_audio_stream, UncachedMedia};
+    use crate::entities::{Media, MediaFormat};
 
-    fn entry(ext: &str) -> (Media, Vec<(MediaFormat, RawMediaWithFormat)>) {
+    fn entry(ext: &str) -> UncachedMedia {
         let media = Media {
+            description: None,
             id: "0".into(),
             display_id: None,
             webpage_url: Url::parse("https://example.test/0").unwrap(),
@@ -783,15 +817,20 @@ mod tests {
             thumbnails: vec![],
         };
         let format = MediaFormat {
+            id: None,
             format_id: "0".into(),
             format_note: None,
             ext: ext.into(),
             width: None,
             height: None,
+            fps: None,
+            vcodec: None,
+            acodec: None,
+            abr: None,
             aspect_ratio: None,
             filesize_approx: None,
         };
-        (media, vec![(format, "{}".into())])
+        (media, vec![(format, Some(serde_json::json!({}).to_string()))])
     }
 
     #[test]

@@ -1,5 +1,6 @@
 mod media;
 
+pub mod cached_media;
 pub mod chat;
 pub mod chat_config;
 pub mod domains;
@@ -12,6 +13,7 @@ pub mod range;
 pub mod sections;
 pub mod yt_toolkit;
 
+pub use cached_media::{CachedMedia, CachedMediaFormat};
 pub use chat::{Chat, ChatStats, ChatTypeCount};
 pub use chat_config::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate, OwnChatConfig};
 pub use domains::Domains;

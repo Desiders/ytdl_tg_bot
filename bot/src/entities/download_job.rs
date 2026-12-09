@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{ChatConfig, Params},
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct DownloadJob {
     pub params: Params,
     pub chat_cfg: ChatConfig,
     pub link_is_visible: bool,
+    #[serde(default)]
+    pub video_preferences: VideoPreferences,
     pub target: JobTarget,
     #[serde(default)]
     pub progress_message_id: Option<i64>,
@@ -34,6 +36,8 @@ pub struct DownloadJob {
     /// For auto jobs: run silently (no progress message). Set for group chats.
     #[serde(default)]
     pub quiet: bool,
+    #[serde(default)]
+    pub selected_media: Option<SelectedMedia>,
 }
 
 impl DownloadJob {
@@ -54,11 +58,13 @@ impl DownloadJob {
             params,
             chat_cfg,
             link_is_visible,
+            video_preferences: VideoPreferences::default(),
             target,
             progress_message_id: None,
             base_text: None,
             auto: false,
             quiet: false,
+            selected_media: None,
         }
     }
 
@@ -100,8 +106,10 @@ mod tests {
         );
         let mut payload = serde_json::to_value(&job).unwrap();
         payload["attempts"] = 2.into();
+        payload.as_object_mut().unwrap().remove("selected_media");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
         assert_eq!(decoded.job_id, job.job_id);
+        assert!(decoded.selected_media.is_none());
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());
     }

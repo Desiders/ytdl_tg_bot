@@ -24,7 +24,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 pub struct DownloadVideo<Messenger> {
@@ -142,6 +142,7 @@ pub struct DownloadInput<'a> {
     pub inline_message_id: &'a str,
     pub result_id: &'a str,
     pub prefetched: Option<GetMediaByURLKind>,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<DownloadInput<'_>> for &DownloadVideo<Messenger>
@@ -234,12 +235,14 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
+                    selected_media: None,
+                    video_preferences: input.video_preferences,
                 })
                 .await
         }
     };
     match result {
-        Ok(SingleCached(file_id)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -247,6 +250,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -280,6 +284,7 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -306,8 +311,9 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (download_input, mut err_receiver, mut progress_receiver) =
+            let (mut download_input, mut err_receiver, mut progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(&url, &media, sections.as_ref(), formats);
+            download_input.max_video_height = input.video_preferences.max_height;
 
             let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
                 while let Some(progress_str) = progress_receiver.recv().await {
@@ -402,6 +408,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -423,12 +430,17 @@ where
                 return Ok(false);
             }
 
+            if !input.video_preferences.is_empty() && format.id.is_none() {
+                return Ok(true);
+            }
             if let Err(err) = interactor
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
                     id: media.id.clone(),
                     display_id: media.display_id.clone(),
+                    description: media.description.clone(),
+                    media_format_id: format.id,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: audio_language.clone(),
                     sections: sections.clone(),
@@ -524,12 +536,14 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
+                    selected_media: None,
+                    video_preferences: VideoPreferences::default(),
                 })
                 .await
         }
     };
     match result {
-        Ok(SingleCached(file_id)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -537,6 +551,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -570,6 +585,7 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -692,6 +708,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -719,6 +736,8 @@ where
                     file_id,
                     id: media.id.clone(),
                     display_id: media.display_id.clone(),
+                    description: media.description.clone(),
+                    media_format_id: None,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: audio_language.clone(),
                     sections: sections.clone(),
@@ -787,12 +806,14 @@ where
                     audio_language: &Language::default(),
                     sections: None,
                     overwrite_cache,
+                    selected_media: None,
+                    video_preferences: VideoPreferences::default(),
                 })
                 .await
         }
     };
     match result {
-        Ok(SingleCached(file_id)) => {
+        Ok(SingleCached(file_id, description)) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -800,6 +821,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_is_visible: input.link_is_visible,
+                    description: description.as_deref(),
                 })
                 .await
             {
@@ -831,6 +853,7 @@ where
                     id: &media.file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -903,6 +926,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_is_visible: input.link_is_visible,
+                    description: media.description.as_deref(),
                 })
                 .await
             {
@@ -930,6 +954,8 @@ where
                     file_id,
                     id: media.id.clone(),
                     display_id: media.display_id.clone(),
+                    description: media.description.clone(),
+                    media_format_id: None,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: Language::default(),
                     sections: None,
@@ -1055,6 +1081,7 @@ where
             sections.as_ref(),
             &audio_language,
             overwrite_cache,
+            input.video_preferences,
             auto::is_audio_first(&self.audio_first, &url),
         )
         .await;

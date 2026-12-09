@@ -1,3 +1,4 @@
+pub mod format;
 pub mod telegram;
 
 use crate::entities::MediaForUpload;
@@ -15,6 +16,8 @@ pub enum TextFormat {
 pub enum MessengerError {
     #[error("Messenger error: {0}")]
     AdministratorRequired(Box<str>),
+    #[error("Messenger error: {0}")]
+    EditTargetUnavailable(Box<str>),
     #[error("Messenger error: {0}")]
     Other(Box<str>),
 }
@@ -122,6 +125,33 @@ pub struct EditMenuRequest<'a> {
     pub keyboard: &'a Keyboard,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Default,
+    Success,
+    Danger,
+}
+
+pub enum RichBlock {
+    Heading(String),
+    Paragraph(String),
+    Choice { button: Button, selected: bool, is_best: bool },
+    Buttons(Vec<Button>),
+    StyledButtons(Vec<(Button, ButtonStyle)>),
+}
+
+pub struct SendRichMenuRequest<'a> {
+    pub chat_id: i64,
+    pub reply_to_message_id: Option<i64>,
+    pub blocks: &'a [RichBlock],
+}
+
+pub struct EditRichMenuRequest<'a> {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub blocks: &'a [RichBlock],
+}
+
 pub struct AnswerCallbackRequest<'a> {
     pub callback_id: &'a str,
     pub text: Option<&'a str>,
@@ -211,6 +241,7 @@ pub struct SendMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
     pub caption: Option<&'a str>,
+    pub description: Option<&'a str>,
 }
 
 pub struct EditMediaByIdRequest<'a> {
@@ -219,11 +250,13 @@ pub struct EditMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_is_visible: bool,
     pub caption: Option<&'a str>,
+    pub description: Option<&'a str>,
 }
 
 pub struct MediaGroupItem {
     pub remote_id: Box<str>,
     pub webpage_url: Option<Url>,
+    pub description: Option<String>,
 }
 
 pub struct SendMediaGroupRequest {
@@ -251,6 +284,11 @@ pub trait MessengerPort: Send + Sync {
 
     /// An edit to identical content succeeds without a change.
     fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
+
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
+
+    /// An edit to identical content succeeds without a change.
+    fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
     fn answer_callback(&self, request: AnswerCallbackRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 

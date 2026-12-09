@@ -1,5 +1,9 @@
 use async_trait::async_trait;
-use sea_orm::{sea_query::OnConflict, ActiveValue::Set, ConnectionTrait, EntityTrait as _};
+use sea_orm::{
+    sea_query::{Expr, ExprTrait as _, OnConflict},
+    ActiveValue::Set,
+    ConnectionTrait, EntityTrait as _,
+};
 use std::convert::Infallible;
 
 use crate::{
@@ -27,6 +31,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            description,
+            media_format_id,
             media_type,
             created_at,
             audio_language,
@@ -34,16 +40,14 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             crop_end_time,
         }: DownloadedMedia,
     ) -> Result<(), ErrorKind<Infallible>> {
-        use downloaded_media::{
-            ActiveModel,
-            Column::{AudioLanguage, CropEndTime, CropStartTime, Domain, Id, MediaType},
-            Entity,
-        };
+        use downloaded_media::{ActiveModel, Entity};
 
         let model = ActiveModel {
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
+            description: Set(description),
+            media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),
@@ -53,11 +57,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         };
 
         Entity::insert(model)
-            .on_conflict(
-                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime])
-                    .do_nothing()
-                    .to_owned(),
-            )
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
             .exec_without_returning(self.conn)
             .await
             .map(|_| ())
@@ -71,6 +71,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            description,
+            media_format_id,
             media_type,
             created_at,
             audio_language,
@@ -80,14 +82,27 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
     ) -> Result<(), ErrorKind<Infallible>> {
         use downloaded_media::{
             ActiveModel,
-            Column::{AudioLanguage, CreatedAt, CropEndTime, CropStartTime, DisplayId, Domain, FileId, Id, MediaType},
+            Column::{
+                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaFormatId, MediaType,
+            },
             Entity,
         };
 
+        let columns = [Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime];
+        let (mut conflict, format_condition) = if media_format_id.is_some() {
+            (
+                OnConflict::columns(columns.into_iter().chain([MediaFormatId])),
+                Expr::col(MediaFormatId).is_not_null(),
+            )
+        } else {
+            (OnConflict::columns(columns), Expr::col(MediaFormatId).is_null())
+        };
         let model = ActiveModel {
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
+            description: Set(description),
+            media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
             created_at: Set(created_at),
@@ -98,8 +113,9 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
 
         Entity::insert(model)
             .on_conflict(
-                OnConflict::columns([Id, Domain, MediaType, AudioLanguage, CropStartTime, CropEndTime])
-                    .update_columns([FileId, DisplayId, CreatedAt])
+                conflict
+                    .target_and_where(format_condition)
+                    .update_columns([FileId, DisplayId, CreatedAt, Description])
                     .to_owned(),
             )
             .exec_without_returning(self.conn)

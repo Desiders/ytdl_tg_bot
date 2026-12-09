@@ -11,9 +11,13 @@ use crate::database::{
         chat::{ChatReader, ChatRepo},
         chat_config::{ChatConfigReader, ChatConfigRepo},
         downloaded_media::{DownloadedMediaReader, DownloadedMediaRepo},
+        media::{MediaReader, MediaRepo},
     },
-    readers::{chat::SeaOrmChatReader, chat_config::SeaOrmChatConfigReader, downloaded_media::SeaOrmDownloadedMediaReader},
-    repos::{chat::SeaOrmChatRepo, chat_config::SeaOrmChatConfigRepo, downloaded_media::SeaOrmDownloadedMediaRepo},
+    readers::{
+        chat::SeaOrmChatReader, chat_config::SeaOrmChatConfigReader, downloaded_media::SeaOrmDownloadedMediaReader,
+        media::SeaOrmMediaReader,
+    },
+    repos::{chat::SeaOrmChatRepo, chat_config::SeaOrmChatConfigRepo, downloaded_media::SeaOrmDownloadedMediaRepo, media::SeaOrmMediaRepo},
 };
 
 /// Creates a reader trait object from the shared database connection.
@@ -42,6 +46,14 @@ pub trait DownloadedMediaRepoFactory: Send + Sync {
     fn create<'a>(&self, conn: &'a DatabaseTransaction) -> Box<dyn DownloadedMediaRepo + 'a>;
 }
 
+pub trait MediaReaderFactory: Send + Sync {
+    fn create<'a>(&self, conn: &'a DatabaseConnection) -> Box<dyn MediaReader + 'a>;
+}
+
+pub trait MediaRepoFactory: Send + Sync {
+    fn create<'a>(&self, conn: &'a DatabaseTransaction) -> Box<dyn MediaRepo + 'a>;
+}
+
 /// Factory collection injected into `SeaOrmTxManager`. Add a field per entity reader/repo.
 pub struct TxManagerFactories {
     pub chat_reader: Box<dyn ChatReaderFactory>,
@@ -50,10 +62,13 @@ pub struct TxManagerFactories {
     pub chat_config_repo: Box<dyn ChatConfigRepoFactory>,
     pub downloaded_media_reader: Box<dyn DownloadedMediaReaderFactory>,
     pub downloaded_media_repo: Box<dyn DownloadedMediaRepoFactory>,
+    pub media_reader: Box<dyn MediaReaderFactory>,
+    pub media_repo: Box<dyn MediaRepoFactory>,
 }
 
 impl TxManagerFactories {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         chat_reader: Box<dyn ChatReaderFactory>,
         chat_repo: Box<dyn ChatRepoFactory>,
@@ -61,6 +76,8 @@ impl TxManagerFactories {
         chat_config_repo: Box<dyn ChatConfigRepoFactory>,
         downloaded_media_reader: Box<dyn DownloadedMediaReaderFactory>,
         downloaded_media_repo: Box<dyn DownloadedMediaRepoFactory>,
+        media_reader: Box<dyn MediaReaderFactory>,
+        media_repo: Box<dyn MediaRepoFactory>,
     ) -> Self {
         Self {
             chat_reader,
@@ -69,6 +86,8 @@ impl TxManagerFactories {
             chat_config_repo,
             downloaded_media_reader,
             downloaded_media_repo,
+            media_reader,
+            media_repo,
         }
     }
 }
@@ -121,6 +140,22 @@ impl DownloadedMediaRepoFactory for DefaultDownloadedMediaRepoFactory {
     }
 }
 
+#[derive(Clone)]
+pub struct DefaultMediaReaderFactory;
+impl MediaReaderFactory for DefaultMediaReaderFactory {
+    fn create<'a>(&self, conn: &'a DatabaseConnection) -> Box<dyn MediaReader + 'a> {
+        Box::new(SeaOrmMediaReader::new(conn))
+    }
+}
+
+#[derive(Clone)]
+pub struct DefaultMediaRepoFactory;
+impl MediaRepoFactory for DefaultMediaRepoFactory {
+    fn create<'a>(&self, conn: &'a DatabaseTransaction) -> Box<dyn MediaRepo + 'a> {
+        Box::new(SeaOrmMediaRepo::new(conn))
+    }
+}
+
 impl Default for TxManagerFactories {
     fn default() -> Self {
         Self::new(
@@ -130,6 +165,8 @@ impl Default for TxManagerFactories {
             Box::new(DefaultChatConfigRepoFactory),
             Box::new(DefaultDownloadedMediaReaderFactory),
             Box::new(DefaultDownloadedMediaRepoFactory),
+            Box::new(DefaultMediaReaderFactory),
+            Box::new(DefaultMediaRepoFactory),
         )
     }
 }

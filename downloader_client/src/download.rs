@@ -246,7 +246,7 @@ mod tests {
     use futures_util::{stream, Stream};
     use proto::downloader::{
         downloader_server::{Downloader, DownloaderServer},
-        MediaInfoRequest, MediaInfoResponse,
+        ListMediaFormatsRequest, MediaFormatCatalog, MediaInfoRequest, MediaInfoResponse,
     };
     use std::{
         pin::Pin,
@@ -277,6 +277,10 @@ mod tests {
 
         async fn get_media_info(&self, _: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
             Err(Status::unimplemented("Synthetic metadata"))
+        }
+
+        async fn list_media_formats(&self, _: Request<ListMediaFormatsRequest>) -> Result<Response<MediaFormatCatalog>, Status> {
+            Err(Status::unimplemented("Synthetic format catalog"))
         }
 
         async fn download_media(&self, _: Request<DownloadRequest>) -> Result<Response<Self::DownloadMediaStream>, Status> {

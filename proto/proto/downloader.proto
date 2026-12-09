@@ -20,6 +20,29 @@ message MediaInfoRequest {
   Range playlist_range = 3;
   string media_type = 4;
   uint64 max_file_size = 5;
+  VideoPreferences video_preferences = 6;
+}
+
+message VideoPreferences {
+  optional uint32 max_height = 1;
+  optional VideoCodec codec = 2;
+  optional VideoContainer container = 3;
+}
+
+enum VideoCodec {
+  VIDEO_CODEC_UNSPECIFIED = 0;
+  VIDEO_CODEC_H264 = 1;
+  VIDEO_CODEC_VP9 = 2;
+  VIDEO_CODEC_AV1 = 3;
+  VIDEO_CODEC_HEVC = 4;
+}
+
+enum VideoContainer {
+  VIDEO_CONTAINER_UNSPECIFIED = 0;
+  VIDEO_CONTAINER_MP4 = 1;
+  VIDEO_CONTAINER_WEBM = 2;
+  VIDEO_CONTAINER_MOV = 3;
+  VIDEO_CONTAINER_MKV = 4;
 }
 
 message MediaFormatEntry {
@@ -47,6 +70,7 @@ message MediaEntry {
   repeated MediaFormatEntry formats = 10;
   optional string direct_url = 11;
   string raw_info_json = 12;
+  optional string description = 13;
 }
 
 message PostEntry {
@@ -61,6 +85,35 @@ message MediaInfoResponse {
   repeated PostEntry posts = 2;
 }
 
+message ListMediaFormatsRequest {
+  string url = 1;
+  string audio_language = 2;
+  uint64 max_file_size = 3;
+}
+
+message MediaFormatCatalog {
+  string id = 1;
+  string webpage_url = 2;
+  optional string title = 3;
+  optional string uploader = 4;
+  optional string description = 5;
+  repeated CatalogFormatEntry video_formats = 6;
+  repeated CatalogFormatEntry audio_formats = 7;
+}
+
+message CatalogFormatEntry {
+  string format_id = 1;
+  string ext = 2;
+  optional int64 width = 3;
+  optional int64 height = 4;
+  optional uint64 filesize_approx = 5;
+  optional double fps = 6;
+  optional string vcodec = 7;
+  optional string acodec = 8;
+  // Source audio bitrate in kilobits per second.
+  optional double abr = 9;
+}
+
 message DownloadRequest {
   string url = 1;
   string format_id = 2;
@@ -69,6 +122,21 @@ message DownloadRequest {
   string audio_ext = 5;
   optional Section section = 6;
   uint64 max_file_size = 7;
+  // Resolves the selected format from fresh source metadata instead of using raw_info_json.
+  ExactFormat exact_format = 8;
+  // Raises the ordinary video height limit, up to 2160p.
+  optional uint32 max_video_height = 9;
+}
+
+message ExactFormat {
+  string media_id = 1;
+  string ext = 2;
+  optional int64 width = 3;
+  optional int64 height = 4;
+  optional double fps = 5;
+  optional string vcodec = 6;
+  optional string acodec = 7;
+  optional double abr = 8;
 }
 
 message PushCookieRequest {
@@ -139,6 +207,7 @@ message RecognizeSongResponse {
 
 service Downloader {
   rpc GetMediaInfo(MediaInfoRequest) returns (MediaInfoResponse);
+  rpc ListMediaFormats(ListMediaFormatsRequest) returns (MediaFormatCatalog);
   rpc DownloadMedia(DownloadRequest) returns (stream DownloadChunk);
 }
 

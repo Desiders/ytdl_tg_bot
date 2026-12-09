@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use futures_util::Stream;
+use proto::downloader::{CatalogFormatEntry, MediaFormatEntry};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -25,11 +26,16 @@ pub struct ShortMedia {
 
 #[derive(Debug, Clone)]
 pub struct MediaFormat {
+    pub id: Option<i64>,
     pub format_id: String,
     pub format_note: Option<String>,
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub fps: Option<f64>,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub abr: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
 }
@@ -95,6 +101,7 @@ impl fmt::Display for Thumbnail {
 pub struct Media {
     pub id: String,
     pub display_id: Option<String>,
+    pub description: Option<String>,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
@@ -203,6 +210,7 @@ impl From<Media> for ShortMedia {
 pub struct MediaWithFormat {
     pub id: String,
     pub display_id: Option<String>,
+    pub description: Option<String>,
     pub webpage_url: Url,
     pub title: Option<String>,
     pub language: Option<String>,
@@ -217,6 +225,7 @@ pub struct MediaWithFormat {
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub fps: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
     pub playlist_index: Option<i16>,
@@ -274,6 +283,7 @@ impl Playlist {
 #[derive(Debug)]
 pub struct MediaInPlaylist {
     pub file_id: String,
+    pub description: Option<String>,
     pub playlist_index: i16,
     pub webpage_url: Option<Url>,
 }
@@ -312,6 +322,7 @@ impl From<MediaWithFormat> for Media {
         MediaWithFormat {
             id,
             display_id,
+            description,
             webpage_url,
             title,
             language,
@@ -326,6 +337,7 @@ impl From<MediaWithFormat> for Media {
         Self {
             id,
             display_id,
+            description,
             webpage_url,
             direct_url: None,
             title,
@@ -347,19 +359,63 @@ impl From<MediaWithFormat> for MediaFormat {
             ext,
             width,
             height,
+            fps,
             aspect_ratio,
             filesize_approx,
             ..
         }: MediaWithFormat,
     ) -> Self {
         Self {
+            id: None,
             format_id,
             format_note,
             ext,
             width,
             height,
+            fps,
+            vcodec: None,
+            acodec: None,
+            abr: None,
             aspect_ratio,
             filesize_approx,
+        }
+    }
+}
+
+impl From<MediaFormatEntry> for MediaFormat {
+    fn from(format: MediaFormatEntry) -> Self {
+        Self {
+            id: None,
+            format_id: format.format_id,
+            format_note: None,
+            ext: format.ext,
+            width: format.width,
+            height: format.height,
+            fps: None,
+            vcodec: None,
+            acodec: None,
+            abr: None,
+            aspect_ratio: format.aspect_ratio,
+            filesize_approx: format.filesize_approx,
+        }
+    }
+}
+
+impl From<CatalogFormatEntry> for MediaFormat {
+    fn from(format: CatalogFormatEntry) -> Self {
+        Self {
+            id: None,
+            format_id: format.format_id,
+            format_note: None,
+            ext: format.ext,
+            width: format.width,
+            height: format.height,
+            fps: format.fps,
+            vcodec: format.vcodec,
+            acodec: format.acodec,
+            abr: format.abr,
+            aspect_ratio: None,
+            filesize_approx: format.filesize_approx,
         }
     }
 }

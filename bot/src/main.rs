@@ -28,7 +28,7 @@ use telers::{
         MessageType::{Audio, Text, Video, VideoNote, Voice},
     },
     event::{simple::Handler as SimpleHandler, telegram::Handler},
-    filters::{CallbackData, ChatType, Command, Filter as _, MessageType, State},
+    filters::{CallbackData, ChatType, Command, Filter as _, MessageType, SmartFilter, State},
     fsm::MemoryStorage,
     middlewares::outer::FSMContext,
     Bot, Dispatcher, Router,
@@ -43,11 +43,15 @@ use crate::{
         is_video_inline_result, random_cmd_is_enabled, text_contains_host_with_reply, text_contains_url, text_contains_url_with_reply,
         text_empty, url_is_blacklisted, url_is_skippable_by_param, GuestMention,
     },
-    handlers::{audio, chosen_inline, guest, inline_query, lang, menu, photo, shazam, start, stats, video},
+    handlers::{audio, chosen_inline, format, guest, inline_query, lang, menu, photo, shazam, start, stats, video},
+    interactors::format::FORMAT_FSM_DESTINY,
     middlewares::{CleanUrlMiddleware, CreateChatMiddleware, ReactionMiddleware},
     services::messenger::{telegram::TelegramMessenger, MessengerPort as _},
     utils::{on_shutdown, on_startup},
-    value_objects::menu::{DeleteDomain, MenuState, OpenScreen, SetLanguage, SetLinkVisibility},
+    value_objects::{
+        format::{SelectFormat, SetVideoPreference, OPEN_VIDEO_PREFERENCES},
+        menu::{DeleteDomain, MenuState, OpenScreen, SetLanguage, SetLinkVisibility},
+    },
 };
 
 type Messenger = TelegramMessenger;
@@ -88,7 +92,50 @@ async fn main() {
     let node_router = container.get::<NodeRouter>().await.unwrap();
     let cfg = container.get::<config::Config>().await.unwrap();
     let username = container.get::<Messenger>().await.unwrap().username().await.unwrap();
-    let fsm_storage = MemoryStorage::new();
+    let fsm_storage = (*container.get::<MemoryStorage>().await.unwrap()).clone();
+
+    let format_router = Router::new("format")
+        .on_message(|observer| {
+            observer
+                .register_outer_middleware(FSMContext::new(fsm_storage.clone()).destiny(FORMAT_FSM_DESTINY))
+                .register_inner_middleware(CleanUrlMiddleware)
+                .register(
+                    Handler::new(format::open::<Messenger>)
+                        .filter(MessageType::one(Text))
+                        .filter(Command::many(["format", "f"]))
+                        .filter(text_contains_url_with_reply)
+                        .filter(url_is_blacklisted.invert()),
+                )
+                .register(
+                    Handler::new(format::open::<Messenger>)
+                        .filter(Command::many(["format", "f"]))
+                        .filter(command_without_args.invert())
+                        .filter(text_contains_url_with_reply.invert()),
+                )
+        })
+        .on_callback_query(|observer| {
+            observer
+                .register_outer_middleware(FSMContext::new(fsm_storage.clone()).destiny(FORMAT_FSM_DESTINY))
+                .register(Handler::new(format::select::<Messenger>).filter(CallbackData::<SelectFormat>::new()))
+        });
+
+    let video_preferences_router = Router::new("video preferences")
+        .on_message(|observer| {
+            observer.register(
+                Handler::new(format::open_preferences::<Messenger>)
+                    .filter(Command::many(["format", "f"]))
+                    .filter(command_without_args)
+                    .filter(text_contains_url_with_reply.invert()),
+            )
+        })
+        .on_callback_query(|observer| {
+            observer
+                .register(
+                    Handler::new(format::open_preferences_from_menu::<Messenger>)
+                        .filter(SmartFilter::callback_query().data().matches(|data| data == OPEN_VIDEO_PREFERENCES)),
+                )
+                .register(Handler::new(format::set_preference::<Messenger>).filter(CallbackData::<SetVideoPreference>::new()))
+        });
 
     let download_router = Router::new("download")
         .on_guest_message(|observer| {
@@ -210,6 +257,15 @@ async fn main() {
                 )
         });
 
+    let menu_router = Router::new("menu").on_callback_query(|observer| {
+        observer
+            .register_outer_middleware(FSMContext::new(fsm_storage.clone()))
+            .register(Handler::new(menu::open_screen::<Messenger>).filter(CallbackData::<OpenScreen>::new()))
+            .register(Handler::new(menu::set_language::<Messenger>).filter(CallbackData::<SetLanguage>::new()))
+            .register(Handler::new(menu::set_link_visibility::<Messenger>).filter(CallbackData::<SetLinkVisibility>::new()))
+            .register(Handler::new(menu::remove_domain::<Messenger>).filter(CallbackData::<DeleteDomain>::new()))
+    });
+
     let router = setup_async_default(Router::new("main"), container.clone())
         .on_update(|observer| observer.register_outer_middleware(CreateChatMiddleware))
         .on_message(|observer| {
@@ -248,16 +304,11 @@ async fn main() {
                         .filter(is_via_bot.invert()),
                 )
         })
-        .on_callback_query(|observer| {
-            observer
-                .register_outer_middleware(FSMContext::new(fsm_storage))
-                .register(Handler::new(menu::open_screen::<Messenger>).filter(CallbackData::<OpenScreen>::new()))
-                .register(Handler::new(menu::set_language::<Messenger>).filter(CallbackData::<SetLanguage>::new()))
-                .register(Handler::new(menu::set_link_visibility::<Messenger>).filter(CallbackData::<SetLinkVisibility>::new()))
-                .register(Handler::new(menu::remove_domain::<Messenger>).filter(CallbackData::<DeleteDomain>::new()))
-        })
         .on_startup(|observer| observer.register(SimpleHandler::new(on_startup, (bot.clone(), node_router.clone(), cfg.clone()))))
         .on_shutdown(|observer| observer.register(SimpleHandler::new(on_shutdown, ())))
+        .include(format_router)
+        .include(video_preferences_router)
+        .include(menu_router)
         .include(download_router);
 
     let dispatcher = Dispatcher::builder()

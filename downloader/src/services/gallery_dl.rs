@@ -49,6 +49,7 @@ pub struct GalleryDlPost {
     pub author_handle: Option<String>,
     pub webpage_url: Url,
     pub media: Vec<GalleryDlEntry>,
+    is_twitter: bool,
 }
 
 #[instrument(skip_all)]
@@ -80,6 +81,30 @@ pub async fn get_posts(
     if posts.is_empty() {
         if let Some(message) = logged_error {
             return Err(GetInfoErrorKind::Extraction(message));
+        }
+    }
+    let remaining = deadline.saturating_duration_since(time::Instant::now()).as_secs();
+    if remaining > 0
+        && posts
+            .iter()
+            .any(|post| post.is_twitter && post.id.is_some() && post.text.trim().is_empty())
+    {
+        // gallery-dl's Twitter transform can drop text when X sends it in details.full_text.
+        let mut raw_options = options.to_vec();
+        raw_options.extend(["-o", "extractor.twitter.transform=false"]);
+        if let Ok(GalleryDlOutput { stdout: Some(stdout), .. }) =
+            run_gallery_dl_json(search, gallery_dl_cfg, remaining, cookie_path, true, &raw_options).await
+        {
+            if let Ok(raw_posts) = parse_gallery_dl_posts(&stdout, &request_url) {
+                for post in posts
+                    .iter_mut()
+                    .filter(|post| post.is_twitter && post.id.is_some() && post.text.trim().is_empty())
+                {
+                    if let Some(raw) = raw_posts.iter().find(|raw| raw.id == post.id && !raw.text.trim().is_empty()) {
+                        post.text.clone_from(&raw.text);
+                    }
+                }
+            }
         }
     }
     let remaining = deadline.saturating_duration_since(time::Instant::now()).as_secs();
@@ -138,7 +163,7 @@ fn post_from_metadata(metadata: Option<Value>, request_url: &Url) -> GalleryDlPo
         metadata,
     };
     GalleryDlPost {
-        id: entry.extract_id(),
+        id: entry.extract_post_id(),
         text: entry.extract_text().unwrap_or_default(),
         author: entry.extract_author_display_name(),
         author_handle: entry.extract_author_handle(),
@@ -147,12 +172,18 @@ fn post_from_metadata(metadata: Option<Value>, request_url: &Url) -> GalleryDlPo
             .filter(|url| matches!(url.scheme(), "http" | "https"))
             .unwrap_or_else(|| request_url.clone()),
         media: vec![],
+        is_twitter: entry
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("category"))
+            .and_then(Value::as_str)
+            == Some("twitter"),
     }
 }
 
 fn backfill_post_from_file(post: &mut GalleryDlPost, entry: &GalleryDlEntry, directory_metadata: Option<&Value>, request_url: &Url) {
     if post.id.is_none() {
-        post.id = entry.extract_id();
+        post.id = entry.extract_post_id();
     }
     if post.text.trim().is_empty() {
         post.text = entry.extract_text().unwrap_or_default();
@@ -220,15 +251,18 @@ fn parse_gallery_dl_posts(input: &[u8], request_url: &Url) -> Result<Vec<Gallery
             _ => {}
         }
     }
-    if posts.iter().all(|post| post.text.trim().is_empty() && post.media.is_empty()) {
-        posts.clear();
-    } else {
+    if posts
+        .iter()
+        .any(|post| !post.text.trim().is_empty() || !post.media.is_empty() || post.is_twitter && post.id.is_some())
+    {
         let mut first = true;
         posts.retain(|post| {
             let keep = first || post.id.is_some() || !post.text.trim().is_empty() || !post.media.is_empty();
             first = false;
             keep
         });
+    } else {
+        posts.clear();
     }
     posts.truncate(10);
     Ok(posts)
@@ -503,14 +537,18 @@ mod tests {
         let input = br#"[
             [2, {"content": "", "description": "Description text"}],
             [2, {"content": "   ", "caption": "Caption text"}],
-            [2, {"content": "", "description": "", "caption": "", "text": "Text field"}]
+            [2, {"content": "", "description": "", "caption": "", "text": "Text field"}],
+            [2, {"id": "opaque-id", "rest_id": "42", "details": {
+                "full_text": "\ud83e\uddea example https://t.co/attachment", "display_text_range": [0, 9]
+            }}]
         ]"#;
 
         let posts = super::parse_gallery_dl_posts(input, &request_url).unwrap();
         assert_eq!(
             posts.iter().map(|post| post.text.as_str()).collect::<Vec<_>>(),
-            ["Description text", "Caption text", "Text field"]
+            ["Description text", "Caption text", "Text field", "🧪 example"]
         );
+        assert_eq!(posts[3].id.as_deref(), Some("42"));
     }
 
     #[test]

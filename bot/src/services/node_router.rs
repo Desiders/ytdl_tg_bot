@@ -1,6 +1,6 @@
 pub use downloader_client::{
-    download_media, get_media_info, recognize_song, resolve_to_drm_free, DownloadErrorKind, DownloadEvent, DownloadSession,
-    DownloaderServiceTarget, GetMediaInfoErrorKind, NodeRouter, RecognizedSong, ResolveSourceErrorKind,
+    download_media, get_media_info, list_media_formats, recognize_song, resolve_to_drm_free, DownloadErrorKind, DownloadEvent,
+    DownloadSession, DownloaderServiceTarget, GetMediaInfoErrorKind, NodeRouter, RecognizedSong, ResolveSourceErrorKind,
 };
 use std::{convert::Infallible, sync::Arc};
 use tracing::{info, instrument};

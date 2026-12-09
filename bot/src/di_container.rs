@@ -11,7 +11,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use telers::{client::telegram::APIServer, Bot};
+use telers::{client::telegram::APIServer, fsm::MemoryStorage, Bot};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info};
 use uuid::ContextV7;
 
@@ -22,7 +23,7 @@ use crate::{
     },
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
     interactors::{
-        audio, auto, chosen_inline, config, enqueue_download, inline_query, lang, menu, photo, post, shazam, start, stats, video,
+        audio, auto, chosen_inline, config, enqueue_download, format, inline_query, lang, menu, photo, post, shazam, start, stats, video,
     },
     services::{
         chat,
@@ -177,6 +178,8 @@ registry! {
 registry! {
     scope(App) [
         provide(|| async move { Ok(Mutex::new(ContextV7::new())) }),
+        provide(|| async move { Ok(MemoryStorage::new()) }),
+        provide(|| async move { Ok(AsyncMutex::new(())) }),
         provide(|| async move { Ok(Client::new()) }),
         provide(|Inject(cfg): Inject<TrackingParamsConfig>| async move {
             match UrlCleaner::from_embedded_rules(&cfg) {
@@ -268,6 +271,31 @@ registry! {
     ],
 
     scope(Request) [
+        provide(|
+            Inject(messenger): Inject<Messenger>,
+            Inject(node_router),
+            Inject(updates),
+            Inject(tx_manager),
+            Inject(error_formatter)| async move {
+                Ok(format::Open::new(messenger, node_router, updates, tx_manager, error_formatter))
+            }
+        ),
+        provide(|
+            Inject(messenger): Inject<Messenger>,
+            Inject(tx_manager),
+            Inject(open),
+            Inject(queue)| async move {
+                Ok(format::Select::new(messenger, tx_manager, open, queue))
+            }
+        ),
+        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(format::preferences::Open::new(messenger)) }),
+        provide(|
+            Inject(messenger): Inject<Messenger>,
+            Inject(update_chat_cfg),
+            Inject(error_formatter)| async move {
+                Ok(format::preferences::Set::new(messenger, update_chat_cfg, error_formatter))
+            }
+        ),
         provide(|Inject(tx_manager)| async move { Ok(chat::SaveChat::new(tx_manager)) }),
         provide(|Inject(tx_manager)| async move { Ok(chat::GetChatConfig::new(tx_manager)) }),
         provide(|Inject(tx_manager)| async move { Ok(chat::AddExcludeDomain::new(tx_manager)) }),

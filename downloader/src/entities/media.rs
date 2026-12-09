@@ -15,6 +15,10 @@ pub struct MediaFormat {
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub fps: Option<f64>,
+    pub vcodec: Option<String>,
+    pub acodec: Option<String>,
+    pub abr: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
 }
@@ -80,6 +84,7 @@ impl fmt::Display for Thumbnail {
 pub struct Media {
     pub id: String,
     pub display_id: Option<String>,
+    pub description: Option<String>,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
@@ -162,6 +167,7 @@ impl fmt::Display for Media {
 pub struct MediaWithFormat {
     pub id: String,
     pub display_id: Option<String>,
+    pub description: Option<String>,
     pub webpage_url: Url,
     #[serde(default)]
     pub direct_url: Option<Url>,
@@ -181,8 +187,10 @@ pub struct MediaWithFormat {
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub fps: Option<f64>,
     pub aspect_ratio: Option<f32>,
     pub filesize_approx: Option<u64>,
+    pub filesize: Option<u64>,
     pub playlist_index: Option<i16>,
     #[serde(default)]
     pub protocol: Option<String>,
@@ -190,6 +198,7 @@ pub struct MediaWithFormat {
     pub vcodec: Option<String>,
     #[serde(default)]
     pub acodec: Option<String>,
+    pub abr: Option<f64>,
     // Fetch `direct_url` directly (snapsave), skipping yt-dlp
     #[serde(default)]
     pub direct_fetch: bool,
@@ -257,6 +266,7 @@ impl From<MediaWithFormat> for Media {
         MediaWithFormat {
             id,
             display_id,
+            description,
             webpage_url,
             direct_url,
             title,
@@ -274,6 +284,7 @@ impl From<MediaWithFormat> for Media {
         Self {
             id,
             display_id,
+            description,
             webpage_url,
             direct_url,
             title,
@@ -297,8 +308,13 @@ impl From<MediaWithFormat> for MediaFormat {
             ext,
             width,
             height,
+            fps,
+            vcodec,
+            acodec,
+            abr,
             aspect_ratio,
             filesize_approx,
+            filesize,
             ..
         }: MediaWithFormat,
     ) -> Self {
@@ -308,8 +324,12 @@ impl From<MediaWithFormat> for MediaFormat {
             ext,
             width,
             height,
+            fps,
+            vcodec,
+            acodec,
+            abr,
             aspect_ratio,
-            filesize_approx,
+            filesize_approx: filesize_approx.or(filesize),
         }
     }
 }
@@ -321,6 +341,7 @@ mod tests {
 
     fn media(live_status: Option<&str>, is_live: bool) -> Media {
         Media {
+            description: None,
             id: "id".into(),
             display_id: None,
             webpage_url: Url::parse("https://www.youtube.com/watch?v=test").unwrap(),

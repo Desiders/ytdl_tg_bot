@@ -2,7 +2,7 @@ use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
     interactors::{enqueue_download, Interactor as _},
     services::messenger::MessengerPort,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 use froodi::Inject;
@@ -41,6 +41,9 @@ where
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
+            video_preferences: own_chat_cfg
+                .as_ref()
+                .map_or(VideoPreferences::default(), |chat_cfg| chat_cfg.video_preferences),
             auto: true,
         })
         .await?;
@@ -74,6 +77,9 @@ where
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
+            video_preferences: own_chat_cfg
+                .as_ref()
+                .map_or(VideoPreferences::default(), |chat_cfg| chat_cfg.video_preferences),
             auto: false,
         })
         .await?;
@@ -107,6 +113,7 @@ where
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
+            video_preferences: VideoPreferences::default(),
             auto: false,
         })
         .await?;

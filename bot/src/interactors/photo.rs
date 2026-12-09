@@ -23,6 +23,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
+    value_objects::video_preferences::VideoPreferences,
 };
 
 pub struct Download<Messenger> {
@@ -141,13 +142,15 @@ where
                         audio_language: &Language::default(),
                         sections: None,
                         overwrite_cache,
+                        selected_media: None,
+                        video_preferences: VideoPreferences::default(),
                     })
                     .await
             }
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id)) => {
+            Ok(SingleCached(file_id, description)) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -158,6 +161,7 @@ where
                         webpage_url: Some(input.url),
                         link_is_visible: input.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -227,6 +231,7 @@ where
                     };
 
                     downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description.clone(),
                         file_id: file_id.clone(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url.clone()),
@@ -238,6 +243,8 @@ where
                             file_id,
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
+                            description: media.description.clone(),
+                            media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: Language::default(),
                             sections: None,

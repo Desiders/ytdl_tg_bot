@@ -26,6 +26,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
+    value_objects::{video_preferences::VideoPreferences, SelectedMedia},
 };
 
 pub struct Download<Messenger> {
@@ -77,6 +78,9 @@ pub struct DownloadInput<'a> {
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
     pub prefetched: Option<GetMediaByURLKind>,
+    pub selected_media: Option<&'a SelectedMedia>,
+    pub progress_message_id: Option<i64>,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
@@ -91,22 +95,27 @@ where
         debug!("Got url");
         let locale = input.chat_cfg.locale();
 
-        let progress_message = match progress::new(
-            self.messenger.as_ref(),
-            t!("download.preparing", locale = locale.as_str()).as_ref(),
-            input.chat_id,
-            Some(input.message_id),
-            None,
-        )
-        .await
-        {
-            Ok(progress_message) => progress_message,
-            Err(err) => {
-                error!(err = %self.error_formatter.format(&err), "Send progress error");
-                return Ok(None);
-            }
+        let progress_message_id = if let Some(message_id) = input.progress_message_id {
+            let _ = progress::is_preparing(self.messenger.as_ref(), input.chat_id, message_id, locale.as_str(), None).await;
+            message_id
+        } else {
+            let progress_message = match progress::new(
+                self.messenger.as_ref(),
+                t!("download.preparing", locale = locale.as_str()).as_ref(),
+                input.chat_id,
+                Some(input.message_id),
+                None,
+            )
+            .await
+            {
+                Ok(progress_message) => progress_message,
+                Err(err) => {
+                    error!(err = %self.error_formatter.format(&err), "Send progress error");
+                    return Ok(None);
+                }
+            };
+            progress_message.message_id
         };
-        let progress_message_id = progress_message.message_id;
         input.current_message.send_replace(Some((input.chat_id, progress_message_id)));
 
         let playlist_range = match input.params.0.get("items") {
@@ -177,13 +186,15 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
+                        selected_media: input.selected_media,
+                        video_preferences: input.video_preferences,
                     })
                     .await
             }
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id)) => {
+            Ok(SingleCached(file_id, description)) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -194,6 +205,7 @@ where
                         webpage_url: Some(input.url),
                         link_is_visible: input.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -221,9 +233,11 @@ where
                 let (cached_len, uncached_len) = (cached.len(), uncached.len());
                 let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
                 downloaded_playlist.extend(cached);
+                let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
                 for (position, (media, formats)) in uncached.into_iter().enumerate() {
-                    let (download_input, mut err_receiver, mut progress_receiver) =
-                        media::DownloadMediaInput::new_with_progress(input.url, &media, sections.as_ref(), formats);
+                    let (mut download_input, mut err_receiver, mut progress_receiver) =
+                        media::DownloadMediaInput::new_with_progress(download_url, &media, sections.as_ref(), formats);
+                    download_input.max_video_height = input.video_preferences.max_height;
                     let download_res = progress::with_optional_updates(self.media_downloader.execute(download_input), async {
                         while let Some(progress_str) = progress_receiver.recv().await {
                             if progress::is_downloading_with_progress(
@@ -260,6 +274,7 @@ where
                             });
                             continue;
                         }
+                        Err(err @ media::DownloadMediaErrorKind::FormatUnavailable) => return Err(HandlerError::new(err)),
                         Err(err) => {
                             error!(%err, "Download error");
                             candidate_errs.push(html_quote(self.error_formatter.format(&err).as_ref()));
@@ -270,6 +285,17 @@ where
                             break;
                         }
                     };
+
+                    if input
+                        .selected_media
+                        .is_some_and(|selected| !selected.format.matches_video_output(&format))
+                    {
+                        failed_media.push(progress::FailedMedia {
+                            webpage_url: media.webpage_url.clone(),
+                            errs: vec![t!("format.selected_unavailable", locale = locale.as_str()).into_owned()],
+                        });
+                        break;
+                    }
 
                     let file_id = match progress::while_sending(
                         self.upload_media.execute(send_media::upload::SendVideoInput {
@@ -310,17 +336,23 @@ where
                     };
 
                     downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description.clone(),
                         file_id: file_id.clone(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url.clone()),
                     });
 
+                    if !input.video_preferences.is_empty() && format.id.is_none() {
+                        continue;
+                    }
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id,
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
+                            description: media.description.clone(),
+                            media_format_id: format.id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -457,6 +489,7 @@ pub struct DownloadQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<DownloadQuietInput<'_>> for &DownloadQuiet<Messenger>
@@ -504,6 +537,7 @@ where
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,
+            video_preferences: input.video_preferences,
         };
 
         match self
@@ -516,6 +550,8 @@ where
                 audio_language: &audio_language,
                 sections: sections.as_ref(),
                 overwrite_cache,
+                selected_media: None,
+                video_preferences: input.video_preferences,
             })
             .await
         {
@@ -539,7 +575,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id) => {
+            SingleCached(file_id, description) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -550,6 +586,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_is_visible: ctx.link_is_visible,
                         caption: None,
+                        description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -561,8 +598,9 @@ where
                 let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
                 downloaded_playlist.extend(cached);
                 for (media, formats) in uncached {
-                    let (download_input, mut err_receiver, _) =
+                    let (mut download_input, mut err_receiver, _) =
                         media::DownloadMediaInput::new_with_progress(ctx.url, &media, ctx.sections, formats);
+                    download_input.max_video_height = ctx.video_preferences.max_height;
                     let result = self.media_downloader.execute(download_input).await;
                     while let Some(err) = err_receiver.recv().await {
                         error!(%err, "Download candidate error");
@@ -602,17 +640,23 @@ where
                     };
 
                     downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description.clone(),
                         file_id: file_id.clone(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url.clone()),
                     });
 
+                    if !ctx.video_preferences.is_empty() && format.id.is_none() {
+                        continue;
+                    }
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id,
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
+                            description: media.description.clone(),
+                            media_format_id: format.id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),
@@ -706,6 +750,7 @@ where
                             .into_iter()
                             .enumerate()
                             .map(|(index, media)| MediaInPlaylist {
+                                description: media.description,
                                 file_id: media.file_id,
                                 playlist_index: index.try_into().unwrap(),
                                 webpage_url: None,

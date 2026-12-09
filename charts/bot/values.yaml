@@ -1,7 +1,7 @@
 bot:
   image:
     repository: ghcr.io/desiders/ytdl_tg_bot
-    tag: "5.10.2"
+    tag: "5.11.0"
     pullPolicy: Always
 
 postgres:
@@ -58,7 +58,7 @@ valkey:
 telegramBotApi:
   image:
     repository: aiogram/telegram-bot-api
-    tag: "10.3"
+    tag: "10.5"
     pullPolicy: IfNotPresent
   dataDir: /var/lib/telegram-bot-api
   verbosity: 2
@@ -81,7 +81,7 @@ migration:
   command: up
   image:
     repository: ghcr.io/desiders/ytdl_tg_bot.migration
-    tag: "1.8.0"
+    tag: "1.9.0"
     pullPolicy: IfNotPresent
   backoffLimit: 0
   ttlSecondsAfterFinished: 600

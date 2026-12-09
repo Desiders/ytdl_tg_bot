@@ -9,7 +9,12 @@ use froodi::{async_impl::Container, DefaultScope::Request, ScopeWithErrorKind};
 use futures_util::FutureExt as _;
 use redis::aio::ConnectionManager;
 use rust_i18n::t;
-use telers::{errors::HandlerError, methods::SetMessageReaction, Bot};
+use telers::{
+    errors::HandlerError,
+    fsm::{MemoryStorage, StorageKey},
+    methods::SetMessageReaction,
+    Bot,
+};
 use tokio::{
     sync::watch,
     task::{JoinHandle, JoinSet},
@@ -23,8 +28,9 @@ use crate::{
     config::{DomainsWithReactionsConfig, PROGRESS_REFRESH_INTERVAL_SECS},
     entities::{DownloadJob, JobTarget},
     handlers_utils::progress,
-    interactors::{audio, auto, chosen_inline, photo, post, video, Interactor as _},
+    interactors::{audio, auto, chosen_inline, format, menu::Fsm, photo, post, video, Interactor as _},
     services::{
+        download::media::DownloadMediaErrorKind,
         messenger::{telegram::TelegramMessenger, MessengerError},
         node_router::NodeRouter,
         queue::{QueuedJob, RedisJobQueue},
@@ -320,6 +326,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         params: &job.params,
                         url,
                         link_is_visible: job.link_is_visible,
+                        video_preferences: job.video_preferences,
                     }))
                     .await?
                 } else {
@@ -332,6 +339,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         params: &job.params,
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
+                        video_preferences: job.video_preferences,
                     }))
                     .await?
                 }
@@ -349,6 +357,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     inline_message_id,
                     result_id,
                     prefetched: None,
+                    video_preferences: job.video_preferences,
                 }))
                 .await?
             }
@@ -393,7 +402,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
             let url = job.url.as_ref().ok_or(JobError::MissingUrl)?;
             // Each media type has its own interactor + `Input` type (same fields, distinct types),
             // so these can't collapse into a macro the way the inline arm below does.
-            match if job.auto { MediaType::Video } else { job.media_type } {
+            let result = match if job.auto { MediaType::Video } else { job.media_type } {
                 MediaType::Video => {
                     let interactor = child.get::<video::Download<TelegramMessenger>>().await.unwrap();
                     Box::pin(interactor.execute(video::DownloadInput {
@@ -405,8 +414,11 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
                         prefetched: None,
+                        selected_media: job.selected_media.as_ref(),
+                        progress_message_id: job.progress_message_id,
+                        video_preferences: job.video_preferences,
                     }))
-                    .await?;
+                    .await
                 }
                 MediaType::Audio => {
                     let interactor = child.get::<audio::Download<TelegramMessenger>>().await.unwrap();
@@ -421,8 +433,9 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         progress_message_id: job.progress_message_id,
                         base_text: job.base_text.as_deref(),
                         prefetched: None,
+                        selected_media: job.selected_media.as_ref(),
                     }))
-                    .await?;
+                    .await
                 }
                 MediaType::Photo => {
                     let interactor = child.get::<photo::Download<TelegramMessenger>>().await.unwrap();
@@ -437,8 +450,35 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                             link_is_visible: job.link_is_visible,
                             prefetched: None,
                         })
-                        .await?;
+                        .await
                 }
+            };
+            if let Err(err) = result {
+                if !matches!(
+                    err.downcast_ref::<DownloadMediaErrorKind>(),
+                    Some(DownloadMediaErrorKind::FormatUnavailable)
+                ) {
+                    return Err(err.into());
+                }
+                let menu = child.get::<format::Open<TelegramMessenger>>().await.unwrap();
+                let bot = child.get::<Bot>().await.unwrap();
+                let storage = child.get::<MemoryStorage>().await.unwrap();
+                let fsm = Fsm::new(
+                    (*storage).clone(),
+                    StorageKey::new(bot.id, *chat_id, *chat_id, None, None).destiny(format::FORMAT_FSM_DESTINY),
+                );
+                Box::pin(menu.execute(format::OpenInput {
+                    chat_id: *chat_id,
+                    message_id: *message_id,
+                    is_private: true,
+                    progress_message_id: job.progress_message_id,
+                    force_refresh: true,
+                    url: Some(url),
+                    params: &job.params,
+                    chat_cfg: &job.chat_cfg,
+                    fsm: &fsm,
+                }))
+                .await?;
             }
         }
         JobTarget::Inline {
@@ -458,6 +498,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                             inline_message_id,
                             result_id,
                             prefetched: None,
+                            video_preferences: job.video_preferences,
                         })
                         .await?;
                 }};
