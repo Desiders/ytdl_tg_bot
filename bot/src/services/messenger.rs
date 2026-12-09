@@ -125,11 +125,25 @@ pub struct EditMenuRequest<'a> {
     pub keyboard: &'a Keyboard,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    Default,
+    Success,
+    Danger,
+}
+
 pub enum RichBlock {
     Heading(String),
     Paragraph(String),
     Choice { button: Button, selected: bool, is_best: bool },
     Buttons(Vec<Button>),
+    StyledButtons(Vec<(Button, ButtonStyle)>),
+}
+
+pub struct SendRichMenuRequest<'a> {
+    pub chat_id: i64,
+    pub reply_to_message_id: Option<i64>,
+    pub blocks: &'a [RichBlock],
 }
 
 pub struct EditRichMenuRequest<'a> {
@@ -267,6 +281,8 @@ pub trait MessengerPort: Send + Sync {
 
     /// An edit to identical content succeeds without a change.
     fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
+
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
 
     /// An edit to identical content succeeds without a change.
     fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;

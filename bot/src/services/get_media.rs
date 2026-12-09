@@ -1,16 +1,22 @@
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+    sync::Arc,
+};
 
-use proto::downloader::{MediaInfoRequest, MediaInfoResponse};
+use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
+use serde::Deserialize;
 use tracing::{debug, info, instrument, warn};
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     config::YtToolkitConfig,
     database::TxManager,
     entities::{
-        language::Language, yt_toolkit::BasicInfo, DownloadedMedia, Media, MediaFormat, MediaInPlaylist, Playlist, Range,
-        RawMediaWithFormat, Sections,
+        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaFormat, MediaInPlaylist,
+        Playlist, Range, RawMediaWithFormat, Sections,
     },
     errors::ErrorKind,
     interactors::Interactor,
@@ -22,7 +28,10 @@ use crate::{
         yt_toolkit::{get_video_info, search_video, GetVideoInfoErrorKind, SearchVideoErrorKind},
     },
     utils::UrlCleaner,
-    value_objects::{MediaType, SelectedMedia},
+    value_objects::{
+        video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
+        MediaType, SelectedMedia,
+    },
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -56,6 +65,7 @@ pub struct GetMediaByURLInput<'a> {
     pub sections: Option<&'a Sections>,
     pub overwrite_cache: bool,
     pub selected_media: Option<&'a SelectedMedia>,
+    pub video_preferences: VideoPreferences,
 }
 
 pub type UncachedMedia = (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>);
@@ -105,33 +115,13 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetVideoByURL {
     type Err = GetMediaByURLErrorKind;
 
     #[instrument(skip_all)]
-    async fn execute(
-        self,
-        GetMediaByURLInput {
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
-            selected_media,
-        }: GetMediaByURLInput<'_>,
-    ) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: GetMediaByURLInput<'_>) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
             self.node_router.as_ref(),
             self.url_cleaner.as_ref(),
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
             MediaType::Video,
-            "video",
             &**self.tx_manager,
-            selected_media,
+            input,
         )
         .await
     }
@@ -159,33 +149,13 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetAudioByURL {
     type Err = GetMediaByURLErrorKind;
 
     #[instrument(skip_all)]
-    async fn execute(
-        self,
-        GetMediaByURLInput {
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
-            selected_media,
-        }: GetMediaByURLInput<'_>,
-    ) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: GetMediaByURLInput<'_>) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
             self.node_router.as_ref(),
             self.url_cleaner.as_ref(),
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
             MediaType::Audio,
-            "audio",
             &**self.tx_manager,
-            selected_media,
+            input,
         )
         .await
     }
@@ -213,33 +183,13 @@ impl Interactor<GetMediaByURLInput<'_>> for &GetPhotoByURL {
     type Err = GetMediaByURLErrorKind;
 
     #[instrument(skip_all)]
-    async fn execute(
-        self,
-        GetMediaByURLInput {
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
-            selected_media,
-        }: GetMediaByURLInput<'_>,
-    ) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: GetMediaByURLInput<'_>) -> Result<Self::Output, Self::Err> {
         get_media_by_url(
             self.node_router.as_ref(),
             self.url_cleaner.as_ref(),
-            url,
-            playlist_range,
-            cache_search,
-            domain,
-            audio_language,
-            sections,
-            overwrite_cache,
             MediaType::Photo,
-            "photo",
             &**self.tx_manager,
-            selected_media,
+            input,
         )
         .await
     }
@@ -303,21 +253,22 @@ impl Interactor<SearchMediaInfoInput<'_>> for &SearchMediaInfo {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn get_media_by_url(
     router: &NodeRouter,
     url_cleaner: &UrlCleaner,
-    url: &Url,
-    playlist_range: &Range,
-    cache_search: &str,
-    domain: Option<&str>,
-    audio_language: &Language,
-    sections: Option<&Sections>,
-    overwrite_cache: bool,
     media_type: MediaType,
-    media_type_str: &str,
     tx_manager: &dyn TxManager,
-    selected_media: Option<&SelectedMedia>,
+    GetMediaByURLInput {
+        url,
+        playlist_range,
+        cache_search,
+        domain,
+        audio_language,
+        sections,
+        overwrite_cache,
+        selected_media,
+        video_preferences,
+    }: GetMediaByURLInput<'_>,
 ) -> Result<GetMediaByURLKind, GetMediaByURLErrorKind> {
     let reader = tx_manager.downloaded_media_reader();
     let (start, end) = sections.map_or((None, None), |sections| (sections.start, sections.end));
@@ -361,11 +312,35 @@ async fn get_media_by_url(
                 });
             }
         }
+        let mut format = MediaFormat::from(&selected.format);
+        format.id = Some(selected.media_format_id);
         return Ok(GetMediaByURLKind::Playlist {
             cached: vec![],
-            uncached: vec![(media, vec![((&selected.format).into(), None)])],
+            uncached: vec![(media, vec![(format, None)])],
         });
     }
+
+    let media_type_str = match media_type {
+        MediaType::Video => "video",
+        MediaType::Audio => "audio",
+        MediaType::Photo => "photo",
+    };
+    let video_preferences = (media_type == MediaType::Video && !video_preferences.is_empty()).then(|| downloader::VideoPreferences {
+        max_height: video_preferences.max_height,
+        codec: video_preferences.codec.map(|codec| match codec {
+            VideoCodec::H264 => downloader::VideoCodec::H264.into(),
+            VideoCodec::Vp9 => downloader::VideoCodec::Vp9.into(),
+            VideoCodec::Av1 => downloader::VideoCodec::Av1.into(),
+            VideoCodec::Hevc => downloader::VideoCodec::Hevc.into(),
+        }),
+        container: video_preferences.container.map(|container| match container {
+            VideoContainer::Mp4 => downloader::VideoContainer::Mp4.into(),
+            VideoContainer::Webm => downloader::VideoContainer::Webm.into(),
+            VideoContainer::Mov => downloader::VideoContainer::Mov.into(),
+            VideoContainer::Mkv => downloader::VideoContainer::Mkv.into(),
+        }),
+    });
+    let use_preferences = video_preferences.is_some();
 
     // A photo post is an album by default: with no explicit `items=`, request every image up to the
     // playlist cap (the single-element default would otherwise return only the first photo).
@@ -399,7 +374,7 @@ async fn get_media_by_url(
     let cache_search = single_resolved.map_or(cache_search, Url::as_str);
 
     let is_single_media = playlist_range.is_single_element();
-    if is_single_media && !overwrite_cache {
+    if is_single_media && !overwrite_cache && !use_preferences {
         if let Some(media) = reader
             .get(
                 cache_search,
@@ -438,6 +413,7 @@ async fn get_media_by_url(
                         playlist_range: Some(Range::default().into()),
                         media_type: media_type_str.to_owned(),
                         max_file_size: router.max_file_size(),
+                        video_preferences: None,
                     },
                 )
                 .await
@@ -461,6 +437,7 @@ async fn get_media_by_url(
                 playlist_range: Some(request_range.into()),
                 media_type: media_type_str.to_owned(),
                 max_file_size: router.max_file_size(),
+                video_preferences,
             },
         )
         .await
@@ -471,12 +448,37 @@ async fn get_media_by_url(
 
     let mut cached = vec![];
     let mut uncached = vec![];
-    for (mut media, formats) in playlist.inner {
+    for (mut media, mut formats) in playlist.inner {
+        if use_preferences {
+            let catalog_url = if is_single_media {
+                url.clone()
+            } else {
+                url_cleaner.clean(&media.webpage_url).unwrap_or_else(|| media.webpage_url.clone())
+            };
+            register_video_formats(
+                tx_manager,
+                &media,
+                &catalog_url,
+                audio_language,
+                router.max_file_size(),
+                &mut formats,
+            )
+            .await?;
+        }
         media.clean_webpage_url(url_cleaner);
         let domain = media.webpage_url.host_str();
-        if !overwrite_cache {
+        let media_format_id = formats.first().and_then(|(format, _)| format.id);
+        if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
             if let Some(DownloadedMedia { file_id, description, .. }) = reader
-                .get(&media.id, domain, audio_language.language.as_deref(), media_type, start, end, None)
+                .get(
+                    &media.id,
+                    domain,
+                    audio_language.language.as_deref(),
+                    media_type,
+                    start,
+                    end,
+                    media_format_id,
+                )
                 .await?
             {
                 cached.push(MediaInPlaylist {
@@ -498,6 +500,84 @@ async fn get_media_by_url(
 
     info!(playlist_len, cached_len = cached.len(), unchached_len = uncached.len(), "Got media");
     Ok(GetMediaByURLKind::Playlist { cached, uncached })
+}
+
+#[derive(Deserialize)]
+struct VideoFormatMetadata {
+    fps: Option<f64>,
+    vcodec: Option<String>,
+    acodec: Option<String>,
+    abr: Option<f64>,
+}
+
+async fn register_video_formats(
+    tx_manager: &dyn TxManager,
+    media: &Media,
+    catalog_url: &Url,
+    audio_language: &Language,
+    max_file_size: u64,
+    formats: &mut [(MediaFormat, RawMediaWithFormat)],
+) -> Result<(), GetMediaByURLErrorKind> {
+    let mut ids = HashSet::new();
+    let candidates: Vec<_> = formats
+        .iter_mut()
+        .filter_map(|(format, raw)| {
+            if format.format_id.is_empty()
+                || format.ext.is_empty()
+                || !matches!((format.width, format.height), (Some(width), Some(height)) if width > 0 && height > 0)
+                || !ids.insert(format.format_id.clone())
+            {
+                return None;
+            }
+            let metadata: VideoFormatMetadata = serde_json::from_str(raw).ok()?;
+            if metadata.vcodec.as_deref().is_none_or(|codec| codec == "none") {
+                return None;
+            }
+            format.fps = metadata.fps.filter(|fps| fps.is_finite() && *fps > 0.0);
+            format.vcodec = metadata.vcodec;
+            format.acodec = metadata.acodec;
+            format.abr = metadata.abr.filter(|abr| abr.is_finite() && *abr > 0.0);
+            Some(CachedMediaFormat {
+                id: 0,
+                media_type: MediaType::Video,
+                format: format.clone(),
+            })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let tx = tx_manager.begin().await.map_err(ErrorKind::from)?;
+    let registered = tx
+        .media_repo()
+        .upsert_formats(CachedMedia {
+            id: Uuid::now_v7(),
+            url: catalog_url.to_string(),
+            source_id: media.id.clone(),
+            source_url: media.webpage_url.to_string(),
+            audio_language: audio_language.language.clone().unwrap_or_default(),
+            max_file_size: i64::try_from(max_file_size).unwrap_or(i64::MAX),
+            title: media.title.clone(),
+            description: media.description.clone(),
+            uploader: media.uploader.clone(),
+            formats: candidates,
+        })
+        .await;
+    let registered = match registered {
+        Ok(media) => media,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err.into());
+        }
+    };
+    tx.commit().await.map_err(ErrorKind::from)?;
+
+    let ids: HashMap<_, _> = registered.formats.into_iter().map(|entry| (entry.format, entry.id)).collect();
+    for (format, _) in formats {
+        format.id = ids.get(format).copied();
+    }
+    Ok(())
 }
 
 /// Applies the `items` range (1-based `start:count:step`) to the resolved URL list, mirroring how

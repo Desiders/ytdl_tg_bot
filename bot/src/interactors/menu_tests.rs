@@ -35,8 +35,8 @@ use crate::{
             AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction,
             DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTextRequest,
             EphemeralMessage, Keyboard, MenuMessage, MessengerError, MessengerPort, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
-            SendMenuRequest, SendTextRequest, SentMessage, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
-            UploadVideoRequest,
+            SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, UploadAudioRequest, UploadPhotoRequest,
+            UploadPhotoUrlRequest, UploadVideoRequest,
         },
         node_router, queue,
     },
@@ -131,6 +131,12 @@ impl MessengerPort for RecordingMessenger {
         self.record(format!("edit text {}", request.text));
         Ok(())
     }
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send {
+        let mut lines = vec![];
+        rich_blocks(request.blocks, &mut lines);
+        self.record(format!("send rich {}", lines.join("\n")));
+        ready(Ok(SentMessage { message_id: 3 }))
+    }
     fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
         let mut lines = vec![];
         rich_blocks(request.blocks, &mut lines);
@@ -220,6 +226,13 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
                 lines.push(format!("{marker} {}", button_data(button)));
             }
             RichBlock::Buttons(buttons) => lines.push(buttons.iter().map(button_data).collect::<Vec<_>>().join(" ")),
+            RichBlock::StyledButtons(buttons) => lines.push(
+                buttons
+                    .iter()
+                    .map(|(button, style)| format!("{style:?} {}", button_data(button)))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
         }
     }
 }
@@ -959,6 +972,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
                 id: 0,
                 media_type: MediaType::Video,
                 format: MediaFormat {
+                    id: None,
                     format_id: "video1+audio1".into(),
                     format_note: None,
                     ext: "mp4".into(),
@@ -976,6 +990,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
                 id: 0,
                 media_type: MediaType::Video,
                 format: MediaFormat {
+                    id: None,
                     format_id: "video2+audio2".into(),
                     format_note: None,
                     ext: "webm".into(),
@@ -993,6 +1008,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
                 id: 0,
                 media_type: MediaType::Audio,
                 format: MediaFormat {
+                    id: None,
                     format_id: "audio2".into(),
                     format_note: None,
                     ext: "webm".into(),
@@ -1335,4 +1351,103 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.contains(&format!("[▸ 1276×718 {video_tab}]")) && !menu.contains(labels[0]));
     interactor.execute(input(&browse_video)).await.unwrap();
     assert!(last_event().contains(labels[0]));
+}
+
+#[tokio::test]
+async fn rich_video_preferences_save_only_for_the_private_menu_owner() {
+    use crate::{
+        interactors::format::preferences,
+        value_objects::{
+            format::{SetVideoPreference, VideoPreferenceAction, OPEN_VIDEO_PREFERENCES},
+            video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
+        },
+    };
+    use telers::callback_data::CallbackData as _;
+
+    let fixture = Fixture::new(&[]).await;
+    assert!(fixture.saved_menu(Screen::Settings).await.contains(OPEN_VIDEO_PREFERENCES));
+    let messenger = Arc::new(RecordingMessenger(fixture.events.clone(), fixture.menu_send_error.clone()));
+    let opener = preferences::Open::new(messenger.clone());
+    let chat_cfg = fixture.chat().await.config;
+    opener
+        .execute(preferences::OpenInput {
+            access: access_input(CHAT_ID, Some(CALLBACK_ID)),
+            reply_to_message_id: Some(2),
+            chat_cfg: &chat_cfg,
+        })
+        .await
+        .unwrap();
+    let rendered = fixture.events().pop().unwrap();
+    assert!(rendered.starts_with("send rich Video format preferences"));
+    assert!(rendered.contains("Success [▸ Auto (1080p) video_preference:height.auto]"));
+    assert!(rendered.contains("Success [▸ Auto video_preference:codec.auto]"));
+    assert!(rendered.contains("Success [▸ Auto video_preference:container.auto]"));
+    assert!(rendered.contains("Default [360p video_preference:height.360]"));
+    assert!(rendered.contains("Default [1440p video_preference:height.1440]"));
+    assert!(rendered.contains("Default [2160p video_preference:height.2160]"));
+    assert!(rendered.contains("Danger [Reset preferences video_preference:reset]"));
+    let setter = preferences::Set::new(
+        messenger,
+        Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
+        fixture.formatter.clone(),
+    );
+    let set = |action, access| {
+        setter.execute(preferences::SetInput {
+            access,
+            rich_message_id: Some(3),
+            action,
+            chat_cfg: &chat_cfg,
+        })
+    };
+    for access in [
+        access_input(-7, Some(CALLBACK_ID)),
+        MenuAccessInput {
+            user_id: Some(CHAT_ID + 1),
+            ..access_input(CHAT_ID, Some(CALLBACK_ID))
+        },
+    ] {
+        set(VideoPreferenceAction::MaxHeight(Some(720)), access).await.unwrap();
+    }
+    assert_eq!(fixture.chat().await.config.video_preferences, VideoPreferences::default());
+    assert!(SetVideoPreference::unpack("video_preference:height.999").is_err());
+
+    let access = access_input(CHAT_ID, Some(CALLBACK_ID));
+    for height in [360, 1440, 2160] {
+        let data = SetVideoPreference::unpack(&format!("video_preference:height.{height}")).unwrap();
+        set(data.action, access).await.unwrap();
+        assert_eq!(fixture.chat().await.config.video_preferences.max_height, Some(height));
+    }
+    let av1 = SetVideoPreference::unpack("video_preference:codec.av1").unwrap();
+    set(av1.action, access).await.unwrap();
+    let preferences = fixture.chat().await.config.video_preferences;
+    assert_eq!(preferences.max_height, Some(2160));
+    assert_eq!(preferences.codec, Some(VideoCodec::Av1));
+    let rendered = fixture.events().pop().unwrap();
+    assert!(rendered.starts_with("edit rich Video format preferences"));
+    assert!(rendered.contains("Success [Auto (1080p) video_preference:height.auto]"));
+    assert!(rendered.contains("Default [▸ 2160p video_preference:height.2160]"));
+    assert!(rendered.contains("Default [▸ AV1 video_preference:codec.av1]"));
+
+    let hevc = SetVideoPreference::unpack("video_preference:codec.hevc").unwrap();
+    set(hevc.action, access).await.unwrap();
+    let mov = SetVideoPreference::unpack("video_preference:container.mov").unwrap();
+    set(mov.action, access).await.unwrap();
+    let preferences = fixture.chat().await.config.video_preferences;
+    assert_eq!(preferences.codec, Some(VideoCodec::Hevc));
+    assert_eq!(preferences.container, Some(VideoContainer::Mov));
+    let rendered = fixture.events().pop().unwrap();
+    assert!(rendered.contains("Default [▸ H.265 video_preference:codec.hevc]"));
+    assert!(rendered.contains("Default [▸ MOV video_preference:container.mov]"));
+
+    let mkv = SetVideoPreference::unpack("video_preference:container.mkv").unwrap();
+    set(mkv.action, access).await.unwrap();
+    assert_eq!(fixture.chat().await.config.video_preferences.container, Some(VideoContainer::Mkv));
+    let rendered = fixture.events().pop().unwrap();
+    assert!(rendered.contains("Default [▸ MKV video_preference:container.mkv]"));
+
+    set(VideoPreferenceAction::Reset, access).await.unwrap();
+    assert_eq!(fixture.chat().await.config.video_preferences, VideoPreferences::default());
+    let rendered = fixture.events().pop().unwrap();
+    assert!(rendered.contains("Success [▸ Auto video_preference:container.auto]"));
+    assert!(rendered.contains("Default [MKV video_preference:container.mkv]"));
 }

@@ -16,8 +16,8 @@ use proto::{
         download_chunk::Payload,
         downloader_server::{Downloader, DownloaderServer},
         node_capabilities_server::{NodeCapabilities, NodeCapabilitiesServer},
-        CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest, Empty, ExactFormat, ListMediaFormatsRequest, MediaFormatCatalog,
-        MediaInfoRequest, MediaInfoResponse, NodeStatus, PostEntry, SupportedDomainsResponse,
+        CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest, Empty, ExactFormat, ListMediaFormatsRequest, MediaEntry,
+        MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, NodeStatus, PostEntry, SupportedDomainsResponse,
     },
     FORMAT_UNAVAILABLE, TERMINAL_DOWNLOAD_STATUS_HEADER,
 };
@@ -49,7 +49,9 @@ use super::{
 use crate::{
     config::Config,
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
-    entities::{language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaForUpload, MediaFormat, MediaInPlaylist, Params},
+    entities::{
+        language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaForUpload, MediaFormat, MediaInPlaylist, Params, Range,
+    },
     services::{
         download::media,
         downloaded_media,
@@ -57,13 +59,13 @@ use crate::{
         messenger::{
             AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, DeleteMessageRequest,
             EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerError,
-            MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendTextRequest, SentMessage, TextFormat,
-            UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+            MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage,
+            TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
         },
         send_media,
     },
     utils::{ErrorFormatter, UrlCleaner},
-    value_objects::{MediaType, SelectedFormat, SelectedMedia},
+    value_objects::{video_preferences::VideoPreferences, MediaType, SelectedFormat, SelectedMedia},
 };
 
 #[derive(Default)]
@@ -72,6 +74,7 @@ struct State {
     replies: Mutex<VecDeque<Option<Status>>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
     catalog_error: Option<Status>,
+    video_info: Mutex<Option<MediaInfoResponse>>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
@@ -123,6 +126,11 @@ impl Downloader for FakeNode {
 
     async fn get_media_info(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
         let request = request.into_inner();
+        if request.media_type == "video" {
+            assert_eq!(request.video_preferences.and_then(|preferences| preferences.max_height), Some(1440));
+            let response = self.0.video_info.lock().unwrap().clone().expect("Expected video metadata request");
+            return Ok(Response::new(response));
+        }
         assert_eq!(
             request.media_type, "post",
             "Download tests use prefetched metadata or an exact format"
@@ -297,6 +305,9 @@ impl MessengerPort for RecordingMessenger {
         }
         Ok(())
     }
+    fn send_rich_menu(&self, _: SendRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<SentMessage, MessengerError>> + Send {
+        std::future::poll_fn(|_| unreachable!())
+    }
     fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<(), MessengerError>> + Send {
         std::future::poll_fn(|_| unreachable!())
     }
@@ -393,6 +404,7 @@ struct Fixture {
     cleaner: Arc<UrlCleaner>,
     url: Url,
     base_text: Option<&'static str>,
+    video_preferences: VideoPreferences,
     server: JoinHandle<()>,
 }
 
@@ -435,6 +447,7 @@ impl Fixture {
             cfg: Arc::new(cfg),
             url: Url::parse("https://example.test/playlist").unwrap(),
             base_text: None,
+            video_preferences: VideoPreferences::default(),
             formatter: Arc::new(ErrorFormatter::new("test")),
             // Metadata is prefetched; cache writes may fail without affecting delivery.
             tx: Arc::new(Box::new(SeaOrmTxManager::new(
@@ -538,6 +551,7 @@ impl Fixture {
                     link_is_visible: false,
                     prefetched: Some(prefetched),
                     selected_media: None,
+                    video_preferences: self.video_preferences,
                     progress_message_id: progress.map(|(message_id, _)| message_id),
                 })
                 .await
@@ -584,6 +598,7 @@ impl Fixture {
             inline_message_id: "synthetic-inline",
             result_id: "synthetic-result",
             prefetched: Some(playlist(1)),
+            video_preferences: VideoPreferences::default(),
         };
         if audio {
             chosen_inline::DownloadAudio::new(
@@ -635,6 +650,7 @@ impl Fixture {
             sections: None,
             audio_language: &language,
             overwrite_cache: false,
+            video_preferences: VideoPreferences::default(),
         };
         if audio {
             AudioFulfiller::new(
@@ -691,6 +707,7 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                     },
                     vec![(
                         MediaFormat {
+                            id: None,
                             format_id: index.to_string(),
                             format_note: None,
                             ext: "mp4".into(),
@@ -1485,6 +1502,98 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn preferred_video_reuses_only_the_chosen_rendition() {
+    let (_postgres, mut fixture) = Fixture::with_database().await;
+    let preferences = VideoPreferences {
+        max_height: Some(1440),
+        ..Default::default()
+    };
+    fixture.video_preferences = preferences;
+    let source_id = "synthetic-video";
+    let cache = downloaded_media::AddVideo::new(fixture.tx.clone());
+    cache
+        .execute(downloaded_media::AddMediaInput {
+            file_id: "automatic-file".into(),
+            id: source_id.into(),
+            domain: fixture.url.host_str().map(ToOwned::to_owned),
+            media_format_id: None,
+            display_id: None,
+            description: None,
+            audio_language: Language::default(),
+            sections: None,
+            overwrite_cache: false,
+        })
+        .await
+        .unwrap();
+
+    *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
+        entries: vec![MediaEntry {
+            id: source_id.into(),
+            webpage_url: fixture.url.to_string(),
+            playlist_index: 1,
+            formats: vec![MediaFormatEntry {
+                format_id: "preferred".into(),
+                ext: "mp4".into(),
+                width: Some(2560),
+                height: Some(1440),
+                raw_info_json: serde_json::json!({"vcodec": "avc1", "acodec": "mp4a"}).to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+
+    let get_video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let playlist_range = Range::default();
+    let audio_language = Language::default();
+    let input = |video_preferences| get_media::GetMediaByURLInput {
+        url: &fixture.url,
+        playlist_range: &playlist_range,
+        cache_search: source_id,
+        domain: fixture.url.domain(),
+        audio_language: &audio_language,
+        sections: None,
+        overwrite_cache: false,
+        selected_media: None,
+        video_preferences,
+    };
+    let GetMediaByURLKind::Playlist { cached, uncached } = get_video.execute(input(preferences)).await.unwrap() else {
+        panic!("Expected a preferred rendition, despite the cached automatic video");
+    };
+    assert!(cached.is_empty());
+    assert!(uncached[0].1[0].0.id.is_some());
+    assert!(fixture
+        .tx
+        .media_reader()
+        .get_by_url(fixture.url.as_str(), "", i64::try_from(fixture.router.max_file_size()).unwrap())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(fixture
+        .command_media(MediaType::Video, GetMediaByURLKind::Playlist { cached, uncached }, None)
+        .await
+        .is_some());
+    {
+        let requests = fixture.state.download_requests.lock().unwrap();
+        let [request] = requests.as_slice() else {
+            panic!("Expected one request for the preferred rendition");
+        };
+        assert_eq!(request.max_video_height, Some(1440));
+        assert!(request.exact_format.is_none());
+    }
+    let GetMediaByURLKind::Playlist { cached, uncached } = get_video.execute(input(preferences)).await.unwrap() else {
+        panic!("Expected the cached rendition for the selected format");
+    };
+    assert!(uncached.is_empty());
+    assert_eq!(cached[0].file_id, "synthetic-file-id");
+    assert!(matches!(
+        get_video.execute(input(VideoPreferences::default())).await.unwrap(),
+        GetMediaByURLKind::SingleCached(file_id, _) if file_id == "automatic-file"
+    ));
 }
 
 #[tokio::test]

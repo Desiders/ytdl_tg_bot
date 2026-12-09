@@ -2,7 +2,7 @@ use sea_orm_migration::{
     async_trait::async_trait,
     prelude::*,
     schema::{
-        big_integer, big_integer_null, double_null, enumeration, integer, integer_null, string, string_null, text, text_null,
+        big_integer, big_integer_null, double_null, enumeration, integer_null, string, string_null, text, text_null,
         timestamp_with_time_zone, uuid,
     },
     sea_orm::Iterable as _,
@@ -65,10 +65,30 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
-        create_media_tables(manager).await
+        create_media_tables(manager).await?;
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ChatConfigs::Table)
+                    .add_column(big_integer_null(ChatConfigs::VideoMaxHeight))
+                    .add_column(string_null(ChatConfigs::VideoCodec))
+                    .add_column(string_null(ChatConfigs::VideoContainer))
+                    .to_owned(),
+            )
+            .await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .alter_table(
+                Table::alter()
+                    .table(ChatConfigs::Table)
+                    .drop_column(ChatConfigs::VideoMaxHeight)
+                    .drop_column(ChatConfigs::VideoCodec)
+                    .drop_column(ChatConfigs::VideoContainer)
+                    .to_owned(),
+            )
+            .await?;
         manager.drop_table(Table::drop().table(MediaFormats::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(Media::Table).to_owned()).await?;
 
@@ -179,7 +199,7 @@ async fn create_media_tables(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                 .col(uuid(MediaFormats::MediaId))
                 .col(text(MediaFormats::FormatId))
                 .col(enumeration(MediaFormats::MediaType, MediaType, MediaTypeVariants::iter()))
-                .col(integer(MediaFormats::Position))
+                .col(integer_null(MediaFormats::Position))
                 .col(string(MediaFormats::Ext))
                 .col(big_integer_null(MediaFormats::Width))
                 .col(big_integer_null(MediaFormats::Height))
@@ -207,6 +227,14 @@ async fn create_media_tables(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                 .to_owned(),
         )
         .await
+}
+
+#[derive(DeriveIden)]
+enum ChatConfigs {
+    Table,
+    VideoMaxHeight,
+    VideoCodec,
+    VideoContainer,
 }
 
 #[derive(Clone, Copy, DeriveIden)]

@@ -14,7 +14,7 @@ use crate::{
         messenger::{AnswerGuestRequest, EditTarget, EditTextRequest, MessengerPort, TextFormat},
         queue::RedisJobQueue,
     },
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 pub struct EnqueueCommandDownload<Messenger> {
@@ -37,6 +37,7 @@ pub struct EnqueueCommandInput<'a> {
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
     pub progress_message_id: Option<i64>,
     pub base_text: Option<&'a str>,
     /// When set, the worker classifies the link and runs the auto download (`media_type` is then an
@@ -66,6 +67,7 @@ where
                 message_id: input.message_id,
             },
         );
+        job.video_preferences = input.video_preferences;
         if input.auto {
             job = job.with_auto(input.quiet);
         }
@@ -105,6 +107,7 @@ pub struct EnqueueInlineInput<'a> {
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
     /// When set, the worker classifies the link and runs the inline auto download (`media_type` is
     /// then an ignored placeholder).
     pub auto: bool,
@@ -119,7 +122,7 @@ where
 
     #[instrument(skip_all, fields(inline_message_id = input.inline_message_id, result_id = input.result_id))]
     async fn execute(self, input: EnqueueInlineInput<'_>) -> Result<Self::Output, Self::Err> {
-        let job = DownloadJob::new(
+        let mut job = DownloadJob::new(
             input.media_type,
             input.url.cloned(),
             input.params.clone(),
@@ -130,6 +133,7 @@ where
                 result_id: input.result_id.to_owned(),
             },
         );
+        job.video_preferences = input.video_preferences;
         // Inline shows progress via message edits, so `quiet` is irrelevant here.
         let job = if input.auto { job.with_auto(false) } else { job };
 
@@ -213,6 +217,7 @@ where
                 params: &Params::default(),
                 chat_cfg: &ChatConfig::new(0, false, input.locale.as_str().to_owned()),
                 link_is_visible: false,
+                video_preferences: VideoPreferences::default(),
                 auto: true,
             })
             .await

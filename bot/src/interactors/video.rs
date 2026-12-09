@@ -26,7 +26,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::SelectedMedia,
+    value_objects::{video_preferences::VideoPreferences, SelectedMedia},
 };
 
 pub struct Download<Messenger> {
@@ -80,6 +80,7 @@ pub struct DownloadInput<'a> {
     pub prefetched: Option<GetMediaByURLKind>,
     pub selected_media: Option<&'a SelectedMedia>,
     pub progress_message_id: Option<i64>,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
@@ -186,6 +187,7 @@ where
                         sections: sections.as_ref(),
                         overwrite_cache,
                         selected_media: input.selected_media,
+                        video_preferences: input.video_preferences,
                     })
                     .await
             }
@@ -232,8 +234,9 @@ where
                 downloaded_playlist.extend(cached);
                 let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
                 for (position, (media, formats)) in uncached.into_iter().enumerate() {
-                    let (download_input, mut err_receiver, mut progress_receiver) =
+                    let (mut download_input, mut err_receiver, mut progress_receiver) =
                         media::DownloadMediaInput::new_with_progress(download_url, &media, sections.as_ref(), formats);
+                    download_input.max_video_height = input.video_preferences.max_height;
                     let download_res = progress::with_optional_updates(self.media_downloader.execute(download_input), async {
                         while let Some(progress_str) = progress_receiver.recv().await {
                             if progress::is_downloading_with_progress(
@@ -338,6 +341,9 @@ where
                         webpage_url: Some(media.webpage_url.clone()),
                     });
 
+                    if !input.video_preferences.is_empty() && format.id.is_none() {
+                        continue;
+                    }
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
@@ -345,7 +351,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            media_format_id: input.selected_media.map(|selected| selected.media_format_id),
+                            media_format_id: format.id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -482,6 +488,7 @@ pub struct DownloadQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<DownloadQuietInput<'_>> for &DownloadQuiet<Messenger>
@@ -529,6 +536,7 @@ where
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,
+            video_preferences: input.video_preferences,
         };
 
         match self
@@ -542,6 +550,7 @@ where
                 sections: sections.as_ref(),
                 overwrite_cache,
                 selected_media: None,
+                video_preferences: input.video_preferences,
             })
             .await
         {
@@ -587,8 +596,9 @@ where
                 let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
                 downloaded_playlist.extend(cached);
                 for (media, formats) in uncached {
-                    let (download_input, mut err_receiver, _) =
+                    let (mut download_input, mut err_receiver, _) =
                         media::DownloadMediaInput::new_with_progress(ctx.url, &media, ctx.sections, formats);
+                    download_input.max_video_height = ctx.video_preferences.max_height;
                     let result = self.media_downloader.execute(download_input).await;
                     while let Some(err) = err_receiver.recv().await {
                         error!(%err, "Download candidate error");
@@ -634,6 +644,9 @@ where
                         webpage_url: Some(media.webpage_url.clone()),
                     });
 
+                    if !ctx.video_preferences.is_empty() && format.id.is_none() {
+                        continue;
+                    }
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
@@ -641,7 +654,7 @@ where
                             id: media.id.clone(),
                             display_id: media.display_id.clone(),
                             description: media.description.clone(),
-                            media_format_id: None,
+                            media_format_id: format.id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),

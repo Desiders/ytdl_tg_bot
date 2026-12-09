@@ -20,6 +20,29 @@ message MediaInfoRequest {
   Range playlist_range = 3;
   string media_type = 4;
   uint64 max_file_size = 5;
+  VideoPreferences video_preferences = 6;
+}
+
+message VideoPreferences {
+  optional uint32 max_height = 1;
+  optional VideoCodec codec = 2;
+  optional VideoContainer container = 3;
+}
+
+enum VideoCodec {
+  VIDEO_CODEC_UNSPECIFIED = 0;
+  VIDEO_CODEC_H264 = 1;
+  VIDEO_CODEC_VP9 = 2;
+  VIDEO_CODEC_AV1 = 3;
+  VIDEO_CODEC_HEVC = 4;
+}
+
+enum VideoContainer {
+  VIDEO_CONTAINER_UNSPECIFIED = 0;
+  VIDEO_CONTAINER_MP4 = 1;
+  VIDEO_CONTAINER_WEBM = 2;
+  VIDEO_CONTAINER_MOV = 3;
+  VIDEO_CONTAINER_MKV = 4;
 }
 
 message MediaFormatEntry {
@@ -101,6 +124,8 @@ message DownloadRequest {
   uint64 max_file_size = 7;
   // Resolves the selected format from fresh source metadata instead of using raw_info_json.
   ExactFormat exact_format = 8;
+  // Raises the ordinary video height limit, up to 2160p.
+  optional uint32 max_video_height = 9;
 }
 
 message ExactFormat {

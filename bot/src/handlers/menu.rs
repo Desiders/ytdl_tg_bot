@@ -356,7 +356,7 @@ pub(super) fn message_access_input(message: &Message) -> MenuAccessInput<'static
     }
 }
 
-fn callback_access_input(query: &CallbackQuery) -> Option<MenuAccessInput<'_>> {
+pub(super) fn callback_access_input(query: &CallbackQuery) -> Option<MenuAccessInput<'_>> {
     let message = query.message.as_deref()?;
     Some(MenuAccessInput {
         chat_id: message.chat().id(),

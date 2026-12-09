@@ -22,7 +22,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 pub enum AutoResult {
@@ -41,6 +41,7 @@ pub struct FulfillCtx<'a> {
     pub sections: Option<&'a Sections>,
     pub audio_language: &'a Language,
     pub overwrite_cache: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 // Silent audio download+send for an already-resolved result.
@@ -370,6 +371,7 @@ pub struct AutoQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<AutoQuietInput<'_>> for &AutoQuiet<Messenger>
@@ -417,6 +419,7 @@ where
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,
+            video_preferences: input.video_preferences,
         };
 
         // Same classification as the loud `Auto`, then send silently via the type's fulfiller.
@@ -429,6 +432,7 @@ where
             sections.as_ref(),
             &audio_language,
             overwrite_cache,
+            input.video_preferences,
             is_audio_first(&self.audio_first, input.url),
         )
         .await;
@@ -458,17 +462,22 @@ pub(crate) async fn classify(
     sections: Option<&Sections>,
     audio_language: &Language,
     overwrite_cache: bool,
+    video_preferences: VideoPreferences,
     audio_first: bool,
 ) -> (MediaType, Option<GetMediaByURLKind>) {
     if audio_first {
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
             return (media_type, Some(result));
         }
-        if let Some((media_type, result)) = probe_video(get_video, url, range, sections, audio_language, overwrite_cache).await {
+        if let Some((media_type, result)) =
+            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
+        {
             return (media_type, Some(result));
         }
     } else {
-        if let Some((media_type, result)) = probe_video(get_video, url, range, sections, audio_language, overwrite_cache).await {
+        if let Some((media_type, result)) =
+            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
+        {
             return (media_type, Some(result));
         }
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
@@ -488,6 +497,7 @@ async fn probe_video(
     sections: Option<&Sections>,
     audio_language: &Language,
     overwrite_cache: bool,
+    video_preferences: VideoPreferences,
 ) -> Option<(MediaType, GetMediaByURLKind)> {
     match get_video
         .execute(get_media::GetMediaByURLInput {
@@ -499,6 +509,7 @@ async fn probe_video(
             sections,
             overwrite_cache,
             selected_media: None,
+            video_preferences,
         })
         .await
         .ok()?
@@ -527,6 +538,7 @@ async fn probe_audio(
             sections,
             overwrite_cache,
             selected_media: None,
+            video_preferences: VideoPreferences::default(),
         })
         .await
         .ok()?
@@ -553,6 +565,7 @@ async fn probe_photo(
             sections: None,
             overwrite_cache,
             selected_media: None,
+            video_preferences: VideoPreferences::default(),
         })
         .await
         .ok()?;
@@ -637,6 +650,7 @@ impl<Messenger> Auto<Messenger> {
         sections: Option<&Sections>,
         audio_language: &Language,
         overwrite_cache: bool,
+        video_preferences: VideoPreferences,
         audio_first: bool,
     ) -> (MediaType, Option<GetMediaByURLKind>) {
         classify(
@@ -648,6 +662,7 @@ impl<Messenger> Auto<Messenger> {
             sections,
             audio_language,
             overwrite_cache,
+            video_preferences,
             audio_first,
         )
         .await
@@ -662,6 +677,7 @@ pub struct AutoInput<'a> {
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub video_preferences: VideoPreferences,
 }
 
 impl<Messenger> Interactor<AutoInput<'_>> for &Auto<Messenger>
@@ -697,6 +713,7 @@ where
                 sections.as_ref(),
                 &audio_language,
                 overwrite_cache,
+                input.video_preferences,
                 is_audio_first(&self.audio_first, input.url),
             )
             .await;
@@ -720,6 +737,7 @@ where
                         prefetched,
                         selected_media: None,
                         progress_message_id: None,
+                        video_preferences: input.video_preferences,
                     })
                     .await
             }
@@ -799,6 +817,7 @@ mod tests {
             thumbnails: vec![],
         };
         let format = MediaFormat {
+            id: None,
             format_id: "0".into(),
             format_note: None,
             ext: ext.into(),

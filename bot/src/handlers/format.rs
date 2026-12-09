@@ -2,17 +2,23 @@ use froodi::Inject;
 use telers::{
     enums::ChatType,
     event::{telegram::HandlerResult, EventReturn},
-    types::{CallbackQuery, Message},
+    types::{CallbackQuery, MaybeInaccessibleMessage, Message},
     Extension,
 };
 use tracing::instrument;
 use url::Url;
 
+use super::menu::{callback_access_input, message_access_input};
+
 use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
-    interactors::{format, menu::Fsm, Interactor as _},
+    interactors::{
+        format::{self, preferences},
+        menu::Fsm,
+        Interactor as _,
+    },
     services::messenger::MessengerPort,
-    value_objects::format::SelectFormat,
+    value_objects::format::{SelectFormat, SetVideoPreference},
 };
 
 #[instrument(skip_all)]
@@ -69,6 +75,82 @@ where
             data: &data,
             locale: chat_cfg.locale(),
             fsm: &fsm,
+        })
+        .await?;
+    Ok(EventReturn::Finish)
+}
+
+#[instrument(skip_all)]
+pub async fn open_preferences<Messenger>(
+    message: Message,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
+    Inject(interactor): Inject<preferences::Open<Messenger>>,
+) -> HandlerResult
+where
+    Messenger: MessengerPort,
+{
+    let Some(chat_cfg) = chat_cfg else {
+        return Ok(EventReturn::Finish);
+    };
+    interactor
+        .execute(preferences::OpenInput {
+            access: message_access_input(&message),
+            reply_to_message_id: Some(message.message_id()).filter(|&id| id > 0),
+            chat_cfg: &chat_cfg,
+        })
+        .await?;
+    Ok(EventReturn::Finish)
+}
+
+#[instrument(skip_all)]
+pub async fn open_preferences_from_menu<Messenger>(
+    query: CallbackQuery,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
+    Inject(interactor): Inject<preferences::Open<Messenger>>,
+) -> HandlerResult
+where
+    Messenger: MessengerPort,
+{
+    let (Some(chat_cfg), Some(access)) = (chat_cfg, callback_access_input(&query)) else {
+        return Ok(EventReturn::Finish);
+    };
+    interactor
+        .execute(preferences::OpenInput {
+            access,
+            reply_to_message_id: query
+                .message
+                .as_deref()
+                .map(MaybeInaccessibleMessage::message_id)
+                .filter(|&id| id > 0),
+            chat_cfg: &chat_cfg,
+        })
+        .await?;
+    Ok(EventReturn::Finish)
+}
+
+#[instrument(skip_all)]
+pub async fn set_preference<Messenger>(
+    query: CallbackQuery,
+    data: SetVideoPreference,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
+    Inject(interactor): Inject<preferences::Set<Messenger>>,
+) -> HandlerResult
+where
+    Messenger: MessengerPort,
+{
+    let (Some(chat_cfg), Some(access)) = (chat_cfg, callback_access_input(&query)) else {
+        return Ok(EventReturn::Finish);
+    };
+    let rich_message_id = query
+        .message
+        .as_deref()
+        .and_then(|message| message.rich_message().map(|_| message.message_id()));
+    interactor
+        .execute(preferences::SetInput {
+            access,
+            rich_message_id,
+            action: data.action,
+            chat_cfg: &chat_cfg,
         })
         .await?;
     Ok(EventReturn::Finish)

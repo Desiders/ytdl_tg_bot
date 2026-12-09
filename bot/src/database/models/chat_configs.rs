@@ -12,6 +12,9 @@ pub struct Model {
     pub updated_at: TimeDateTimeWithTimeZone,
     pub link_is_visible: bool,
     pub language: String,
+    pub video_max_height: Option<i64>,
+    pub video_codec: Option<String>,
+    pub video_container: Option<String>,
     #[sea_orm(belongs_to, from = "tg_id", to = "tg_id", on_update = "Cascade", on_delete = "Cascade")]
     pub chats: HasOne<super::chats::Entity>,
 }

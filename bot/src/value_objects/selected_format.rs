@@ -62,6 +62,7 @@ impl From<&MediaFormat> for SelectedFormat {
 impl From<&SelectedFormat> for MediaFormat {
     fn from(format: &SelectedFormat) -> Self {
         Self {
+            id: None,
             format_id: format.format_id.clone(),
             format_note: None,
             ext: format.ext.clone(),

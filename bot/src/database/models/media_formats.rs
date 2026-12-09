@@ -15,7 +15,7 @@ pub struct Model {
     pub format_id: String,
     #[sea_orm(unique_key = "idx_media_formats_native")]
     pub media_type: MediaType,
-    pub position: i32,
+    pub position: Option<i32>,
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,

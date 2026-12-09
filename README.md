@@ -50,7 +50,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | --- | --- |
 | `@bot <url>` or a mention in a reply | Download one file in guest mode with automatic media-type detection |
 | `/vd`, `/video` | Download video with progress messages |
-| `/format`, `/f` | Choose a video or audio format |
+| `/format`, `/f` | Set video preferences or choose a video or audio format for a link |
 | `/ad`, `/audio` | Download audio |
 | `/pd`, `/photo` | Download photo |
 | `/rv`, `/ra` | Random video or audio from the configured domains |
@@ -68,16 +68,21 @@ this private response; an ordinary `/start` is deleted after successful menu del
 when permissions allow.
 If the bot lacks administrator rights, it replies in the group explaining that they
 are required to open the menu.
-Language and caption-link visibility are personal settings.
+Language, caption-link visibility, and video format preferences are personal settings.
 Managing the group's excluded domains also requires current administrator permissions, checked
 again when a domain is submitted. Button notifications are visible only to the person who clicked.
 If the menu context expires, the bot tries to send the result in a private chat.
 
 A bare link in a private chat is downloaded automatically with media-type detection; in groups the same happens silently. In groups, add `yv2t_bot=false` to the URL query to skip automatic downloading.
 
-In a private chat, send `/format <url>` or reply to a link with `/f`. Choose one video
-or audio format and tap **Download**. For video above 1080p, choose the resolution
-explicitly. Use `/format [overwrite=true] <url>` to refresh the list.
+In a private chat, send `/format` on its own or open **Settings → Video format** to
+set your video preferences. Automatic resolution is capped at 1080p. Choose 1440p
+or 2160p to allow higher resolutions on regular downloads. Choose a video codec
+and MP4, WebM, MOV, or MKV as preferences, or leave them on **Auto**.
+
+For a single download, send `/format <url>` or reply to a link with `/f`. Choose one
+video or audio format and tap **Download**. Use `/format [overwrite=true] <url>` to
+refresh the list.
 
 Automatic downloads add available post text and context after sending media; explicit media
 commands skip this step. Long text is truncated to Telegram limits and uses expandable quotes.

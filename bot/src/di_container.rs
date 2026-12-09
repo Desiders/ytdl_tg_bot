@@ -288,6 +288,14 @@ registry! {
                 Ok(format::Select::new(messenger, tx_manager, open, queue))
             }
         ),
+        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(format::preferences::Open::new(messenger)) }),
+        provide(|
+            Inject(messenger): Inject<Messenger>,
+            Inject(update_chat_cfg),
+            Inject(error_formatter)| async move {
+                Ok(format::preferences::Set::new(messenger, update_chat_cfg, error_formatter))
+            }
+        ),
         provide(|Inject(tx_manager)| async move { Ok(chat::SaveChat::new(tx_manager)) }),
         provide(|Inject(tx_manager)| async move { Ok(chat::GetChatConfig::new(tx_manager)) }),
         provide(|Inject(tx_manager)| async move { Ok(chat::AddExcludeDomain::new(tx_manager)) }),

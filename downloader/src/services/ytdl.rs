@@ -3,10 +3,14 @@ use crate::{
     entities::{language::Language, Playlist, Range, Sections},
     utils::{process_exit_error, ProcessGroup},
 };
-use proto::FORMAT_UNAVAILABLE;
+use proto::{
+    downloader::{VideoCodec, VideoContainer, VideoPreferences},
+    FORMAT_UNAVAILABLE,
+};
 
 use serde::de::DeserializeOwned;
 use std::{
+    cmp::Reverse,
     fmt::Write as _,
     io::{self, BufRead as _, BufReader},
     path::Path,
@@ -19,7 +23,9 @@ use tracing::{debug, error, instrument, trace, warn};
 
 pub const MAX_DEFAULT_VIDEO_HEIGHT: i64 = 1080;
 
+const MAX_PREFERRED_VIDEO_HEIGHT: i64 = 2160;
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
+const DEFAULT_VIDEO_HEIGHTS: [i64; 6] = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
 const VIDEO_FORMAT_SORT: &str = "quality,height,ext,codec,source,lang";
 const FORMAT_CATALOG_TEMPLATE: &str = "%(.{id,display_id,description,webpage_url,title,language,uploader,duration,live_status,is_live,\
 format_id,ext,width,height,fps,vcodec,acodec,abr,filesize,filesize_approx,playlist_index,requested_formats})j";
@@ -37,6 +43,7 @@ pub enum FormatStrategy {
 
 pub enum FormatSelection<'a> {
     Default(FormatStrategy),
+    PreferredVideo(&'a VideoPreferences),
     List,
     Exact(&'a str),
 }
@@ -188,7 +195,12 @@ fn parse_ndjson<T: DeserializeOwned>(input: &[u8]) -> Result<Vec<(T, String)>, P
     Ok(results)
 }
 
-fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_language: &Language) -> String {
+fn build_formats_string(
+    strategy: &FormatStrategy,
+    heights: &[i64],
+    audio_language: &Language,
+    preferences: Option<&VideoPreferences>,
+) -> String {
     fn push_if_some<T>(vec: &mut Vec<T>, value: Option<T>) {
         if let Some(v) = value {
             vec.push(v);
@@ -203,10 +215,32 @@ fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_langua
         rendered
     }
 
-    let templates = strategy.templates();
+    let preferred_container = preferences.map(VideoPreferences::container);
+    let allow_av1 = preferences.is_some_and(|preferences| preferences.codec() == VideoCodec::Av1);
+    let templates: &[&str] = if preferred_container.is_some() && audio_language.language.is_none() {
+        &["bv{video_args}+ba{audio_args}", "b{combined_args}"]
+    } else {
+        strategy.templates()
+    };
     let fallbacks = strategy.fallbacks();
+    // Keep alternate track combinations when the codec and container choices differ.
+    let container_templates: &[&str] = match preferred_container.unwrap_or_default() {
+        VideoContainer::Unspecified => &[],
+        VideoContainer::Mp4 => &["bv{video_args}[ext=webm]+ba{audio_args}[ext=webm]"],
+        VideoContainer::Webm => &["bv{video_args}[ext=mp4]+ba{audio_args}[ext=m4a]"],
+        VideoContainer::Mov => &[
+            "b{combined_args}[ext=mov]",
+            "bv{video_args}[ext=mp4]+ba{audio_args}[ext=m4a]",
+            "bv{video_args}[ext=webm]+ba{audio_args}[ext=webm]",
+        ],
+        VideoContainer::Mkv => &[
+            "b{combined_args}[ext=mkv]",
+            "bv{video_args}[ext=mp4]+ba{audio_args}[ext=webm]",
+            "bv{video_args}[ext=webm]+ba{audio_args}[ext=m4a]",
+        ],
+    };
 
-    let mut formats = Vec::with_capacity(heights.len() * templates.len() + fallbacks.len());
+    let mut formats = Vec::with_capacity(heights.len() * (templates.len() + container_templates.len()) + fallbacks.len());
 
     match strategy {
         FormatStrategy::AudioOnly { .. } => {
@@ -224,9 +258,13 @@ fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_langua
 
         FormatStrategy::VideoAndAudio => {
             for &height in heights {
-                let mut video_args = vec!["vcodec!=none".to_owned(), "vcodec!*=av01".to_owned()];
+                let mut video_args = vec!["vcodec!=none".to_owned()];
                 let mut audio_args = vec![];
-                let mut combined_args = vec!["vcodec!*=av01".to_owned()];
+                let mut combined_args = vec![];
+                if !allow_av1 {
+                    video_args.push("vcodec!*=av01".to_owned());
+                    combined_args.push("vcodec!*=av01".to_owned());
+                }
 
                 push_if_some(&mut video_args, Some(format!("height<={height}")));
                 push_if_some(&mut combined_args, Some(format!("height<={height}")));
@@ -235,7 +273,7 @@ fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_langua
                     audio_language.language.as_deref().map(|lang| format!("language^={lang}")),
                 );
 
-                for &template in templates {
+                for template in templates.iter().chain(container_templates) {
                     let format = template
                         .replace("{video_args}", &render_args(&video_args))
                         .replace("{audio_args}", &render_args(&audio_args))
@@ -247,7 +285,14 @@ fn build_formats_string(strategy: &FormatStrategy, heights: &[i64], audio_langua
         }
     }
 
-    let max_height = MAX_DEFAULT_VIDEO_HEIGHT.to_string();
+    // Keep the ordinary fallback for sources with no format within a lower preferred resolution.
+    let max_height = heights
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(MAX_DEFAULT_VIDEO_HEIGHT)
+        .max(MAX_DEFAULT_VIDEO_HEIGHT)
+        .to_string();
     formats.extend(fallbacks.iter().map(|fallback| fallback.replace("{max_height}", &max_height)));
 
     formats.join(",")
@@ -265,13 +310,89 @@ fn format_id_selector(format_id: &str) -> String {
 }
 
 fn catalog_format_selector(audio_language: &Language) -> String {
-    const VIDEO: &str = "all[vcodec!=none][vcodec!*=av01]";
+    const VIDEO: &str = "all[vcodec!=none]";
     const AUDIO: &str = "all[vcodec=none][acodec!=?none]/all[vcodec!=?none][acodec!=?none]";
     let preferred_audio = audio_language
         .language
         .as_deref()
         .map_or_else(String::new, |lang| format!("{VIDEO}+ba[language^={lang}]/"));
     format!("{preferred_audio}{VIDEO}+ba/{VIDEO},{AUDIO}")
+}
+
+fn preferred_video_height(preferred_height: Option<u32>) -> i64 {
+    preferred_height
+        .map_or(MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
+        .min(MAX_PREFERRED_VIDEO_HEIGHT)
+}
+
+pub fn video_height_limit(preferred_height: Option<u32>) -> i64 {
+    preferred_video_height(preferred_height).max(MAX_DEFAULT_VIDEO_HEIGHT)
+}
+
+fn preferred_video_format_args(preferences: &VideoPreferences, audio_language: &Language) -> (String, String) {
+    let preferred_height = preferred_video_height(preferences.max_height);
+    let lower_heights = [1440]
+        .into_iter()
+        .chain(DEFAULT_VIDEO_HEIGHTS)
+        .filter(|height| *height < preferred_height);
+    let heights: Vec<_> = std::iter::once(preferred_height).chain(lower_heights).collect();
+    let codec_sort = match preferences.codec() {
+        VideoCodec::Unspecified => "",
+        VideoCodec::H264 => "vcodec~h264,",
+        // Place both profiles of VP9 ahead of other non-AV1 codecs.
+        VideoCodec::Vp9 => "vcodec:vp9.2,",
+        VideoCodec::Av1 => "vcodec~av1,",
+        VideoCodec::Hevc => "vcodec~hevc,",
+    };
+    let container = preferences.container();
+    let container_sort = match container {
+        // yt-dlp gives MKV the same vext rank as any unrecognized extension.
+        VideoContainer::Unspecified | VideoContainer::Mkv => "",
+        VideoContainer::Mp4 => "vext~mp4,aext~m4a,",
+        VideoContainer::Webm => "vext~webm,aext~webm,",
+        VideoContainer::Mov => "vext~mov,aext~m4a,",
+    };
+    (
+        build_formats_string(&FormatStrategy::VideoAndAudio, &heights, audio_language, Some(preferences)),
+        format!("height,{codec_sort}{container_sort}{VIDEO_FORMAT_SORT}"),
+    )
+}
+
+fn sort_preferred_video_formats(playlist: &mut Playlist, preferences: &VideoPreferences) {
+    let codec = preferences.codec();
+    let container = preferences.container();
+    let preferred_height = preferred_video_height(preferences.max_height);
+    let max_height = video_height_limit(preferences.max_height);
+    for (_, formats) in &mut playlist.inner {
+        formats.retain(|(format, _)| format.height.is_none_or(|height| height <= max_height));
+        formats.sort_by_key(|(format, _)| {
+            let vcodec = format.vcodec.as_deref().unwrap_or_default();
+            let matches_codec = match codec {
+                VideoCodec::Unspecified => false,
+                VideoCodec::H264 => ["avc", "h264", "x264"].iter().any(|prefix| vcodec.starts_with(prefix)),
+                VideoCodec::Vp9 => vcodec.starts_with("vp9") || vcodec.starts_with("vp09"),
+                VideoCodec::Av1 => vcodec.starts_with("av01") || vcodec.starts_with("av1"),
+                VideoCodec::Hevc => ["hev", "hvc", "h265", "x265", "h.265"]
+                    .iter()
+                    .any(|prefix| vcodec.starts_with(prefix)),
+            };
+            let matches_container = match container {
+                VideoContainer::Unspecified => false,
+                VideoContainer::Mp4 => format.ext == "mp4",
+                VideoContainer::Webm => format.ext == "webm",
+                VideoContainer::Mov => format.ext == "mov",
+                VideoContainer::Mkv => format.ext == "mkv",
+            };
+            let compatible_container = container != VideoContainer::Unspecified && matches!(format.ext.as_str(), "mp4" | "webm");
+            Reverse((
+                format.height.is_some_and(|height| height <= preferred_height),
+                format.height,
+                matches_codec,
+                matches_container,
+                compatible_container,
+            ))
+        });
+    }
 }
 
 #[instrument(skip_all)]
@@ -293,11 +414,14 @@ pub async fn get_media_info(
     let playlist_range = playlist_range.to_range_string();
     let extractor_arg = format!("youtubepot-bgutilhttp:base_url={pot_provider_url}");
 
-    let heights = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
-    let formats = match &selection {
-        FormatSelection::Default(strategy) => build_formats_string(strategy, &heights, audio_language),
-        FormatSelection::List => catalog_format_selector(audio_language),
-        FormatSelection::Exact(format_id) => format_id_selector(format_id),
+    let (formats, sort) = match &selection {
+        FormatSelection::Default(strategy) => (
+            build_formats_string(strategy, &DEFAULT_VIDEO_HEIGHTS, audio_language, None),
+            VIDEO_FORMAT_SORT.to_owned(),
+        ),
+        FormatSelection::PreferredVideo(preferences) => preferred_video_format_args(preferences, audio_language),
+        FormatSelection::List => (catalog_format_selector(audio_language), VIDEO_FORMAT_SORT.to_owned()),
+        FormatSelection::Exact(format_id) => (format_id_selector(format_id), VIDEO_FORMAT_SORT.to_owned()),
     };
     // The catalog has no download payload. Omit the full formats and subtitles from each row.
     let template = if matches!(selection, FormatSelection::List) {
@@ -321,12 +445,16 @@ pub async fn get_media_info(
         "-I",
         &playlist_range,
         "--format-sort",
-        VIDEO_FORMAT_SORT,
+        &sort,
         "--compat-options",
         "manifest-filesize-approx",
         "-f",
         &formats,
     ];
+
+    if matches!(selection, FormatSelection::PreferredVideo(_)) {
+        args.push("--format-sort-force");
+    }
 
     if allow_playlist {
         args.push("--yes-playlist");
@@ -334,10 +462,7 @@ pub async fn get_media_info(
         args.push("--no-playlist");
     }
 
-    args.push("--extractor-args");
-    args.push(&extractor_arg);
-    args.push("--extractor-args");
-    args.push(&yt_dlp_cfg.extractor_args);
+    args.extend(["--extractor-args", &extractor_arg, "--extractor-args", &yt_dlp_cfg.extractor_args]);
 
     let cookie_path = cookie_path.map(|val| val.to_string_lossy());
     if let Some(cookie_path) = cookie_path.as_deref() {
@@ -368,31 +493,28 @@ pub async fn get_media_info(
         .spawn()?;
     let _process_group = ProcessGroup::new(&child);
 
-    match time::timeout(Duration::from_secs(timeout), child.wait_with_output()).await {
-        Ok(Ok(Output { status, stdout, stderr })) => {
-            let stderr = String::from_utf8_lossy(&stderr);
-            if status.success() {
-                if !stderr.is_empty() {
-                    warn!(%stderr);
-                }
-                match parse_ndjson(&stdout) {
-                    Ok(val) => Ok(Playlist::new(val)),
-                    Err(err) => Err(err.into()),
-                }
-            } else {
-                error!("{stderr}");
-                if !matches!(selection, FormatSelection::Default(_)) && stderr.contains("Requested format is not available") {
-                    return Err(GetInfoErrorKind::FormatUnavailable);
-                }
-                if let Some(kind) = classify_retryable_error(&stderr) {
-                    return Err(GetInfoErrorKind::Retryable(kind));
-                }
-                Err(process_exit_error("Ytdlp", status, &stderr).into())
-            }
+    let Output { status, stdout, stderr } = time::timeout(Duration::from_secs(timeout), child.wait_with_output())
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Ytdlp timed out"))??;
+    let stderr = String::from_utf8_lossy(&stderr);
+    if !status.success() {
+        error!("{stderr}");
+        if matches!(selection, FormatSelection::List | FormatSelection::Exact(_)) && stderr.contains("Requested format is not available") {
+            return Err(GetInfoErrorKind::FormatUnavailable);
         }
-        Ok(Err(err)) => Err(err.into()),
-        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "Ytdlp timed out").into()),
+        if let Some(kind) = classify_retryable_error(&stderr) {
+            return Err(GetInfoErrorKind::Retryable(kind));
+        }
+        return Err(process_exit_error("Ytdlp", status, &stderr).into());
     }
+    if !stderr.is_empty() {
+        warn!(%stderr);
+    }
+    let mut playlist = Playlist::new(parse_ndjson(&stdout)?);
+    if let FormatSelection::PreferredVideo(preferences) = selection {
+        sort_preferred_video_formats(&mut playlist, preferences);
+    }
+    Ok(playlist)
 }
 
 #[instrument(skip_all)]
@@ -831,7 +953,7 @@ mod tests {
     fn video_and_audio_builds_formats_for_each_height() {
         let heights = [1080, 720];
 
-        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default());
+        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default(), None);
 
         assert_eq!(
             result,
@@ -851,6 +973,7 @@ mod tests {
             &Language {
                 language: Some("ru".to_owned()),
             },
+            None,
         );
 
         assert_eq!(
@@ -864,7 +987,7 @@ mod tests {
     fn video_and_audio_audio_language_is_not_added_when_none() {
         let heights = [1080];
 
-        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default());
+        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default(), None);
 
         assert_eq!(
             result,
@@ -881,6 +1004,7 @@ mod tests {
             },
             &[],
             &Language::default(),
+            None,
         );
 
         assert_eq!(result, "ba,ba,wa,b*[height<=1080]");
@@ -896,6 +1020,7 @@ mod tests {
             &Language {
                 language: Some("en".to_owned()),
             },
+            None,
         );
 
         assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]");
@@ -911,6 +1036,7 @@ mod tests {
             &Language {
                 language: Some("ru".to_owned()),
             },
+            None,
         );
 
         assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]");
@@ -920,7 +1046,7 @@ mod tests {
     fn video_and_audio_multiple_heights_preserve_order() {
         let heights = [1080, 720, 480];
 
-        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default());
+        let result = build_formats_string(&FormatStrategy::VideoAndAudio, &heights, &Language::default(), None);
 
         assert_eq!(
             result,
@@ -929,6 +1055,171 @@ mod tests {
             bv[vcodec!=none][vcodec!*=av01][height<=480]+ba/b[vcodec!*=av01][height<=480],\
             bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
         );
+    }
+
+    #[test]
+    fn preferred_video_selectors_include_higher_tiers_only_with_opt_in() {
+        for (preferred_height, ceiling) in [
+            (None, 1080),
+            (Some(360), 1080),
+            (Some(720), 1080),
+            (Some(1440), 1440),
+            (Some(2160), 2160),
+            (Some(4320), 2160),
+        ] {
+            let (selector, _) = preferred_video_format_args(
+                &VideoPreferences {
+                    max_height: preferred_height,
+                    codec: Some(VideoCodec::H264.into()),
+                    ..Default::default()
+                },
+                &Language::default(),
+            );
+            assert!(selector.contains(&format!("bv*[height<=?{ceiling}]+ba")));
+            assert!(selector.contains("[vcodec!*=av01]"));
+            if let Some(height) = preferred_height {
+                assert!(selector.contains(&format!("[height<={}]", height.min(2160))));
+            }
+            assert_eq!(selector.contains("[height<=1440]"), ceiling >= 1440);
+            assert_eq!(selector.contains("[height<=2160]"), ceiling >= 2160);
+            assert!(!selector.contains("[height<=4320]"));
+            assert_eq!(
+                selector.contains("[height<=1080]"),
+                preferred_height.is_none_or(|height| height >= 1080)
+            );
+        }
+
+        let (selector, sort) = preferred_video_format_args(
+            &VideoPreferences {
+                codec: Some(VideoCodec::Av1.into()),
+                ..Default::default()
+            },
+            &Language::default(),
+        );
+        assert!(selector.contains("bv[vcodec!=none][height<=1080]+ba"));
+        assert!(!selector.contains("[vcodec!*=av01]"));
+        assert!(sort.starts_with("height,vcodec~av1,"));
+
+        let (selector, sort) = preferred_video_format_args(
+            &VideoPreferences {
+                codec: Some(VideoCodec::Hevc.into()),
+                container: Some(VideoContainer::Mov.into()),
+                ..Default::default()
+            },
+            &Language {
+                language: Some("ru".into()),
+            },
+        );
+        assert!(selector.contains(",b[vcodec!*=av01][height<=1080][ext=mov],"));
+        assert!(selector.contains("[height<=1080][ext=mp4]+ba[language^=ru][ext=m4a]"));
+        assert!(selector.contains("[height<=1080][ext=webm]+ba[language^=ru][ext=webm]"));
+        assert!(sort.starts_with("height,vcodec~hevc,vext~mov,aext~m4a,"));
+
+        let (selector, sort) = preferred_video_format_args(
+            &VideoPreferences {
+                container: Some(VideoContainer::Mkv.into()),
+                ..Default::default()
+            },
+            &Language::default(),
+        );
+        assert!(selector.contains(",b[vcodec!*=av01][height<=1080][ext=mkv],"));
+        assert!(selector.contains("[height<=1080][ext=mp4]+ba[ext=webm]"));
+        assert!(selector.contains("[height<=1080][ext=webm]+ba[ext=m4a]"));
+        assert!(sort.starts_with("height,quality,"));
+    }
+
+    #[test]
+    fn preferred_video_ranks_height_before_codec_and_output_container() {
+        let rows = [
+            ("lower", 480, "vp09.02", "webm"),
+            ("above-preference", 1080, "vp09.02", "webm"),
+            ("other-codec", 720, "vp8", "webm"),
+            ("mixed-container", 720, "vp9", "mkv"),
+            ("other-container", 720, "vp9", "mp4"),
+            ("preferred", 720, "vp09.02", "webm"),
+            ("av1", 720, "av01.0.08M.08", "mp4"),
+            ("hevc-mp4", 720, "hvc1.1.6.L93", "mp4"),
+            ("other-mov", 720, "avc1.64001f", "mov"),
+            ("hevc-mov", 720, "hev1.1.6.L93", "mov"),
+        ]
+        .map(|(format_id, height, vcodec, ext)| {
+            serde_json::json!({
+                "id": "test",
+                "webpage_url": "https://source.example.test/video",
+                "format_id": format_id,
+                "height": height,
+                "vcodec": vcodec,
+                "ext": ext,
+            })
+            .to_string()
+        });
+        let mut playlist = Playlist::new(parse_ndjson(rows.join("\n").as_bytes()).unwrap());
+
+        sort_preferred_video_formats(
+            &mut playlist,
+            &VideoPreferences {
+                max_height: Some(720),
+                codec: Some(VideoCodec::Vp9.into()),
+                container: Some(VideoContainer::Webm.into()),
+            },
+        );
+
+        let ranked = playlist.inner[0]
+            .1
+            .iter()
+            .map(|(format, _)| format.format_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ranked,
+            [
+                "preferred",
+                "other-container",
+                "mixed-container",
+                "other-codec",
+                "av1",
+                "hevc-mp4",
+                "other-mov",
+                "hevc-mov",
+                "lower",
+                "above-preference"
+            ]
+        );
+
+        sort_preferred_video_formats(
+            &mut playlist,
+            &VideoPreferences {
+                max_height: Some(720),
+                codec: Some(VideoCodec::Av1.into()),
+                container: Some(VideoContainer::Webm.into()),
+            },
+        );
+        assert_eq!(playlist.inner[0].1[0].0.format_id, "av1");
+
+        sort_preferred_video_formats(
+            &mut playlist,
+            &VideoPreferences {
+                max_height: Some(720),
+                codec: Some(VideoCodec::Hevc.into()),
+                container: Some(VideoContainer::Mov.into()),
+            },
+        );
+        let ranked = playlist.inner[0]
+            .1
+            .iter()
+            .take(3)
+            .map(|(format, _)| format.format_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ranked, ["hevc-mov", "hevc-mp4", "other-mov"]);
+
+        sort_preferred_video_formats(
+            &mut playlist,
+            &VideoPreferences {
+                max_height: Some(720),
+                codec: Some(VideoCodec::Vp9.into()),
+                container: Some(VideoContainer::Mkv.into()),
+            },
+        );
+        assert_eq!(playlist.inner[0].1[0].0.format_id, "mixed-container");
     }
 
     #[test]

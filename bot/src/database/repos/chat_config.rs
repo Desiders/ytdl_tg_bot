@@ -34,6 +34,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             language,
+            video_preferences,
             updated_at,
         }: ChatConfig,
     ) -> Result<ChatConfig, ErrorKind<Infallible>> {
@@ -48,6 +49,9 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: Set(cmd_random_enabled),
             link_is_visible: Unchanged(link_is_visible),
             language: Unchanged(language),
+            video_max_height: Unchanged(video_preferences.max_height.map(i64::from)),
+            video_codec: Unchanged(video_preferences.codec.map(|codec| codec.as_str().to_owned())),
+            video_container: Unchanged(video_preferences.container.map(|container| container.as_str().to_owned())),
             updated_at: Set(updated_at),
         };
 
@@ -66,6 +70,9 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             language,
+            video_max_height,
+            video_codec,
+            video_container,
             updated_at,
         }: ChatConfigUpdate,
     ) -> Result<ChatConfig, ErrorKind<Infallible>> {
@@ -76,6 +83,9 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: cmd_random_enabled.map_or(NotSet, Set),
             link_is_visible: link_is_visible.map_or(NotSet, Set),
             language: language.map_or(NotSet, Set),
+            video_max_height: video_max_height.map_or(NotSet, |height| Set(height.map(i64::from))),
+            video_codec: video_codec.map_or(NotSet, |codec| Set(codec.map(|codec| codec.as_str().to_owned()))),
+            video_container: video_container.map_or(NotSet, |container| Set(container.map(|container| container.as_str().to_owned()))),
             updated_at: Set(updated_at),
         };
 

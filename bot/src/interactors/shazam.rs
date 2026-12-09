@@ -23,7 +23,7 @@ use crate::{
         node_router::{recognize_song, NodeRouter, RecognizedSong},
     },
     utils::ErrorFormatter,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 /// Telegram voice/short-audio clips are small; reject anything larger so a stray big upload does
@@ -228,6 +228,7 @@ where
                 params: &params,
                 chat_cfg,
                 link_is_visible: false,
+                video_preferences: VideoPreferences::default(),
                 progress_message_id: Some(progress_message_id),
                 base_text: Some(&caption),
                 auto: false,

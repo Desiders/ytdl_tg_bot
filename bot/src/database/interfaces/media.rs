@@ -13,4 +13,5 @@ pub trait MediaReader: Send + Sync {
 #[async_trait]
 pub trait MediaRepo: Send + Sync {
     async fn replace(&self, media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>>;
+    async fn upsert_formats(&self, media: CachedMedia) -> Result<CachedMedia, ErrorKind<Infallible>>;
 }

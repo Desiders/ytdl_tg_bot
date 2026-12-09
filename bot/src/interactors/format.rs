@@ -1,3 +1,5 @@
+pub mod preferences;
+
 use std::{collections::HashSet, convert::Infallible, str::FromStr as _, sync::Arc, time::Duration};
 
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};

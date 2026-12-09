@@ -29,12 +29,16 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
     async fn load(&self, query: Select<media::Entity>) -> Result<Option<CachedMedia>, ErrorKind<Infallible>> {
         use media_formats::{Column::Position, Entity};
 
-        let Some((row, formats)) = query.find_with_related(Entity).order_by_asc(Position).all(self.conn).await?.pop() else {
+        let Some((row, formats)) = query
+            .find_with_related(Entity)
+            .filter(Position.is_not_null())
+            .order_by_asc(Position)
+            .all(self.conn)
+            .await?
+            .pop()
+        else {
             return Ok(None);
         };
-        if formats.is_empty() {
-            return Ok(None);
-        }
         Ok(Some(CachedMedia {
             id: row.id,
             url: row.url,
@@ -51,6 +55,7 @@ impl<Conn: ConnectionTrait> SeaOrmMediaReader<'_, Conn> {
                     id: format.id,
                     media_type: format.media_type.into(),
                     format: MediaFormat {
+                        id: None,
                         format_id: format.format_id,
                         format_note: None,
                         ext: format.ext,

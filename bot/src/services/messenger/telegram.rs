@@ -23,7 +23,7 @@ use telers::{
     errors::{SessionErrorKind, TelegramErrorKind},
     methods::{
         self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteMessage, EditEphemeralMessageText, EditMessageText,
-        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, TelegramMethod,
+        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
     },
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
@@ -47,10 +47,11 @@ const REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 use super::{
-    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction,
+    AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction, ButtonStyle,
     DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest,
     InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest,
-    SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+    SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
+    UploadVideoRequest,
 };
 
 #[derive(Clone)]
@@ -301,12 +302,25 @@ impl MessengerPort for TelegramMessenger {
         }
     }
 
+    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<SentMessage, MessengerError> {
+        let method = SendRichMessage::new(rich_message(request.blocks))
+            .chat_id(request.chat_id)
+            .reply_parameters_option(
+                request
+                    .reply_to_message_id
+                    .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
+            );
+        let message = with_retries(self, method, 0, None).await?;
+        Ok(SentMessage {
+            message_id: message.message_id(),
+        })
+    }
+
     async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
-        let blocks = request.blocks.iter().map(InputRichBlock::from).collect::<Vec<_>>();
         let method = EditMessageText::new()
             .chat_id(request.chat_id)
             .message_id(request.message_id)
-            .rich_message(InputRichMessage::new().blocks(blocks).skip_entity_detection(true));
+            .rich_message(rich_message(request.blocks));
         match with_retries(self, method, 0, None).await {
             Err(err) if !is_message_not_modified(&err) => Err(err.into()),
             _ => Ok(()),
@@ -873,8 +887,22 @@ impl From<&RichBlock> for InputRichBlock {
                     .into()
             }
             RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
+            RichBlock::StyledButtons(buttons) => InputRichBlockButtons::new(buttons.iter().map(|(button, style)| {
+                let style = match style {
+                    ButtonStyle::Default => None,
+                    ButtonStyle::Success => Some("success"),
+                    ButtonStyle::Danger => Some("danger"),
+                };
+                RichMessageButton::from(button).style_option(style)
+            }))
+            .into(),
         }
     }
+}
+
+fn rich_message(blocks: &[RichBlock]) -> InputRichMessage {
+    let blocks = blocks.iter().map(InputRichBlock::from).collect::<Vec<_>>();
+    InputRichMessage::new().blocks(blocks).skip_entity_detection(true)
 }
 
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
@@ -1953,6 +1981,74 @@ mod rate_limit_tests {
         assert_eq!(message.message_id(), 42);
         assert!(message.rich_message().is_some());
         assert!(server.request.await.unwrap().contains("/getUpdates "));
+    }
+
+    #[tokio::test]
+    async fn rich_preference_menu_serializes_button_rows_and_colors() {
+        use crate::{locale::Locale, services::messenger::format::render_preferences, value_objects::video_preferences::VideoPreferences};
+
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let blocks = render_preferences(VideoPreferences::default(), Locale::En);
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                chat_id: 1,
+                message_id: 42,
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+        let request = server.request.await.unwrap();
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        let rows: Vec<_> = payload["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["buttons"].as_array())
+            .collect();
+        let actions: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|button| button["callback_data"].as_str().unwrap().strip_prefix("video_preference:").unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                vec!["height.360", "height.480"],
+                vec!["height.720", "height.1080"],
+                vec!["height.1440", "height.2160"],
+                vec!["height.auto"],
+                vec!["codec.h264", "codec.vp9"],
+                vec!["codec.av1", "codec.hevc"],
+                vec!["codec.auto"],
+                vec!["container.mp4", "container.webm"],
+                vec!["container.mov", "container.mkv"],
+                vec!["container.auto"],
+                vec!["reset"],
+            ]
+        );
+        for (action, style) in [
+            ("height.auto", Some("success")),
+            ("codec.auto", Some("success")),
+            ("container.auto", Some("success")),
+            ("height.360", None),
+            ("codec.hevc", None),
+            ("container.mkv", None),
+            ("reset", Some("danger")),
+        ] {
+            let callback = format!("video_preference:{action}");
+            let button = rows
+                .iter()
+                .copied()
+                .flatten()
+                .find(|button| button["callback_data"] == callback)
+                .unwrap();
+            assert_eq!(button.get("style"), style.map(serde_json::Value::from).as_ref(), "{callback}");
+        }
     }
 
     #[tokio::test]

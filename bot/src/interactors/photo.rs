@@ -23,6 +23,7 @@ use crate::{
         send_media,
     },
     utils::ErrorFormatter,
+    value_objects::video_preferences::VideoPreferences,
 };
 
 pub struct Download<Messenger> {
@@ -142,6 +143,7 @@ where
                         sections: None,
                         overwrite_cache,
                         selected_media: None,
+                        video_preferences: VideoPreferences::default(),
                     })
                     .await
             }

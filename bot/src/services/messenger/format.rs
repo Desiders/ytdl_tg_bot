@@ -6,9 +6,10 @@ use telers::callback_data::CallbackData as _;
 use crate::{
     entities::{CachedMedia, CachedMediaFormat},
     locale::Locale,
-    services::messenger::{Button, ButtonAction, RichBlock},
+    services::messenger::{Button, ButtonAction, ButtonStyle, RichBlock},
     value_objects::{
-        format::{Action, Choice, SelectFormat, View},
+        format::{Action, Choice, SelectFormat, SetVideoPreference, VideoPreferenceAction, View, VIDEO_HEIGHTS},
+        video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
         MediaType,
     },
 };
@@ -28,6 +29,92 @@ const VIDEO_TAB: View = View::Video {
 const AUDIO_TAB: View = View::Audio { page: 0 };
 
 type Resolution = (i64, i64);
+
+pub fn render_preferences(preferences: VideoPreferences, locale: Locale) -> Vec<RichBlock> {
+    let locale = locale.as_str();
+    let automatic = t!("format.preferences.automatic", locale = locale);
+    let mut blocks = vec![
+        RichBlock::Heading(t!("format.preferences.title", locale = locale).into_owned()),
+        RichBlock::Paragraph(t!("format.preferences.description", locale = locale).into_owned()),
+        RichBlock::Paragraph(t!("format.preferences.resolution", locale = locale).into_owned()),
+    ];
+    blocks.extend(preference_rows(
+        &t!("format.preferences.automatic_resolution", locale = locale),
+        &VIDEO_HEIGHTS.map(|height| (height, format!("{height}p"))),
+        preferences.max_height,
+        VideoPreferenceAction::MaxHeight,
+    ));
+    blocks.push(RichBlock::Paragraph(t!("format.preferences.codec", locale = locale).into_owned()));
+    blocks.extend(preference_rows(
+        automatic.as_ref(),
+        &[
+            (VideoCodec::H264, "H.264"),
+            (VideoCodec::Vp9, "VP9"),
+            (VideoCodec::Av1, "AV1"),
+            (VideoCodec::Hevc, "H.265"),
+        ],
+        preferences.codec,
+        VideoPreferenceAction::Codec,
+    ));
+    blocks.push(RichBlock::Paragraph(
+        t!("format.preferences.container", locale = locale).into_owned(),
+    ));
+    blocks.extend(preference_rows(
+        automatic.as_ref(),
+        &[
+            (VideoContainer::Mp4, "MP4"),
+            (VideoContainer::Webm, "WebM"),
+            (VideoContainer::Mov, "MOV"),
+            (VideoContainer::Mkv, "MKV"),
+        ],
+        preferences.container,
+        VideoPreferenceAction::Container,
+    ));
+    blocks.push(RichBlock::StyledButtons(vec![(
+        preference_button(
+            t!("format.preferences.reset", locale = locale).into_owned(),
+            VideoPreferenceAction::Reset,
+        ),
+        ButtonStyle::Danger,
+    )]));
+    blocks
+}
+
+fn preference_rows<T: Copy + PartialEq, L: AsRef<str>>(
+    automatic: &str,
+    choices: &[(T, L)],
+    selected: Option<T>,
+    action: impl Fn(Option<T>) -> VideoPreferenceAction,
+) -> Vec<RichBlock> {
+    let button = |value: Option<T>, label: &str| {
+        let mut text = label.to_owned();
+        if value == selected {
+            text.insert_str(0, "▸ ");
+        }
+        let style = if value.is_none() {
+            ButtonStyle::Success
+        } else {
+            ButtonStyle::Default
+        };
+        (preference_button(text, action(value)), style)
+    };
+    let mut rows = choices
+        .chunks(2)
+        .map(|row| {
+            let buttons = row.iter().map(|(value, label)| button(Some(*value), label.as_ref())).collect();
+            RichBlock::StyledButtons(buttons)
+        })
+        .collect::<Vec<_>>();
+    rows.push(RichBlock::StyledButtons(vec![button(None, automatic)]));
+    rows
+}
+
+fn preference_button(text: String, action: VideoPreferenceAction) -> Button {
+    Button {
+        text,
+        action: ButtonAction::Callback(SetVideoPreference { action }.pack().unwrap()),
+    }
+}
 
 pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
     let page = FormatPage::new(media, view);

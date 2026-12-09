@@ -2,7 +2,7 @@ use crate::{
     entities::{ChatConfig, OwnChatConfig, Params},
     interactors::{audio, enqueue_download, Interactor as _},
     services::messenger::MessengerPort,
-    value_objects::MediaType,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 use froodi::Inject;
@@ -35,6 +35,7 @@ where
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
+            video_preferences: VideoPreferences::default(),
             progress_message_id: None,
             base_text: None,
             auto: false,

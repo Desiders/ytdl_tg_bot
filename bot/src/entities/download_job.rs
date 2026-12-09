@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{ChatConfig, Params},
-    value_objects::{MediaType, SelectedMedia},
+    value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +22,8 @@ pub struct DownloadJob {
     pub params: Params,
     pub chat_cfg: ChatConfig,
     pub link_is_visible: bool,
+    #[serde(default)]
+    pub video_preferences: VideoPreferences,
     pub target: JobTarget,
     #[serde(default)]
     pub progress_message_id: Option<i64>,
@@ -56,6 +58,7 @@ impl DownloadJob {
             params,
             chat_cfg,
             link_is_visible,
+            video_preferences: VideoPreferences::default(),
             target,
             progress_message_id: None,
             base_text: None,

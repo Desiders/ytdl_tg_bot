@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use telers::{CallbackData, CallbackDataError, CallbackDataValue};
 
+use crate::value_objects::video_preferences::{VideoCodec, VideoContainer};
+
+pub const OPEN_VIDEO_PREFERENCES: &str = "open_video_preferences";
+pub const VIDEO_HEIGHTS: [u32; 6] = [360, 480, 720, 1080, 1440, 2160];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     BestVideo,
@@ -116,4 +121,59 @@ impl CallbackDataValue for Action {
 #[callback_data(prefix = "format")]
 pub struct SelectFormat {
     pub action: Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoPreferenceAction {
+    MaxHeight(Option<u32>),
+    Codec(Option<VideoCodec>),
+    Container(Option<VideoContainer>),
+    Reset,
+}
+
+impl CallbackDataValue for VideoPreferenceAction {
+    fn encode(&self) -> Result<String, CallbackDataError> {
+        Ok(match self {
+            Self::MaxHeight(Some(height)) => format!("height.{height}"),
+            Self::MaxHeight(None) => "height.auto".to_owned(),
+            Self::Codec(codec) => format!("codec.{}", codec.map_or("auto", VideoCodec::as_str)),
+            Self::Container(container) => format!("container.{}", container.map_or("auto", VideoContainer::as_str)),
+            Self::Reset => "reset".to_owned(),
+        })
+    }
+
+    fn decode(value: &str, field: &'static str) -> Result<Self, CallbackDataError> {
+        let invalid = || CallbackDataError::InvalidValue {
+            field,
+            value: value.into(),
+        };
+        if value == "reset" {
+            return Ok(Self::Reset);
+        }
+        let (preference, argument) = value.split_once('.').ok_or_else(invalid)?;
+        match (preference, argument) {
+            ("height", "auto") => Ok(Self::MaxHeight(None)),
+            ("codec", "auto") => Ok(Self::Codec(None)),
+            ("container", "auto") => Ok(Self::Container(None)),
+            ("height", value) => value
+                .parse()
+                .ok()
+                .filter(|height| VIDEO_HEIGHTS.contains(height))
+                .map(|height| Self::MaxHeight(Some(height)))
+                .ok_or_else(invalid),
+            ("codec", value) => VideoCodec::from_name(value)
+                .map(|codec| Self::Codec(Some(codec)))
+                .ok_or_else(invalid),
+            ("container", value) => VideoContainer::from_name(value)
+                .map(|container| Self::Container(Some(container)))
+                .ok_or_else(invalid),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, CallbackData)]
+#[callback_data(prefix = "video_preference")]
+pub struct SetVideoPreference {
+    pub action: VideoPreferenceAction,
 }

@@ -26,6 +26,7 @@ pub struct ShortMedia {
 
 #[derive(Debug, Clone)]
 pub struct MediaFormat {
+    pub id: Option<i64>,
     pub format_id: String,
     pub format_note: Option<String>,
     pub ext: String,
@@ -365,6 +366,7 @@ impl From<MediaWithFormat> for MediaFormat {
         }: MediaWithFormat,
     ) -> Self {
         Self {
+            id: None,
             format_id,
             format_note,
             ext,
@@ -383,6 +385,7 @@ impl From<MediaWithFormat> for MediaFormat {
 impl From<MediaFormatEntry> for MediaFormat {
     fn from(format: MediaFormatEntry) -> Self {
         Self {
+            id: None,
             format_id: format.format_id,
             format_note: None,
             ext: format.ext,
@@ -401,6 +404,7 @@ impl From<MediaFormatEntry> for MediaFormat {
 impl From<CatalogFormatEntry> for MediaFormat {
     fn from(format: CatalogFormatEntry) -> Self {
         Self {
+            id: None,
             format_id: format.format_id,
             format_note: None,
             ext: format.ext,

@@ -28,7 +28,7 @@ use telers::{
         MessageType::{Audio, Text, Video, VideoNote, Voice},
     },
     event::{simple::Handler as SimpleHandler, telegram::Handler},
-    filters::{CallbackData, ChatType, Command, Filter as _, MessageType, State},
+    filters::{CallbackData, ChatType, Command, Filter as _, MessageType, SmartFilter, State},
     fsm::MemoryStorage,
     middlewares::outer::FSMContext,
     Bot, Dispatcher, Router,
@@ -49,7 +49,7 @@ use crate::{
     services::messenger::{telegram::TelegramMessenger, MessengerPort as _},
     utils::{on_shutdown, on_startup},
     value_objects::{
-        format::SelectFormat,
+        format::{SelectFormat, SetVideoPreference, OPEN_VIDEO_PREFERENCES},
         menu::{DeleteDomain, MenuState, OpenScreen, SetLanguage, SetLinkVisibility},
     },
 };
@@ -109,6 +109,7 @@ async fn main() {
                 .register(
                     Handler::new(format::open::<Messenger>)
                         .filter(Command::many(["format", "f"]))
+                        .filter(command_without_args.invert())
                         .filter(text_contains_url_with_reply.invert()),
                 )
         })
@@ -116,6 +117,24 @@ async fn main() {
             observer
                 .register_outer_middleware(FSMContext::new(fsm_storage.clone()).destiny(FORMAT_FSM_DESTINY))
                 .register(Handler::new(format::select::<Messenger>).filter(CallbackData::<SelectFormat>::new()))
+        });
+
+    let video_preferences_router = Router::new("video preferences")
+        .on_message(|observer| {
+            observer.register(
+                Handler::new(format::open_preferences::<Messenger>)
+                    .filter(Command::many(["format", "f"]))
+                    .filter(command_without_args)
+                    .filter(text_contains_url_with_reply.invert()),
+            )
+        })
+        .on_callback_query(|observer| {
+            observer
+                .register(
+                    Handler::new(format::open_preferences_from_menu::<Messenger>)
+                        .filter(SmartFilter::callback_query().data().matches(|data| data == OPEN_VIDEO_PREFERENCES)),
+                )
+                .register(Handler::new(format::set_preference::<Messenger>).filter(CallbackData::<SetVideoPreference>::new()))
         });
 
     let download_router = Router::new("download")
@@ -288,6 +307,7 @@ async fn main() {
         .on_startup(|observer| observer.register(SimpleHandler::new(on_startup, (bot.clone(), node_router.clone(), cfg.clone()))))
         .on_shutdown(|observer| observer.register(SimpleHandler::new(on_shutdown, ())))
         .include(format_router)
+        .include(video_preferences_router)
         .include(menu_router)
         .include(download_router);
 
