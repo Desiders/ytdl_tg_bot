@@ -74,6 +74,10 @@ impl GalleryDlEntry {
             .or_else(|| self.extract_u64(&["id", "tweet_id", "post_id"]).map(|v| v.to_string()))
     }
 
+    pub fn extract_post_id(&self) -> Option<String> {
+        self.extract_string(&["rest_id"]).or_else(|| self.extract_id())
+    }
+
     pub fn extract_author(&self) -> Option<String> {
         if let Some(author) = self.extract_string(&["author", "uploader"]) {
             return Some(author);
@@ -91,6 +95,21 @@ impl GalleryDlEntry {
             .iter()
             .find_map(|key| metadata.get(*key).and_then(Value::as_str).filter(|value| !value.trim().is_empty()))
             .map(ToOwned::to_owned)
+            .or_else(|| {
+                let details = metadata.get("details")?;
+                let text = details.get("full_text")?.as_str()?;
+                let range = details.get("display_text_range").and_then(|range| {
+                    let [start, end] = range.as_array()?.as_slice() else { return None };
+                    let start = usize::try_from(start.as_u64()?).ok()?;
+                    let end = usize::try_from(end.as_u64()?).ok()?;
+                    (start <= end && end <= text.chars().count()).then_some(start..end)
+                });
+                let text = range.map_or_else(
+                    || text.to_owned(),
+                    |range| text.chars().skip(range.start).take(range.len()).collect(),
+                );
+                (!text.trim().is_empty()).then_some(text)
+            })
     }
 
     pub fn extract_author_display_name(&self) -> Option<String> {
