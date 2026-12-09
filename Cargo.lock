@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "bot"
-version = "5.10.2"
+version = "5.11.0"
 dependencies = [
  "async-trait",
  "backoff",
@@ -1386,7 +1386,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downloader"
-version = "1.6.2"
+version = "1.7.0"
 dependencies = [
  "backoff",
  "bytes",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "sea-orm-migration",
  "tokio",
