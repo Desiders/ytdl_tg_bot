@@ -598,7 +598,7 @@ async fn choosing_a_language_saves_it_and_redraws_the_menu_in_it() {
 async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
     let fixture = Fixture::new(&[]).await;
     let Saved { config, exclude_domains } = fixture.chat().await;
-    assert!(!config.link_is_visible);
+    assert!(config.link_is_visible);
 
     SetMenuLinkVisibility::new(
         fixture.formatter.clone(),
@@ -609,7 +609,7 @@ async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
     .execute(SetMenuLinkVisibilityInput {
         access: access_input(CHAT_ID, Some(CALLBACK_ID)),
         target: EDIT,
-        link_is_visible: true,
+        link_is_visible: false,
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -617,7 +617,16 @@ async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
     .await
     .unwrap();
 
-    assert!(fixture.chat().await.config.link_is_visible);
+    assert!(!fixture.chat().await.config.link_is_visible);
+
+    let (_, config, _) = chat::SaveChat::new(fixture.tx_manager.clone())
+        .execute(chat::SaveChatInput {
+            chat: Chat::new(CHAT_ID, None, ChatType::Private),
+            chat_config: ChatConfig::new(CHAT_ID, false, "en".into()),
+        })
+        .await
+        .unwrap();
+    assert!(!config.link_is_visible);
 
     let edit = fixture.events().remove(1);
     assert_eq!(edit, format!("edit {}", fixture.saved_menu(Screen::Settings).await));
@@ -663,7 +672,7 @@ async fn preference_interactors_reject_another_menu_user_before_saving() {
     )
     .execute(SetMenuLinkVisibilityInput {
         target: target(),
-        link_is_visible: true,
+        link_is_visible: !config.link_is_visible,
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -691,6 +700,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         .await
         .unwrap();
     let group = fixture.chat_by_id(GROUP_ID).await;
+    assert!(!group.config.link_is_visible);
     let fsm = Fsm::new(MemoryStorage::new(), StorageKey::new(1, GROUP_ID, CHAT_ID, None, None));
     let message = MenuMessage::EphemeralMessage {
         chat_id: GROUP_ID,
@@ -731,7 +741,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     .execute(SetMenuLinkVisibilityInput {
         access: access_input(GROUP_ID, Some(CALLBACK_ID)),
         target: target(),
-        link_is_visible: true,
+        link_is_visible: false,
         chat_cfg: &personal,
         exclude_domains: &group.exclude_domains,
         fsm: &fsm,
@@ -799,7 +809,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     assert_eq!(after.config.link_is_visible, group.config.link_is_visible);
     let personal = fixture.chat().await;
     assert_eq!(personal.config.locale(), Locale::Ru);
-    assert!(personal.config.link_is_visible);
+    assert!(!personal.config.link_is_visible);
     assert!(personal.exclude_domains.0.is_empty());
 }
 

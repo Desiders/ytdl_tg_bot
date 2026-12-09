@@ -3,6 +3,7 @@ use crate::{
     entities::{Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
     errors::ErrorKind,
     interactors::Interactor,
+    value_objects::ChatType,
 };
 
 use std::{convert::Infallible, sync::Arc};
@@ -29,7 +30,7 @@ impl Interactor<SaveChatInput> for &SaveChat {
     type Err = ErrorKind<Infallible>;
 
     #[instrument(skip_all)]
-    async fn execute(self, SaveChatInput { chat, chat_config }: SaveChatInput) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, SaveChatInput { chat, mut chat_config }: SaveChatInput) -> Result<Self::Output, Self::Err> {
         let tx = self.tx_manager.begin().await?;
 
         let saved_chat = tx.chat_repo().insert_or_update(chat).await;
@@ -42,6 +43,10 @@ impl Interactor<SaveChatInput> for &SaveChat {
         };
         debug!("Chat saved");
 
+        // The repository preserves link visibility when the configuration already exists.
+        if chat.kind == Some(ChatType::Private) {
+            chat_config.link_is_visible = true;
+        }
         let saved_config = tx.chat_config_repo().insert_or_update(chat_config).await;
         let config = match saved_config {
             Ok(val) => val,
