@@ -622,8 +622,7 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        Ok(())
+        media_edit_result(with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await.map(|_| ()))
     }
 
     async fn edit_audio_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
@@ -641,8 +640,7 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        Ok(())
+        media_edit_result(with_retries(self, method, 2, Some(self.timeouts_cfg.send_by_id)).await.map(|_| ()))
     }
 
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
@@ -883,11 +881,37 @@ impl From<&RichBlock> for InputRichBlock {
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
 //  https://github.com/tdlib/telegram-bot-api/blob/e3e9dd8e5b3d7ab8537cd5a10dc31d5ffa8f82d1/telegram-bot-api/Client.cpp#L110-L112
 fn is_message_not_modified(error: &SessionErrorKind) -> bool {
-    matches!(
-        error,
-        SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message })
-            if message.to_ascii_lowercase().contains("message is not modified")
-    )
+    let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains("message is not modified") || message.contains("message_not_modified")
+}
+
+fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), MessengerError> {
+    let Err(err) = result else {
+        return Ok(());
+    };
+    if is_message_not_modified(&err) {
+        return Ok(());
+    }
+    if let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = &err {
+        let message = message.trim().to_ascii_lowercase();
+        if matches!(
+            message.strip_prefix("bad request: ").unwrap_or(&message),
+            "message to edit not found"
+                | "message not found"
+                | "message can't be edited"
+                | "message media can't be edited"
+                | "there is no media in the message to edit"
+                | "message_id_invalid"
+                | "message_author_required"
+                | "message_edit_time_expired"
+        ) {
+            return Err(MessengerError::EditTargetUnavailable(err.to_string().into()));
+        }
+    }
+    Err(err.into())
 }
 
 /// Builds a media caption: an optional custom caption (e.g. recognized-song metadata) followed by
@@ -1179,6 +1203,27 @@ mod rate_limit_tests {
         time::{pause, resume},
     };
     use url::Url;
+
+    #[test]
+    fn media_edit_fallback_requires_a_definitive_target_rejection() {
+        let bad_request = |message: &str| SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message: message.into() });
+
+        assert!(media_edit_result(Err(bad_request("Bad Request: MESSAGE_NOT_MODIFIED"))).is_ok());
+        assert!(matches!(
+            media_edit_result(Err(bad_request("Bad Request: Message media can't be edited"))),
+            Err(MessengerError::EditTargetUnavailable(_))
+        ));
+        assert!(matches!(
+            media_edit_result(Err(bad_request("Bad Request: wrong file identifier specified"))),
+            Err(MessengerError::Other(_))
+        ));
+        assert!(matches!(
+            media_edit_result(Err(SessionErrorKind::Telegram(TelegramErrorKind::NetworkError {
+                message: "Synthetic request timeout".into(),
+            }))),
+            Err(MessengerError::Other(_))
+        ));
+    }
 
     #[test]
     fn partial_media_group_failure_is_reported() {

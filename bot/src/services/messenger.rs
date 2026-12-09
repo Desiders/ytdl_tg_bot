@@ -17,6 +17,8 @@ pub enum MessengerError {
     #[error("Messenger error: {0}")]
     AdministratorRequired(Box<str>),
     #[error("Messenger error: {0}")]
+    EditTargetUnavailable(Box<str>),
+    #[error("Messenger error: {0}")]
     Other(Box<str>),
 }
 
