@@ -948,7 +948,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .flat_map(|index| hasher.hash_one(index).to_le_bytes())
         .map(|byte| char::from(alphabet[usize::from(byte & 63)]))
         .collect();
-    let media = CachedMedia {
+    let mut media = CachedMedia {
         id: Uuid::now_v7(),
         url: format!("https://source.example.test/video?signature={signature}"),
         source_id: "synthetic-video".into(),
@@ -1012,6 +1012,11 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
             },
         ],
     };
+    for (index, format_id) in [(1, "video3+audio3"), (2, "audio3")] {
+        let mut duplicate_label = media.formats[index].clone();
+        duplicate_label.format.format_id = format_id.into();
+        media.formats.push(duplicate_label);
+    }
     let tx = db.tx_manager.begin().await.unwrap();
     let media = tx.media_repo().replace(media).await.unwrap();
     tx.commit().await.unwrap();
@@ -1053,16 +1058,26 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.starts_with("edit rich "));
     assert!(menu.contains("Synthetic video"));
     assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
-    assert!(menu.contains("1276×718") && menu.contains("WEBM · vp9"));
-    assert!(menu.contains("WEBM · opus · 128 kbps"));
+    assert!(menu.contains("1276×718"));
     assert!(!menu.contains("◉") && !menu.contains("[Download"));
     assert!(!menu.contains("[Cancel"));
+    let labels = [
+        "MP4 · avc1 + aac · 59.94 fps",
+        "WEBM · vp9 + opus · 59.94 fps · ≈1 MB · #video2+audio2",
+        "WEBM · opus · 128 kbps · #audio2",
+        "WEBM · vp9 + opus · 59.94 fps · ≈1 MB · #video3+audio3",
+        "WEBM · opus · 128 kbps · #audio3",
+    ];
+    for (entry, label) in media.formats.iter().zip(labels) {
+        let data = SelectFormat {
+            action: Action::Choose(Choice::Format(entry.id)),
+        }
+        .pack()
+        .unwrap();
+        assert!(menu.contains(&format!("○ [{label} {data}]")));
+    }
     let video = Choice::Format(media.formats[1].id);
     let audio = Choice::Format(media.formats[2].id);
-    assert!(menu
-        .split_whitespace()
-        .filter_map(|part| SelectFormat::unpack(part.strip_suffix(']')?).ok())
-        .any(|data| data.action == Action::Choose(video)));
     let input = |data| SelectInput {
         chat_id: CHAT_ID,
         user_id: CHAT_ID,
@@ -1077,13 +1092,13 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     };
     interactor.execute(input(&choose_video)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.contains("◉ [WEBM · vp9") && menu.contains("[Download"));
+    assert!(menu.contains(&format!("◉ [{}", labels[1])) && menu.contains("[Download"));
     let choose_audio = SelectFormat {
         action: Action::Choose(audio),
     };
     interactor.execute(input(&choose_audio)).await.unwrap();
     let menu = events.lock().unwrap().last().unwrap().clone();
-    assert!(menu.contains("◉ [WEBM · opus · 128 kbps") && menu.contains("[Download"));
+    assert!(menu.contains(&format!("◉ [{}", labels[2])) && menu.contains("[Download"));
     assert!(!menu.contains("[Cancel"));
     assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);

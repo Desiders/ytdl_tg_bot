@@ -872,10 +872,7 @@ impl From<&RichBlock> for InputRichBlock {
             RichBlock::Choice { button, selected } => {
                 let marker = if *selected { "◉" } else { "○" };
                 let label = format!("{marker} {}", button.text);
-                let mut rich_button = RichMessageButton::from(button).text(label);
-                if rich_button.callback_data.is_some() {
-                    rich_button = rich_button.style("link");
-                }
+                let rich_button = RichMessageButton::from(button).text(label);
                 InputRichBlockParagraph::new(RichTextButton::new(rich_button)).into()
             }
             RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
@@ -1862,11 +1859,11 @@ mod rate_limit_tests {
             json!([
                 {"type": "paragraph", "text": {
                     "type": "button",
-                    "button": {"text": "◉ WebM · opus", "callback_data": "format:s.91", "style": "link"}
+                    "button": {"text": "◉ WebM · opus", "callback_data": "format:s.91"}
                 }},
                 {"type": "paragraph", "text": {
                     "type": "button",
-                    "button": {"text": "○ M4A · AAC", "callback_data": "format:s.92", "style": "link"}
+                    "button": {"text": "○ M4A · AAC", "callback_data": "format:s.92"}
                 }},
             ])
         );

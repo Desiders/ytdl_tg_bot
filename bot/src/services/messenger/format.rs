@@ -16,6 +16,7 @@ use crate::{
 // Limit the number of options in a page so both sections fit Telegram's rich message limits.
 const VIDEO_PAGE_SIZE: usize = 16;
 const AUDIO_PAGE_SIZE: usize = 8;
+const FORMAT_LABEL_LEN: usize = 96;
 
 pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
     let mut video = media
@@ -77,7 +78,7 @@ pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, 
             blocks.push(RichBlock::Details {
                 summary: format!("{width}×{height}"),
                 is_open: group.iter().any(|(_, entry)| selected == Some(Choice::Format(entry.id))),
-                blocks: group.iter().map(|(_, entry)| format_choice(entry, selected)).collect(),
+                blocks: format_choices(group.iter().map(|(_, entry)| *entry), selected),
             });
         }
     }
@@ -85,7 +86,7 @@ pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, 
         blocks.push(RichBlock::Heading(t!("format.audio", locale = locale).into_owned()));
         blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
         blocks.push(choice(best.into_owned(), Choice::BestAudio, selected));
-        blocks.extend(audio_page.iter().map(|entry| format_choice(entry, selected)));
+        blocks.extend(format_choices(audio_page.iter().copied(), selected));
     }
 
     blocks.extend(controls(page, last_page, selected, locale));
@@ -113,7 +114,32 @@ fn controls(page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -
     blocks
 }
 
-fn format_choice(entry: &CachedMediaFormat, selected: Option<Choice>) -> RichBlock {
+fn format_choices<'a>(entries: impl Iterator<Item = &'a CachedMediaFormat>, selected: Option<Choice>) -> Vec<RichBlock> {
+    let labels = entries.map(|entry| (entry, format_label(entry))).collect::<Vec<_>>();
+    labels
+        .iter()
+        .map(|(entry, label)| {
+            let text = if labels
+                .iter()
+                .any(|(other, other_label)| other.id != entry.id && other_label == label)
+            {
+                let id = &entry.format.format_id;
+                let suffix = if id.chars().count() <= FORMAT_LABEL_LEN / 2 {
+                    format!(" · #{id}")
+                } else {
+                    format!(" · №{}", entry.id)
+                };
+                let prefix: String = label.chars().take(FORMAT_LABEL_LEN - suffix.chars().count()).collect();
+                format!("{prefix}{suffix}")
+            } else {
+                label.clone()
+            };
+            choice(text, Choice::Format(entry.id), selected)
+        })
+        .collect()
+}
+
+fn format_label(entry: &CachedMediaFormat) -> String {
     let format = &entry.format;
     let mut label = format.ext.to_uppercase();
     match entry.media_type {
@@ -141,7 +167,7 @@ fn format_choice(entry: &CachedMediaFormat, selected: Option<Choice>) -> RichBlo
     if let Some(size) = format.filesize_approx {
         let _ = write!(label, " · ≈{} MB", size.div_ceil(1024 * 1024));
     }
-    choice(label.chars().take(96).collect(), Choice::Format(entry.id), selected)
+    label.chars().take(FORMAT_LABEL_LEN).collect()
 }
 
 fn choice(text: String, choice: Choice, selected: Option<Choice>) -> RichBlock {
