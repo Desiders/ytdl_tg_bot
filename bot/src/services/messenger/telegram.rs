@@ -28,8 +28,8 @@ use telers::{
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
-        InputRichBlockButtons, InputRichBlockDetails, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage,
-        InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters, RichMessageButton, RichTextButton,
+        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent,
+        LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
     Bot,
 };
@@ -864,14 +864,13 @@ impl From<&RichBlock> for InputRichBlock {
         match block {
             RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
             RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
-            RichBlock::Details { summary, blocks, is_open } => InputRichBlockDetails::new(summary.as_str(), blocks.iter().map(Self::from))
-                .is_open(*is_open)
-                .into(),
-            RichBlock::Choice { button, selected } => {
+            RichBlock::Choice { button, selected, is_best } => {
                 let marker = if *selected { "◉" } else { "○" };
                 let label = format!("{marker} {}", button.text);
-                let rich_button = RichMessageButton::from(button).text(label);
-                InputRichBlockParagraph::new(RichTextButton::new(rich_button)).into()
+                let style = if *is_best { "success" } else { "primary" };
+                InputRichBlockButtons::new([RichMessageButton::from(button).text(label).style(style)])
+                    .align("left")
+                    .into()
             }
             RichBlock::Buttons(buttons) => InputRichBlockButtons::new(buttons.iter().map(RichMessageButton::from)).into(),
         }
@@ -1860,27 +1859,26 @@ mod rate_limit_tests {
     async fn rich_menu_edits_send_native_buttons_with_radio_indicators() {
         let fixture = Fixture::new().await;
         let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
-        let choice = |text: &str, callback: &str, selected| RichBlock::Choice {
-            button: Button {
-                text: text.into(),
-                action: ButtonAction::Callback(callback.into()),
-            },
+        let button = |text: &str, callback: &str| Button {
+            text: text.into(),
+            action: ButtonAction::Callback(callback.into()),
+        };
+        let choice = |text: &str, callback: &str, selected, is_best| RichBlock::Choice {
+            button: button(text, callback),
             selected,
+            is_best,
         };
         let blocks = [
             RichBlock::Heading("Synthetic title".into()),
-            RichBlock::Details {
-                summary: "Audio".into(),
-                blocks: vec![
-                    choice("WebM · opus", "format:s.91", true),
-                    choice("M4A · AAC", "format:s.92", false),
-                ],
-                is_open: true,
-            },
-            RichBlock::Buttons(vec![Button {
-                text: "Download".into(),
-                action: ButtonAction::Callback("format:d.91".into()),
-            }]),
+            RichBlock::Buttons(vec![button("▸ Video", "format:v.0"), button("Audio", "format:a.0")]),
+            RichBlock::Buttons(vec![
+                button("▸ 480×270", "format:v.0.480.270"),
+                button("320×180", "format:v.0.320.180"),
+            ]),
+            choice("Best available", "format:s.video", false, true),
+            choice("MP4 · H.264", "format:s.91", true, false),
+            choice("WebM · VP9", "format:s.92", false, false),
+            RichBlock::Buttons(vec![button("Download", "format:d.91")]),
         ];
         test_messenger(server.address, &fixture)
             .edit_rich_menu(EditRichMenuRequest {
@@ -1898,21 +1896,30 @@ mod rate_limit_tests {
         assert!(!request.contains("name=\"text\""));
         let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
         let mut payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
-        assert_eq!(payload["blocks"][1]["is_open"], true);
         assert_eq!(
-            payload["blocks"][1]["blocks"],
+            payload["blocks"],
             json!([
-                {"type": "paragraph", "text": {
-                    "type": "button",
-                    "button": {"text": "◉ WebM · opus", "callback_data": "format:s.91"}
-                }},
-                {"type": "paragraph", "text": {
-                    "type": "button",
-                    "button": {"text": "○ M4A · AAC", "callback_data": "format:s.92"}
-                }},
+                {"type": "heading", "text": "Synthetic title", "size": 2},
+                {"type": "buttons", "buttons": [
+                    {"text": "▸ Video", "callback_data": "format:v.0"},
+                    {"text": "Audio", "callback_data": "format:a.0"}
+                ]},
+                {"type": "buttons", "buttons": [
+                    {"text": "▸ 480×270", "callback_data": "format:v.0.480.270"},
+                    {"text": "320×180", "callback_data": "format:v.0.320.180"}
+                ]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "○ Best available", "callback_data": "format:s.video", "style": "success"
+                }]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "◉ MP4 · H.264", "callback_data": "format:s.91", "style": "primary"
+                }]},
+                {"type": "buttons", "align": "left", "buttons": [{
+                    "text": "○ WebM · VP9", "callback_data": "format:s.92", "style": "primary"
+                }]},
+                {"type": "buttons", "buttons": [{"text": "Download", "callback_data": "format:d.91"}]},
             ])
         );
-        assert_eq!(payload["blocks"][2]["buttons"][0]["callback_data"], "format:d.91");
 
         payload.as_object_mut().unwrap().remove("skip_entity_detection");
         let response = json!({

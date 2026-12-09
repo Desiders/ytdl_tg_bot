@@ -26,11 +26,51 @@ impl Choice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    Video {
+        resolution: Option<(i64, i64)>,
+        page: u16,
+        #[serde(default)]
+        collapsed: bool,
+    },
+    Audio {
+        page: u16,
+    },
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self::Video {
+            resolution: None,
+            page: 0,
+            collapsed: false,
+        }
+    }
+}
+
+impl View {
+    fn decode_video(value: &str, collapsed: bool) -> Option<Self> {
+        let (page, resolution) = match value.split_once('.') {
+            Some((page, resolution)) => {
+                let (width, height) = resolution.split_once('.')?;
+                (page, Some((width.parse().ok()?, height.parse().ok()?)))
+            }
+            None => (value, None),
+        };
+        Some(Self::Video {
+            resolution,
+            page: page.parse().ok()?,
+            collapsed,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Choose(Choice),
     Confirm(Choice),
-    Page(u16),
+    Browse(View),
 }
 
 impl CallbackDataValue for Action {
@@ -38,7 +78,18 @@ impl CallbackDataValue for Action {
         Ok(match self {
             Self::Choose(choice) => format!("s.{}", choice.encode()),
             Self::Confirm(choice) => format!("d.{}", choice.encode()),
-            Self::Page(page) => format!("p.{page}"),
+            Self::Browse(View::Video {
+                resolution,
+                page,
+                collapsed,
+            }) => {
+                let action = if *collapsed { "c" } else { "v" };
+                match resolution {
+                    Some((width, height)) => format!("{action}.{page}.{width}.{height}"),
+                    None => format!("{action}.{page}"),
+                }
+            }
+            Self::Browse(View::Audio { page }) => format!("a.{page}"),
         })
     }
 
@@ -51,7 +102,11 @@ impl CallbackDataValue for Action {
         match action {
             "s" => Choice::decode(argument).map(Self::Choose).ok_or_else(invalid),
             "d" => Choice::decode(argument).map(Self::Confirm).ok_or_else(invalid),
-            "p" => argument.parse().map(Self::Page).map_err(|_| invalid()),
+            "v" | "c" => View::decode_video(argument, action == "c").map(Self::Browse).ok_or_else(invalid),
+            "a" => argument
+                .parse()
+                .map(|page| Self::Browse(View::Audio { page }))
+                .map_err(|_| invalid()),
             _ => Err(invalid()),
         }
     }

@@ -8,59 +8,30 @@ use crate::{
     locale::Locale,
     services::messenger::{Button, ButtonAction, RichBlock},
     value_objects::{
-        format::{Action, Choice, SelectFormat},
+        format::{Action, Choice, SelectFormat, View},
         MediaType,
     },
 };
 
-// Limit the number of options in a page so both sections fit Telegram's rich message limits.
+// Leave room for navigation arrows and keep labels readable on narrow clients.
+const RESOLUTIONS_PER_ROW: usize = 3;
+// Limit the number of options per page to fit Telegram's rich message limits.
 const VIDEO_PAGE_SIZE: usize = 16;
 const AUDIO_PAGE_SIZE: usize = 8;
 const FORMAT_LABEL_LEN: usize = 96;
 
-pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
-    let mut video = media
-        .formats
-        .iter()
-        .filter_map(|entry| match (entry.media_type, entry.format.width, entry.format.height) {
-            (MediaType::Video, Some(width), Some(height)) => Some(((width, height), entry)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    video.sort_by_key(|&((width, height), _)| Reverse((width.saturating_mul(height), width, height)));
-    let audio = media
-        .formats
-        .iter()
-        .filter(|entry| entry.media_type == MediaType::Audio)
-        .collect::<Vec<_>>();
+const VIDEO_TAB: View = View::Video {
+    resolution: None,
+    page: 0,
+    collapsed: false,
+};
+const AUDIO_TAB: View = View::Audio { page: 0 };
 
-    let last_page = video
-        .len()
-        .div_ceil(VIDEO_PAGE_SIZE)
-        .max(audio.len().div_ceil(AUDIO_PAGE_SIZE))
-        .saturating_sub(1);
-    let last_page = u16::try_from(last_page).unwrap_or(u16::MAX);
-    let chosen_page = if let Some(Choice::Format(id)) = selected {
-        video
-            .iter()
-            .position(|(_, entry)| entry.id == id)
-            .map(|index| index / VIDEO_PAGE_SIZE)
-            .or_else(|| audio.iter().position(|entry| entry.id == id).map(|index| index / AUDIO_PAGE_SIZE))
-    } else {
-        None
-    };
-    let page = page
-        .or_else(|| chosen_page.and_then(|index| u16::try_from(index).ok()))
-        .unwrap_or_default()
-        .min(last_page);
-    let video_page = video.chunks(VIDEO_PAGE_SIZE).nth(usize::from(page)).unwrap_or_default();
-    let audio_page = audio.chunks(AUDIO_PAGE_SIZE).nth(usize::from(page)).unwrap_or_default();
-    let selected = selected.filter(|choice| match *choice {
-        Choice::BestVideo => !video.is_empty(),
-        Choice::BestAudio => !audio.is_empty(),
-        Choice::Format(id) => video_page.iter().any(|(_, entry)| entry.id == id) || audio_page.iter().any(|entry| entry.id == id),
-    });
+type Resolution = (i64, i64);
 
+pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
+    let page = FormatPage::new(media, view);
+    let selected = selected.filter(|choice| page.is_choice_visible(*choice));
     let locale = locale.as_str();
     let title = media.title.as_ref().map(|title| title.chars().take(512).collect::<String>());
     let mut blocks = vec![];
@@ -69,37 +40,220 @@ pub fn render(media: &CachedMedia, page: Option<u16>, selected: Option<Choice>, 
     }
     blocks.push(RichBlock::Paragraph(t!("format.choose_format", locale = locale).into_owned()));
 
-    let best = t!("format.best", locale = locale);
-    if !video.is_empty() {
-        blocks.push(RichBlock::Heading(t!("format.video", locale = locale).into_owned()));
-        blocks.push(choice(best.to_string(), Choice::BestVideo, selected));
-        for group in video_page.chunk_by(|(first, _), (second, _)| first == second) {
-            let ((width, height), _) = group[0];
-            blocks.push(RichBlock::Details {
-                summary: format!("{width}×{height}"),
-                is_open: group.iter().any(|(_, entry)| selected == Some(Choice::Format(entry.id))),
-                blocks: format_choices(group.iter().map(|(_, entry)| *entry), selected),
-            });
+    let tabs = page.tabs(view, locale);
+    if !tabs.is_empty() {
+        blocks.push(RichBlock::Buttons(tabs));
+    }
+    let best = t!("format.best", locale = locale).into_owned();
+    match page.view {
+        View::Video {
+            resolution: Some(resolution),
+            ..
+        } => {
+            blocks.push(choice(best, Choice::BestVideo, selected));
+            blocks.push(RichBlock::Buttons(resolution_buttons(&page.resolutions, resolution, view)));
         }
+        View::Audio { .. } if page.has_audio => {
+            blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
+            blocks.push(choice(best, Choice::BestAudio, selected));
+        }
+        _ => {}
     }
-    if !audio.is_empty() {
-        blocks.push(RichBlock::Heading(t!("format.audio", locale = locale).into_owned()));
-        blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
-        blocks.push(choice(best.into_owned(), Choice::BestAudio, selected));
-        blocks.extend(format_choices(audio_page.iter().copied(), selected));
-    }
-
-    blocks.extend(controls(page, last_page, selected, locale));
+    blocks.extend(format_choices(page.formats.iter().copied(), selected));
+    blocks.extend(controls(page.view, page.last_page, selected, locale));
     blocks
 }
 
-fn controls(page: u16, last_page: u16, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
+pub fn is_choice_visible(media: &CachedMedia, view: View, choice: Choice) -> bool {
+    FormatPage::new(media, view).is_choice_visible(choice)
+}
+
+struct FormatPage<'a> {
+    view: View,
+    resolutions: Vec<Resolution>,
+    has_audio: bool,
+    formats: Vec<&'a CachedMediaFormat>,
+    last_page: u16,
+}
+
+impl<'a> FormatPage<'a> {
+    fn new(media: &'a CachedMedia, view: View) -> Self {
+        let mut resolutions = media.formats.iter().filter_map(video_resolution).collect::<Vec<_>>();
+        resolutions.sort_unstable_by_key(|&(width, height)| Reverse((width.saturating_mul(height), width, height)));
+        resolutions.dedup();
+        let has_audio = media.formats.iter().any(|entry| entry.media_type == MediaType::Audio);
+        let view = match (view, resolutions.first().copied()) {
+            (View::Audio { .. }, _) if has_audio => view,
+            (
+                View::Video {
+                    resolution,
+                    page,
+                    collapsed,
+                },
+                Some(highest),
+            ) => match resolution {
+                Some(resolution) if resolutions.contains(&resolution) => view,
+                _ => View::Video {
+                    resolution: Some(highest),
+                    page: if resolution.is_some() { 0 } else { page },
+                    collapsed,
+                },
+            },
+            (_, Some(resolution)) => View::Video {
+                resolution: Some(resolution),
+                page: 0,
+                collapsed: false,
+            },
+            (_, None) => AUDIO_TAB,
+        };
+        let (formats, page, page_size) = match view {
+            View::Video { collapsed: true, .. } => (vec![], 0, VIDEO_PAGE_SIZE),
+            View::Video { resolution, page, .. } => (
+                media
+                    .formats
+                    .iter()
+                    .filter(|entry| video_resolution(entry) == resolution)
+                    .collect::<Vec<_>>(),
+                page,
+                VIDEO_PAGE_SIZE,
+            ),
+            View::Audio { page } => (
+                media
+                    .formats
+                    .iter()
+                    .filter(|entry| entry.media_type == MediaType::Audio)
+                    .collect::<Vec<_>>(),
+                page,
+                AUDIO_PAGE_SIZE,
+            ),
+        };
+        let last_page = u16::try_from(formats.len().saturating_sub(1) / page_size).unwrap_or(u16::MAX);
+        let page = page.min(last_page);
+        let formats = formats.into_iter().skip(usize::from(page) * page_size).take(page_size).collect();
+        Self {
+            view: with_page(view, page),
+            resolutions,
+            has_audio,
+            formats,
+            last_page,
+        }
+    }
+
+    fn is_choice_visible(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::BestVideo => matches!(self.view, View::Video { .. }) && !self.resolutions.is_empty(),
+            Choice::BestAudio => matches!(self.view, View::Audio { .. }) && self.has_audio,
+            Choice::Format(id) => self.formats.iter().any(|entry| entry.id == id),
+        }
+    }
+
+    fn tabs(&self, view: View, locale: &str) -> Vec<Button> {
+        let video_active = matches!(self.view, View::Video { .. });
+        let mut tabs = vec![];
+        if !self.resolutions.is_empty() {
+            let video_view = if video_active { view } else { VIDEO_TAB };
+            let label = t!("format.video", locale = locale).into_owned();
+            tabs.push(browse_button(label, video_active, video_view));
+        }
+        if self.has_audio {
+            let audio_view = if video_active { AUDIO_TAB } else { view };
+            let label = t!("format.audio", locale = locale).into_owned();
+            tabs.push(browse_button(label, !video_active, audio_view));
+        }
+        tabs
+    }
+}
+
+fn video_resolution(entry: &CachedMediaFormat) -> Option<Resolution> {
+    if entry.media_type != MediaType::Video {
+        return None;
+    }
+    entry.format.width.zip(entry.format.height)
+}
+
+fn resolution_buttons(resolutions: &[Resolution], selected: Resolution, view: View) -> Vec<Button> {
+    let index = resolutions.iter().position(|resolution| *resolution == selected).unwrap();
+    let start = index / RESOLUTIONS_PER_ROW * RESOLUTIONS_PER_ROW;
+    let end = (start + RESOLUTIONS_PER_ROW).min(resolutions.len());
+    let target = |resolution| View::Video {
+        resolution: Some(resolution),
+        page: 0,
+        collapsed: false,
+    };
+    let (active_marker, toggle) = match view {
+        View::Video {
+            resolution,
+            page,
+            collapsed,
+        } => (
+            if collapsed { "▸" } else { "▾" },
+            View::Video {
+                resolution: resolution.map(|_| selected),
+                page: if resolution.is_none_or(|resolution| resolution == selected) {
+                    page
+                } else {
+                    0
+                },
+                collapsed: !collapsed,
+            },
+        ),
+        View::Audio { .. } => (
+            "▾",
+            View::Video {
+                resolution: Some(selected),
+                page: 0,
+                collapsed: true,
+            },
+        ),
+    };
+    let mut buttons = vec![];
+    if start > 0 {
+        buttons.push(button("‹".to_owned(), Action::Browse(target(resolutions[start - 1]))));
+    }
+    for &resolution in &resolutions[start..end] {
+        let (width, height) = resolution;
+        if resolution == selected {
+            buttons.push(button(format!("{active_marker} {width}×{height}"), Action::Browse(toggle)));
+        } else {
+            buttons.push(button(format!("{width}×{height}"), Action::Browse(target(resolution))));
+        }
+    }
+    if end < resolutions.len() {
+        buttons.push(button("›".to_owned(), Action::Browse(target(resolutions[end]))));
+    }
+    buttons
+}
+
+fn browse_button(label: String, active: bool, view: View) -> Button {
+    let text = if active { format!("▸ {label}") } else { label };
+    button(text, Action::Browse(view))
+}
+
+fn with_page(view: View, page: u16) -> View {
+    match view {
+        View::Video { resolution, collapsed, .. } => View::Video {
+            resolution,
+            page,
+            collapsed,
+        },
+        View::Audio { .. } => View::Audio { page },
+    }
+}
+
+fn controls(view: View, last_page: u16, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
+    let (View::Video { page, .. } | View::Audio { page }) = view;
     let mut pages = vec![];
     if page > 0 {
-        pages.push(button(t!("format.previous", locale = locale).into_owned(), Action::Page(page - 1)));
+        pages.push(button(
+            t!("format.previous", locale = locale).into_owned(),
+            Action::Browse(with_page(view, page - 1)),
+        ));
     }
     if page < last_page {
-        pages.push(button(t!("format.next", locale = locale).into_owned(), Action::Page(page + 1)));
+        pages.push(button(
+            t!("format.next", locale = locale).into_owned(),
+            Action::Browse(with_page(view, page + 1)),
+        ));
     }
     let mut blocks = vec![];
     if !pages.is_empty() {
@@ -174,6 +328,7 @@ fn choice(text: String, choice: Choice, selected: Option<Choice>) -> RichBlock {
     RichBlock::Choice {
         button: button(text, Action::Choose(choice)),
         selected: selected == Some(choice),
+        is_best: matches!(choice, Choice::BestVideo | Choice::BestAudio),
     }
 }
 

@@ -215,15 +215,11 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
     for block in blocks {
         match block {
             RichBlock::Heading(text) | RichBlock::Paragraph(text) => lines.push(text.clone()),
-            RichBlock::Details { summary, blocks, .. } => {
-                lines.push(summary.clone());
-                rich_blocks(blocks, lines);
-            }
-            RichBlock::Choice { button, selected } => {
+            RichBlock::Choice { button, selected, .. } => {
                 let marker = if *selected { "◉" } else { "○" };
                 lines.push(format!("{marker} {}", button_data(button)));
             }
-            RichBlock::Buttons(buttons) => lines.extend(buttons.iter().map(button_data)),
+            RichBlock::Buttons(buttons) => lines.push(buttons.iter().map(button_data).collect::<Vec<_>>().join(" ")),
         }
     }
 }
@@ -921,7 +917,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
         interactors::format::{Open, OpenInput, Select, SelectInput, FORMAT_FSM_DESTINY},
         value_objects::{
-            format::{Action, Choice, SelectFormat},
+            format::{Action, Choice, SelectFormat, View},
             MediaType, SelectedFormat,
         },
     };
@@ -1017,6 +1013,11 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         duplicate_label.format.format_id = format_id.into();
         media.formats.push(duplicate_label);
     }
+    let mut smaller_video = media.formats[0].clone();
+    smaller_video.format.format_id = "video4+audio1".into();
+    smaller_video.format.width = Some(640);
+    smaller_video.format.height = Some(360);
+    media.formats.push(smaller_video);
     let tx = db.tx_manager.begin().await.unwrap();
     let media = tx.media_repo().replace(media).await.unwrap();
     tx.commit().await.unwrap();
@@ -1054,11 +1055,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     })
     .await
     .unwrap();
-    let menu = events.lock().unwrap().last().unwrap().clone();
+    let last_event = || events.lock().unwrap().last().unwrap().clone();
+    let menu = last_event();
     assert!(menu.starts_with("edit rich "));
     assert!(menu.contains("Synthetic video"));
-    assert!(menu.contains("\nVideo\n") && menu.contains("\nAudio\n"));
-    assert!(menu.contains("1276×718"));
     assert!(!menu.contains("◉") && !menu.contains("[Download"));
     assert!(!menu.contains("[Cancel"));
     let labels = [
@@ -1067,15 +1067,47 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         "WEBM · opus · 128 kbps · #audio2",
         "WEBM · vp9 + opus · 59.94 fps · ≈1 MB · #video3+audio3",
         "WEBM · opus · 128 kbps · #audio3",
+        "MP4 · avc1 + aac · 59.94 fps",
     ];
-    for (entry, label) in media.formats.iter().zip(labels) {
-        let data = SelectFormat {
-            action: Action::Choose(Choice::Format(entry.id)),
+    let assert_options = |menu: &str, visible: &[usize]| {
+        for (index, (entry, label)) in media.formats.iter().zip(labels).enumerate() {
+            let data = SelectFormat {
+                action: Action::Choose(Choice::Format(entry.id)),
+            }
+            .pack()
+            .unwrap();
+            let option = format!("○ [{label} {data}]");
+            assert_eq!(menu.lines().any(|line| line == option), visible.contains(&index), "{option}");
         }
-        .pack()
-        .unwrap();
-        assert!(menu.contains(&format!("○ [{label} {data}]")));
+    };
+    let browse_audio = SelectFormat {
+        action: Action::Browse(View::Audio { page: 0 }),
+    };
+    let browse_resolution = |resolution, collapsed| SelectFormat {
+        action: Action::Browse(View::Video {
+            resolution,
+            page: 0,
+            collapsed,
+        }),
+    };
+    let browse_video = browse_resolution(None, false);
+    let collapse_video = browse_resolution(None, true);
+    let large = browse_resolution(Some((1276, 718)), false);
+    let small = browse_resolution(Some((640, 360)), false);
+    let collapse_small = browse_resolution(Some((640, 360)), true);
+    for action in [&browse_video, &browse_audio, &large, &small, &collapse_video, &collapse_small] {
+        assert_eq!(SelectFormat::unpack(&action.pack().unwrap()).unwrap().action, action.action);
     }
+    let video_tab = browse_video.pack().unwrap();
+    let audio_tab = browse_audio.pack().unwrap();
+    let collapse_default = collapse_video.pack().unwrap();
+    assert!(menu.contains(&format!("[▸ Video {video_tab}] [Audio {audio_tab}]")));
+    let active_resolution = format!("▾ 1276×718 {collapse_default}]");
+    let (above_resolution, below_resolution) = menu.split_once(&active_resolution).unwrap();
+    assert!(above_resolution.contains("○ [Best available "));
+    assert!(below_resolution.lines().nth(1).unwrap().starts_with(&format!("○ [{} ", labels[0])));
+    assert!(menu.contains(&format!("640×360 {}]", small.pack().unwrap())));
+    assert_options(&menu, &[0, 1, 3]);
     let video = Choice::Format(media.formats[1].id);
     let audio = Choice::Format(media.formats[2].id);
     let input = |data| SelectInput {
@@ -1090,22 +1122,72 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let choose_video = SelectFormat {
         action: Action::Choose(video),
     };
+    let confirm_video = SelectFormat {
+        action: Action::Confirm(video),
+    };
+    let choose_best = SelectFormat {
+        action: Action::Choose(Choice::BestVideo),
+    };
+    let confirm_best = SelectFormat {
+        action: Action::Confirm(Choice::BestVideo),
+    };
+    let best_selection = format!("◉ [Best available {}]", choose_best.pack().unwrap());
+    let best_download = format!("[Download {}]", confirm_best.pack().unwrap());
+    interactor.execute(input(&choose_best)).await.unwrap();
+    interactor.execute(input(&collapse_video)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("▸ 1276×718 {video_tab}]")));
+    assert!(menu.contains(&best_selection) && menu.contains(&best_download));
+    assert_options(&menu, &[]);
+    interactor.execute(input(&browse_video)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("▾ 1276×718 {collapse_default}]")));
+    assert!(menu.contains(&best_selection) && menu.contains(&best_download));
+    assert_options(&menu, &[0, 1, 3]);
+
     interactor.execute(input(&choose_video)).await.unwrap();
-    let menu = events.lock().unwrap().last().unwrap().clone();
+    let menu = last_event();
     assert!(menu.contains(&format!("◉ [{}", labels[1])) && menu.contains("[Download"));
+    interactor.execute(input(&collapse_video)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("▸ 1276×718 {video_tab}]")));
+    assert!(menu.contains("○ [Best available") && !menu.contains("◉") && !menu.contains("[Download"));
+    assert_options(&menu, &[]);
+    interactor.execute(input(&confirm_video)).await.unwrap();
+    assert!(last_event().contains("selected format"));
+
+    interactor.execute(input(&small)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("▾ 640×360 {}]", collapse_small.pack().unwrap())));
+    assert!(!menu.contains("◉") && !menu.contains("[Download"));
+    assert_options(&menu, &[5]);
+    interactor.execute(input(&confirm_video)).await.unwrap();
+    assert!(last_event().contains("selected format"));
+
+    interactor.execute(input(&large)).await.unwrap();
+    interactor.execute(input(&choose_video)).await.unwrap();
+    assert!(last_event().contains("[Download"));
+    interactor.execute(input(&browse_audio)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("[Video {video_tab}] [▸ Audio {audio_tab}]")));
+    assert!(!menu.contains("1276×718") && !menu.contains("640×360"));
+    assert!(!menu.contains("◉") && !menu.contains("[Download"));
+    assert_options(&menu, &[2, 4]);
+    interactor.execute(input(&choose_video)).await.unwrap();
+    assert!(!last_event().contains("[Download"));
+    interactor.execute(input(&confirm_video)).await.unwrap();
+    assert!(last_event().contains("selected format"));
+
     let choose_audio = SelectFormat {
         action: Action::Choose(audio),
     };
     interactor.execute(input(&choose_audio)).await.unwrap();
-    let menu = events.lock().unwrap().last().unwrap().clone();
+    let menu = last_event();
     assert!(menu.contains(&format!("◉ [{}", labels[2])) && menu.contains("[Download"));
     assert!(!menu.contains("[Cancel"));
     assert_eq!(menu.matches("◉").count(), 1);
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
 
-    let confirm_video = SelectFormat {
-        action: Action::Confirm(video),
-    };
     interactor.execute(input(&confirm_video)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("selected format"));
     let confirm_audio = SelectFormat {
@@ -1239,4 +1321,18 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         }
         previous = persisted;
     }
+
+    previous.formats.retain(|entry| entry.format.format_id != "video4+audio1");
+    let tx = db.tx_manager.begin().await.unwrap();
+    tx.media_repo().replace(previous).await.unwrap();
+    tx.commit().await.unwrap();
+    opener.execute(open_input()).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("[▾ 1276×718 {collapse_default}]")) && !menu.contains("640×360"));
+    assert!(menu.contains(labels[0]));
+    interactor.execute(input(&collapse_video)).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains(&format!("[▸ 1276×718 {video_tab}]")) && !menu.contains(labels[0]));
+    interactor.execute(input(&browse_video)).await.unwrap();
+    assert!(last_event().contains(labels[0]));
 }

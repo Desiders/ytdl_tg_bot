@@ -128,15 +128,7 @@ pub struct EditMenuRequest<'a> {
 pub enum RichBlock {
     Heading(String),
     Paragraph(String),
-    Details {
-        summary: String,
-        blocks: Vec<RichBlock>,
-        is_open: bool,
-    },
-    Choice {
-        button: Button,
-        selected: bool,
-    },
+    Choice { button: Button, selected: bool, is_best: bool },
     Buttons(Vec<Button>),
 }
 

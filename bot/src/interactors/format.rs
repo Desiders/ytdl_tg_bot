@@ -24,13 +24,16 @@ use crate::{
     interactors::{menu::Fsm, Interactor},
     locale::Locale,
     services::{
-        messenger::{format::render, AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock, TextFormat},
+        messenger::{
+            format::{is_choice_visible, render},
+            AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock, TextFormat,
+        },
         node_router::{list_media_formats, GetMediaInfoErrorKind, NodeRouter},
         queue::RedisJobQueue,
     },
     utils::ErrorFormatter,
     value_objects::{
-        format::{Action, Choice, SelectFormat},
+        format::{Action, Choice, SelectFormat, View},
         MediaType, SelectedFormat, SelectedMedia,
     },
 };
@@ -45,6 +48,8 @@ struct FormatSelection {
     media_id: Uuid,
     source_id: String,
     source_url: String,
+    #[serde(default)]
+    view: View,
     choice: Option<Choice>,
 }
 
@@ -230,6 +235,7 @@ where
             };
             return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, &text, url).await;
         };
+        let view = View::default();
         let selection = FormatSelection {
             job: DownloadJob::new(
                 MediaType::Video,
@@ -246,6 +252,7 @@ where
             media_id: media.id,
             source_id: media.source_id.clone(),
             source_url: media.source_url.clone(),
+            view,
             choice: None,
         };
         {
@@ -262,7 +269,7 @@ where
             }
             input.fsm.set_value(SELECTION_KEY, selection).await?;
         }
-        let blocks = render(&media, None, None, locale);
+        let blocks = render(&media, view, None, locale);
         self.messenger
             .edit_rich_menu(EditRichMenuRequest {
                 chat_id: input.chat_id,
@@ -369,11 +376,22 @@ where
                 return self.answer(&input, Some("format.error")).await;
             }
         };
-        let (page, choice) = match input.data.action {
-            Action::Choose(choice) => (None, resolve_choice(&media, choice).is_some().then_some(choice)),
-            Action::Page(page) => (Some(page), None),
+        match input.data.action {
+            Action::Choose(choice) => {
+                if is_choice_visible(&media, selection.view, choice) && resolve_choice(&media, choice).is_some() {
+                    selection.choice = Some(choice);
+                }
+            }
+            Action::Browse(view) => {
+                if selection.view != view {
+                    selection.view = view;
+                    selection.choice = selection.choice.filter(|choice| is_choice_visible(&media, view, *choice));
+                }
+            }
             Action::Confirm(choice) => {
-                if let Some((media_type, format)) = resolve_choice(&media, choice) {
+                if let Some((media_type, format)) =
+                    resolve_choice(&media, choice).filter(|_| is_choice_visible(&media, selection.view, choice))
+                {
                     selection.job.media_type = media_type;
                     selection.job.selected_media = if let Some((id, format)) = format {
                         Some(SelectedMedia {
@@ -397,13 +415,13 @@ where
                     let _ = self.edit(&input, &blocks).await;
                     return self.enqueue(&input, &selection.job).await;
                 }
-                (None, None)
+                selection.choice = None;
             }
-        };
-        selection.choice = choice;
+        }
+        let blocks = render(&media, selection.view, selection.choice, locale);
         input.fsm.set_value(SELECTION_KEY, selection).await?;
         let _ = self.answer(&input, None).await;
-        let result = self.edit(&input, &render(&media, page, choice, locale)).await;
+        let result = self.edit(&input, &blocks).await;
         drop(updates);
         result
     }
