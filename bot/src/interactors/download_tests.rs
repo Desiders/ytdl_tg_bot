@@ -22,6 +22,7 @@ use proto::{
     FORMAT_UNAVAILABLE, TERMINAL_DOWNLOAD_STATUS_HEADER,
 };
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use telers::fsm::{MemoryStorage, StorageKey};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{runners::AsyncRunner as _, ContainerAsync, ImageExt as _},
@@ -41,7 +42,9 @@ use url::Url;
 use super::{
     audio,
     auto::{AudioFulfiller, FulfillCtx},
-    chosen_inline, photo, post, test_support, video, Interactor,
+    chosen_inline, format,
+    menu::Fsm,
+    photo, post, test_support, video, Interactor,
 };
 use crate::{
     config::Config,
@@ -68,6 +71,7 @@ struct State {
     events: Mutex<Vec<String>>,
     replies: Mutex<VecDeque<Option<Status>>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
+    catalog_error: Option<Status>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
@@ -110,7 +114,11 @@ impl Downloader for FakeNode {
     type DownloadMediaStream = Pin<Box<dyn Stream<Item = Result<DownloadChunk, Status>> + Send>>;
 
     async fn list_media_formats(&self, _: Request<ListMediaFormatsRequest>) -> Result<Response<MediaFormatCatalog>, Status> {
-        Err(Status::unimplemented("Download tests do not fetch format catalogs"))
+        Err(self
+            .0
+            .catalog_error
+            .clone()
+            .unwrap_or_else(|| Status::unimplemented("Download tests do not fetch format catalogs")))
     }
 
     async fn get_media_info(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
@@ -859,6 +867,57 @@ async fn fatal_download_error_is_rendered_once_and_not_deleted() {
             assert!(edits.last().unwrap().contains(&error_text));
         }
     }
+}
+
+#[tokio::test]
+async fn format_catalog_error_shows_escaped_details_and_original_link() {
+    let fixture = Fixture::new(State {
+        catalog_error: Some(Status::internal(
+            "Synthetic <extractor> & detail for https://source.invalid/media?a=1&b=2",
+        )),
+        ..Default::default()
+    })
+    .await;
+    let open = format::Open::new(
+        fixture.messenger.clone(),
+        fixture.router.clone(),
+        Arc::new(tokio::sync::Mutex::new(())),
+        fixture.tx.clone(),
+        fixture.formatter.clone(),
+    );
+    let fsm = Fsm::new(
+        MemoryStorage::new(),
+        StorageKey::new(1, 1, 1, None, None).destiny(format::FORMAT_FSM_DESTINY),
+    );
+    let url = Url::parse("https://example.test/watch?v=synthetic&index=0").unwrap();
+    let params = Params::default();
+    let chat = ChatConfig::new(1, false, "en".into());
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        open.execute(format::OpenInput {
+            chat_id: 1,
+            message_id: 1,
+            is_private: true,
+            progress_message_id: Some(2),
+            force_refresh: true,
+            url: Some(&url),
+            params: &params,
+            chat_cfg: &chat,
+            fsm: &fsm,
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let edits = fixture.state.edits.lock().unwrap();
+    let [text] = edits.as_slice() else {
+        panic!("Expected one format error edit");
+    };
+    let (heading, details) = text.split_once("\n<blockquote expandable>").unwrap();
+    assert!(heading.starts_with("Failed to get formats"));
+    assert!(details.contains("Synthetic &lt;extractor&gt; &amp; detail for https://source.invalid/media?a=1&amp;b=2"));
+    assert!(details.ends_with("</blockquote>\n\nhttps://example.test/watch?v=synthetic&amp;index=0"));
 }
 
 #[tokio::test]

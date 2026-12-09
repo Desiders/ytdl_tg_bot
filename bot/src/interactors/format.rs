@@ -1,10 +1,16 @@
-use std::{collections::HashSet, str::FromStr as _, sync::Arc, time::Duration};
+use std::{collections::HashSet, convert::Infallible, str::FromStr as _, sync::Arc, time::Duration};
 
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use telers::errors::HandlerError;
-use tokio::{sync::Mutex, time::timeout};
+use telers::{
+    errors::HandlerError,
+    utils::text::{html_expandable_blockquote, html_quote},
+};
+use tokio::{
+    sync::Mutex,
+    time::{error::Elapsed, timeout},
+};
 use tonic::Code;
 use tracing::{error, instrument};
 use url::Url;
@@ -13,13 +19,12 @@ use uuid::Uuid;
 use crate::{
     database::TxManager,
     entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
+    errors::ErrorKind,
     handlers_utils::progress,
     interactors::{menu::Fsm, Interactor},
     locale::Locale,
     services::{
-        messenger::{
-            format::render, AnswerCallbackRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerPort, RichBlock, TextFormat,
-        },
+        messenger::{format::render, AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock, TextFormat},
         node_router::{list_media_formats, GetMediaInfoErrorKind, NodeRouter},
         queue::RedisJobQueue,
     },
@@ -41,6 +46,16 @@ struct FormatSelection {
     source_id: String,
     source_url: String,
     choice: Option<Choice>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LoadMediaError {
+    #[error(transparent)]
+    Database(#[from] ErrorKind<Infallible>),
+    #[error(transparent)]
+    Node(#[from] GetMediaInfoErrorKind),
+    #[error(transparent)]
+    Timeout(#[from] Elapsed),
 }
 
 pub struct Open<Messenger> {
@@ -69,7 +84,7 @@ impl<Messenger> Open<Messenger> {
         }
     }
 
-    async fn load_media(&self, url: &Url, language: &Language, overwrite: bool) -> Result<Option<CachedMedia>, String> {
+    async fn load_media(&self, url: &Url, language: &Language, overwrite: bool) -> Result<Option<CachedMedia>, LoadMediaError> {
         let max_file_size = i64::try_from(self.node_router.max_file_size()).unwrap_or(i64::MAX);
         let audio_language = language.language.as_deref().unwrap_or_default();
         if !overwrite {
@@ -77,8 +92,7 @@ impl<Messenger> Open<Messenger> {
                 .tx_manager
                 .media_reader()
                 .get_by_url(url.as_str(), audio_language, max_file_size)
-                .await
-                .map_err(|err| err.to_string())?
+                .await?
             {
                 return Ok(Some(media));
             }
@@ -95,27 +109,50 @@ impl<Messenger> Open<Messenger> {
                 },
             ),
         )
-        .await
-        .map_err(|err| err.to_string())?;
+        .await?;
         let response = match response {
             Ok(response) => response,
             Err(GetMediaInfoErrorKind::Rpc(status)) if matches!(status.code(), Code::NotFound | Code::Unimplemented) => return Ok(None),
-            Err(err) => return Err(self.error_formatter.format(&err).into_owned()),
+            Err(err) => return Err(err.into()),
         };
         let Some(media) = cached_media(response, url, audio_language, max_file_size) else {
             return Ok(None);
         };
-        let tx = self.tx_manager.begin().await.map_err(|err| err.to_string())?;
+        let tx = self.tx_manager.begin().await.map_err(ErrorKind::from)?;
         let result = tx.media_repo().replace(media).await;
         let media = match result {
             Ok(media) => media,
             Err(err) => {
                 let _ = tx.rollback().await;
-                return Err(err.to_string());
+                return Err(err.into());
             }
         };
-        tx.commit().await.map_err(|err| err.to_string())?;
+        tx.commit().await.map_err(ErrorKind::from)?;
         Ok(Some(media))
+    }
+
+    fn load_error_text(&self, err: LoadMediaError, url: &Url, locale: Locale) -> String {
+        let title = t!("format.error", locale = locale.as_str());
+        let details = match err {
+            LoadMediaError::Database(err) => {
+                error!(%err, "Load format catalog from database error");
+                return title.into_owned();
+            }
+            LoadMediaError::Node(err) => self.error_formatter.format(&err).into_owned(),
+            LoadMediaError::Timeout(err) => err.to_string(),
+        };
+        error!(err = %details, "Get format options error");
+
+        // Reserve room for the title, link, line breaks and ellipsis in Telegram's text limit.
+        let limit = 4096_usize.saturating_sub(title.len() + url.as_str().len() + 6);
+        let details = details.trim();
+        let start = details.len().saturating_sub(limit);
+        let Some((start, _)) = details.char_indices().find(|&(index, _)| index >= start) else {
+            return title.into_owned();
+        };
+        let ellipsis = if start > 0 { "…" } else { "" };
+        let quote = html_expandable_blockquote(html_quote(format!("{ellipsis}{}", &details[start..])));
+        format!("{title}\n{quote}")
     }
 }
 
@@ -186,13 +223,12 @@ where
             .load_media(url, &language, input.force_refresh || input.params.get_bool("overwrite"))
             .await;
         let Ok(Some(media)) = media else {
-            let key = if let Err(err) = media {
-                error!(%err, "Get format options error");
-                "format.error"
+            let text = if let Err(err) = media {
+                self.load_error_text(err, url, locale)
             } else {
-                "format.unavailable"
+                t!("format.unavailable", locale = locale.as_str()).into_owned()
             };
-            return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, key, url, locale).await;
+            return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, &text, url).await;
         };
         let selection = FormatSelection {
             job: DownloadJob::new(
@@ -221,7 +257,8 @@ where
                 .is_some_and(|active| active.job.progress_message_id.is_some_and(|id| id > message_id))
             {
                 drop(updates);
-                return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, "format.expired", url, locale).await;
+                let text = t!("format.expired", locale = locale.as_str());
+                return edit_notice(self.messenger.as_ref(), input.chat_id, message_id, &text, url).await;
             }
             input.fsm.set_value(SELECTION_KEY, selection).await?;
         }
@@ -379,9 +416,8 @@ where
                     self.messenger.as_ref(),
                     input.chat_id,
                     input.message_id,
-                    "download.error_queue",
+                    &t!("download.error_queue", locale = job.chat_cfg.locale().as_str()),
                     url,
-                    job.chat_cfg.locale(),
                 )
                 .await?;
             }
@@ -425,25 +461,8 @@ fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Opt
     }
 }
 
-async fn edit_notice(
-    messenger: &impl MessengerPort,
-    chat_id: i64,
-    message_id: i64,
-    key: &str,
-    url: &Url,
-    locale: Locale,
-) -> Result<(), HandlerError> {
-    let target = EditTarget::ChatMessage { chat_id, message_id };
-    let text = progress::with_link(&t!(key, locale = locale.as_str()), url, Some(TextFormat::Html));
-    messenger
-        .edit_text(EditTextRequest {
-            is_progress: false,
-            target,
-            text: &text,
-            format: Some(TextFormat::Html),
-            disable_link_preview: true,
-            clear_inline_keyboard: false,
-        })
+async fn edit_notice(messenger: &impl MessengerPort, chat_id: i64, message_id: i64, text: &str, url: &Url) -> Result<(), HandlerError> {
+    progress::is_error_in_progress(messenger, chat_id, message_id, text, Some(url), Some(TextFormat::Html))
         .await
         .map_err(HandlerError::new)
 }
