@@ -85,7 +85,8 @@ video or audio format and tap **Download**. Use `/format [overwrite=true] <url>`
 refresh the list.
 
 Source descriptions appear in expandable captions. Automatic downloads also add available
-post text and context. Use `overwrite=true` to refresh a cached file without a description.
+post text and context, with one expandable quote per post. Use `overwrite=true` to refresh a
+cached file without a description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item. Mixed photo/video albums are
 currently unsupported.

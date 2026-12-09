@@ -204,12 +204,12 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
         String::new()
     };
     let body_limit = limit - if link_is_visible { "Link".len() + 2 } else { 0 };
-    let (main, units) = render_entry(&posts[0], false, has_media, fallback, body_limit, link_is_visible).unwrap_or_default();
+    let (main, units) = render_entry(&posts[0], false, fallback, body_limit, link_is_visible).unwrap_or_default();
     let mut remaining = body_limit - units;
     let mut parts = Vec::new();
-    for post in posts.iter().skip(1) {
+    for post in posts.iter().skip(1).filter(|post| !post.text.trim().is_empty()) {
         let separator = if main.is_empty() && parts.is_empty() { 0 } else { 2 };
-        let Some((html, units)) = render_entry(post, true, false, fallback, remaining.saturating_sub(separator), link_is_visible) else {
+        let Some((html, units)) = render_entry(post, true, fallback, remaining.saturating_sub(separator), link_is_visible) else {
             break;
         };
         remaining -= units + separator;
@@ -224,15 +224,8 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
     parts.join("\n\n")
 }
 
-fn render_entry(
-    post: &PostEntry,
-    quoted: bool,
-    expandable: bool,
-    fallback: &Url,
-    limit: usize,
-    link_is_visible: bool,
-) -> Option<(String, usize)> {
-    if !quoted && post.text.trim().is_empty() {
+fn render_entry(post: &PostEntry, quoted: bool, fallback: &Url, limit: usize, link_is_visible: bool) -> Option<(String, usize)> {
+    if post.text.trim().is_empty() {
         return None;
     }
     let label = author_label(post);
@@ -254,20 +247,51 @@ fn render_entry(
     }
     let text = truncate_text(&post.text, limit - overhead);
     let units = text.encode_utf16().count() + overhead;
-    let body = format!("{header}{}{footer}", html_quote(&text));
-    let html = if expandable || post.text.encode_utf16().count() > CAPTION_UNITS || text != post.text {
-        html_expandable_blockquote(body)
-    } else if quoted {
-        format!("<blockquote>{body}</blockquote>")
-    } else {
-        body
-    };
+    let html = html_expandable_blockquote(format!("{header}{}{footer}", html_quote(&text)));
     Some((html, units))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_and_context_have_independent_expandable_quotes() {
+        let url = Url::parse("https://example.test/chain/post").unwrap();
+        let posts = [
+            PostEntry {
+                text: "Main reply".into(),
+                ..Default::default()
+            },
+            PostEntry {
+                author: Some("First & Co".into()),
+                text: "First post".into(),
+                webpage_url: "https://example.test/chain/first".into(),
+                ..Default::default()
+            },
+            PostEntry::default(),
+            PostEntry {
+                author: Some("Second".into()),
+                text: "Second post".into(),
+                ..Default::default()
+            },
+        ];
+        let first = "<blockquote expandable><b>First &amp; Co</b>\nFirst post";
+        let second = "<blockquote expandable><b>Second</b>\nSecond post</blockquote>";
+        let main = "<blockquote expandable>Main reply</blockquote>";
+        for has_media in [true, false] {
+            assert_eq!(
+                render(&posts, &url, has_media, true),
+                format!(
+                    "{first}\n<a href=\"https://example.test/chain/first\">Link</a></blockquote>\n\n{second}\n\n{main}\n\n<a href=\"{url}\">Link</a>"
+                )
+            );
+            assert_eq!(
+                render(&posts, &url, has_media, false),
+                format!("{first}</blockquote>\n\n{second}\n\n{main}")
+            );
+        }
+    }
 
     #[test]
     fn native_text_is_escaped_and_truncated_with_expandable_quotes_and_source_links() {

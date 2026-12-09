@@ -1197,8 +1197,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let short = "Synthetic <caption> & text";
         let footer = "<a href=\"https://example.test/playlist\">Link</a>";
         let short_text = "Synthetic &lt;caption&gt; &amp; text";
-        let short_rendered = format!("{short_text}\n\n{footer}");
-        let short_caption = format!("<blockquote expandable>{short_text}</blockquote>\n\n{footer}");
+        let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n\n{footer}");
         let long = "Long caption 😀<&> ".repeat(110);
         let very_long = "Long post 😀<&> ".repeat(500);
         let assert_truncated = |event: &str, prefix: &str, limit: usize| {
@@ -1279,7 +1278,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap());
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit chat:1:1 caption=true: {short_caption}")
+            &format!("post edit chat:1:1 caption=true: {short_rendered}")
         );
 
         let edits = fixture.state.edits.lock().unwrap().len();
@@ -1335,7 +1334,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap());
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit inline:synthetic-inline caption=true: {short_caption}")
+            &format!("post edit inline:synthetic-inline caption=true: {short_rendered}")
         );
         assert!(display
             .execute(post::DisplayInput {
@@ -1415,10 +1414,13 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap());
         let hidden = fixture.state.events.lock().unwrap().last().unwrap().clone();
         let hidden = hidden.strip_prefix("post edit chat:1:1 caption=true: ").unwrap();
-        assert!(hidden.contains("Synthetic &lt;caption&gt; &amp; text"));
-        assert!(hidden.contains("<b>Synthetic Context Author (@synthetic_context)</b>\nSynthetic &lt;context&gt; &amp; text"));
-        assert!(hidden.ends_with("<blockquote expandable>Synthetic &lt;caption&gt; &amp; text</blockquote>"));
-        assert!(!hidden.contains("href=") && !hidden.contains("https://example.test/"));
+        assert_eq!(
+            hidden,
+            concat!(
+                "<blockquote expandable><b>Synthetic Context Author (@synthetic_context)</b>\nSynthetic &lt;context&gt; &amp; text</blockquote>\n\n",
+                "<blockquote expandable>Synthetic &lt;caption&gt; &amp; text</blockquote>"
+            )
+        );
 
         *fixture.state.post_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic <delivery> failure & text token=test"));
         let error = display
