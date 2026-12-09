@@ -1386,7 +1386,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downloader"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "backoff",
  "bytes",
@@ -4474,9 +4474,9 @@ dependencies = [
 
 [[package]]
 name = "snapsave-parser"
-version = "1.0.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "153a61223d6d7155887b3f24bb0b51e76d3514c1e078ee5c6eabea9373922e48"
+checksum = "f24b7b4d9cd000703175050639f63d44e1ffdf52cf3059a37d053c2a5e232ef4"
 dependencies = [
  "regex",
  "reqwest",
