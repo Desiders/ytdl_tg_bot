@@ -204,12 +204,20 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
         String::new()
     };
     let body_limit = limit - if link_is_visible { "Link".len() + 2 } else { 0 };
-    let (main, units) = render_entry(&posts[0], false, fallback, body_limit, link_is_visible).unwrap_or_default();
+    let mut context = posts.iter().skip(1).filter(|post| !post.text.trim().is_empty()).peekable();
+    let main_author = if context.peek().is_some() {
+        author_label(&posts[0])
+    } else {
+        String::new()
+    };
+    let (main, units) = render_entry(&posts[0], &main_author, body_limit, None).unwrap_or_default();
     let mut remaining = body_limit - units;
     let mut parts = Vec::new();
-    for post in posts.iter().skip(1).filter(|post| !post.text.trim().is_empty()) {
+    for post in context {
         let separator = if main.is_empty() && parts.is_empty() { 0 } else { 2 };
-        let Some((html, units)) = render_entry(post, true, fallback, remaining.saturating_sub(separator), link_is_visible) else {
+        let url = link_is_visible.then(|| source_url(post, fallback)).filter(|url| url != fallback);
+        let author = author_label(post);
+        let Some((html, units)) = render_entry(post, &author, remaining.saturating_sub(separator), url.as_ref()) else {
             break;
         };
         remaining -= units + separator;
@@ -224,18 +232,16 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
     parts.join("\n\n")
 }
 
-fn render_entry(post: &PostEntry, quoted: bool, fallback: &Url, limit: usize, link_is_visible: bool) -> Option<(String, usize)> {
+fn render_entry(post: &PostEntry, label: &str, limit: usize, url: Option<&Url>) -> Option<(String, usize)> {
     if post.text.trim().is_empty() {
         return None;
     }
-    let label = author_label(post);
-    let url = source_url(post, fallback);
-    let header = if quoted && !label.is_empty() {
-        format!("<b>{}</b>\n", html_quote(&label))
-    } else {
+    let header = if label.is_empty() {
         String::new()
+    } else {
+        format!("<b>{}</b>\n", html_quote(label))
     };
-    let footer = if quoted && link_is_visible && url != *fallback {
+    let footer = if let Some(url) = url {
         format!("\n{}", html_text_link("Link", html_quote(url.as_str())))
     } else {
         String::new()
@@ -261,6 +267,7 @@ mod tests {
         let posts = [
             PostEntry {
                 text: "Main reply".into(),
+                author_handle: Some("@main_handle".into()),
                 ..Default::default()
             },
             PostEntry {
@@ -278,7 +285,7 @@ mod tests {
         ];
         let first = "<blockquote expandable><b>First &amp; Co</b>\nFirst post";
         let second = "<blockquote expandable><b>Second</b>\nSecond post</blockquote>";
-        let main = "<blockquote expandable>Main reply</blockquote>";
+        let main = "<blockquote expandable><b>@main_handle</b>\nMain reply</blockquote>";
         for has_media in [true, false] {
             assert_eq!(
                 render(&posts, &url, has_media, true),
@@ -306,6 +313,7 @@ mod tests {
         let text = render(std::slice::from_ref(&main), &url, true, true);
         let short = "<blockquote expandable>Hello &lt;world&gt; &amp; friends</blockquote>";
         assert_eq!(text, format!("{short}{footer}"));
+        let short_with_author = "<blockquote expandable><b>Author</b>\nHello &lt;world&gt; &amp; friends</blockquote>";
 
         let quote = PostEntry {
             text: "😀<&>".repeat(2_000),
@@ -316,11 +324,11 @@ mod tests {
         let text = render(&[main.clone(), quote.clone()], &url, true, true);
         assert!(text.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
         assert!(text.contains("…\n<a href=\"https://source.example.invalid/context?one=1&amp;two=2\">Link</a></blockquote>"));
-        assert!(text.ends_with(&format!("{short}{footer}")));
+        assert!(text.ends_with(&format!("{short_with_author}{footer}")));
         let hidden = render(&[main.clone(), quote], &url, true, false);
         assert!(!hidden.contains("<a "));
         assert!(hidden.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
-        assert!(hidden.ends_with(short));
+        assert!(hidden.ends_with(short_with_author));
 
         let mut long = main;
         long.text = "😀<&>".repeat(2_000);

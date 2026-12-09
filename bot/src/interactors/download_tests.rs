@@ -1418,7 +1418,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             hidden,
             concat!(
                 "<blockquote expandable><b>Synthetic Context Author (@synthetic_context)</b>\nSynthetic &lt;context&gt; &amp; text</blockquote>\n\n",
-                "<blockquote expandable>Synthetic &lt;caption&gt; &amp; text</blockquote>"
+                "<blockquote expandable><b>Synthetic Author</b>\nSynthetic &lt;caption&gt; &amp; text</blockquote>"
             )
         );
 
