@@ -1393,6 +1393,7 @@ fn parse_section(section: Option<Section>) -> Option<Sections> {
 fn download_error_status(err: ytdl::DownloadErrorKind) -> Status {
     match err {
         ytdl::DownloadErrorKind::Retryable(kind) => Status::aborted(kind.to_string()),
+        ytdl::DownloadErrorKind::FileTooLarge => Status::invalid_argument(err.to_string()),
         err => Status::internal(err.to_string()),
     }
 }
@@ -2235,6 +2236,42 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         assert!(matches!(service.download_media(download_request()).await, Err(status) if status.code() == Code::ResourceExhausted));
         drop(stream);
         wait_for_idle(&service, 1).await;
+    }
+
+    #[tokio::test]
+    async fn ytdlp_size_limit_skip_returns_a_size_error_and_releases_capacity() {
+        use proto::downloader::downloader_server::Downloader as _;
+        use tokio_stream::StreamExt as _;
+
+        let service = test_service(
+            r#"
+            for arg in "$@"; do
+                if [ "$arg" = "-o" ]; then
+                    exec 1>&2
+                    break
+                fi
+            done
+            printf '\r[download] File is larger than max-filesize (2097152 bytes > 1048576 bytes). Aborting.\n'
+            "#,
+            1,
+        );
+        for piped in [false, true] {
+            let mut request = download_request();
+            if piped {
+                let mut info: serde_json::Value = serde_json::from_str(&request.get_ref().raw_info_json).unwrap();
+                info["protocol"] = "https".into();
+                info["vcodec"] = "avc1".into();
+                info["acodec"] = "aac".into();
+                info["duration"] = 2.into();
+                info["filesize_approx"] = 1024.into();
+                request.get_mut().raw_info_json = info.to_string();
+            }
+            let mut stream = service.download_media(request).await.unwrap().into_inner();
+            let error = stream.next().await.unwrap().unwrap_err();
+            assert_eq!(error.code(), Code::InvalidArgument);
+            assert_eq!(error.message(), "File exceeds max file size");
+            wait_for_idle(&service, 1).await;
+        }
     }
 
     #[tokio::test]

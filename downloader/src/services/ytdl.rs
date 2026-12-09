@@ -106,6 +106,8 @@ pub enum DownloadErrorKind {
     Ndjson(#[from] ParseJsonErrorKind),
     #[error("Yt-dlp requires a different node context: {0}")]
     Retryable(RetryableYtdlpError),
+    #[error("File exceeds max file size")]
+    FileTooLarge,
     #[error("IO error: {0}")]
     Io(#[from] io::Error),
 }
@@ -511,8 +513,10 @@ pub async fn download_media(
     let run = async {
         tokio::join!(
             async {
+                let mut size_limit_reached = false;
                 while let Ok(Some(line)) = reader.next_line().await {
                     if !line.starts_with("download-progress") {
+                        size_limit_reached |= is_size_limit_skip(&line);
                         debug!("{line}");
                         continue;
                     }
@@ -523,33 +527,20 @@ pub async fn download_media(
                         let _ = progress_sender.send(progress.to_owned());
                     }
                 }
+                size_limit_reached
             },
-            async {
-                match child.wait_with_output().await {
-                    Ok(Output { status, stderr, .. }) => {
-                        let stderr = String::from_utf8_lossy(&stderr);
-                        if status.success() {
-                            if !stderr.is_empty() {
-                                warn!("{stderr}");
-                            }
-                            Ok(())
-                        } else {
-                            error!("{stderr}");
-                            if let Some(kind) = classify_retryable_error(&stderr) {
-                                return Err(DownloadErrorKind::Retryable(kind));
-                            }
-                            Err(process_exit_error("Ytdlp", status, &stderr).into())
-                        }
-                    }
-                    Err(err) => Err(err.into()),
-                }
-            }
+            child.wait_with_output()
         )
     };
-    let ((), res) = time::timeout(Duration::from_secs(timeout), run)
+    let (size_limit_reached, output) = time::timeout(Duration::from_secs(timeout), run)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Ytdlp exceeded the media execution limit"))?;
-    res
+    let output = output?;
+    finish_ytdlp(output.status, Ok(()), &String::from_utf8_lossy(&output.stderr))?;
+    if size_limit_reached {
+        return Err(DownloadErrorKind::FileTooLarge);
+    }
+    Ok(())
 }
 
 #[instrument(skip_all)]
@@ -696,6 +687,9 @@ fn advanced_progress<'a>(line: &'a str, last_position: &mut Option<String>) -> O
 fn finish_ytdlp(status: std::process::ExitStatus, stdout_res: Result<(), io::Error>, stderr_text: &str) -> Result<(), DownloadErrorKind> {
     if status.success() {
         stdout_res?;
+        if stderr_text.lines().any(is_size_limit_skip) {
+            return Err(DownloadErrorKind::FileTooLarge);
+        }
         if !stderr_text.trim().is_empty() {
             warn!("{stderr_text}");
         }
@@ -707,6 +701,11 @@ fn finish_ytdlp(status: std::process::ExitStatus, stdout_res: Result<(), io::Err
         }
         Err(process_exit_error("Ytdlp", status, stderr_text).into())
     }
+}
+
+// yt-dlp exits successfully after skipping a format that it finds too large.
+fn is_size_limit_skip(line: &str) -> bool {
+    line.trim_start().starts_with("[download] File is larger than max-filesize")
 }
 
 fn create_ytdlp_command(yt_dlp_cfg: &YtDlpConfig) -> tokio::process::Command {
