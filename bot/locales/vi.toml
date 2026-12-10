@@ -1,0 +1,245 @@
+_version = 1
+
+[start]
+source_code_label = "mã nguồn"
+
+[help]
+commands = """
+<b>Lệnh</b>
+- <code>/vd</code> — tải video và theo dõi tiến độ. \
+Nếu chỉ gửi liên kết, bot sẽ tải xuống mà không thông báo tiến độ.
+- <code>/f</code> — đặt tùy chọn video hoặc chọn định dạng cho liên kết trong chat riêng
+- <code>/ad</code> — tải âm thanh
+- <code>/pd</code> — tải ảnh
+- <code>/rv</code>, <code>/ra</code> — tải video hoặc âm thanh ngẫu nhiên
+- <code>/shazam</code> — nhận diện bài hát bằng cách trả lời tin nhắn thoại, tệp âm thanh hoặc video. \
+Trong chat riêng, chỉ cần gửi tin nhắn thoại, tệp âm thanh, video hoặc tin nhắn video
+- <code>/add_ed</code> — loại trừ một tên miền khỏi lượt tải
+- <code>/rm_ed</code> — xóa một tên miền khỏi danh sách loại trừ
+- <code>/change_link_visibility</code> — hiện hoặc ẩn liên kết trong chú thích
+- <code>/stats</code> — xem thống kê sử dụng
+- <code>/lang</code> — đổi ngôn ngữ giao diện\
+"""
+inline = """
+<b>Chế độ nội tuyến</b>
+- <code>@%{username} &lt;url&gt;</code> — tải từ liên kết
+- <code>@%{username} &lt;title&gt;</code> — tìm trên YouTube\
+"""
+guest = """
+<b>Chế độ khách</b>
+Dùng bot trong cuộc trò chuyện mà bot chưa tham gia:
+- Gửi tin nhắn <code>&lt;url&gt; @%{username}</code>.
+- Hoặc trả lời tin nhắn có liên kết bằng <code>@%{username}</code>.
+
+Chế độ này không áp dụng tham số lệnh và cài đặt của bạn trong chat riêng.\
+"""
+arguments = """
+<b>Tham số</b>
+Dùng với <code>/vd</code> và <code>/ad</code>:
+  - lang: ngôn ngữ âm thanh ưu tiên. Ví dụ: <code>/vd [lang=ru]</code>
+  - items: tải các mục trong danh sách phát theo <code>start:end:step</code> \
+(mặc định mỗi giá trị là 1, tối đa 10 tệp mỗi lệnh). \
+Ví dụ: <code>/vd [items=1:3:1]</code>
+  - overwrite: tải lại và thay thế tệp trong bộ nhớ đệm. \
+Ví dụ: <code>/vd [overwrite=true]</code>
+  - crop: tải một đoạn theo định dạng <code>start-end</code>. \
+Hỗ trợ <code>hh:mm:ss</code> (mặc định bắt đầu từ 0, để trống thời điểm kết thúc). \
+Ví dụ: <code>/vd [crop=00:01:30-]</code>
+Dùng với <code>/rv</code> và <code>/ra</code>:
+  - domains: phân tách các tên miền nguồn bằng <code>|</code>. Ví dụ: <code>/rv [domains=youtube.com|youtu.be]</code>
+
+<b>Lưu ý</b>
+- Đặt các tham số trong ngoặc vuông và phân tách bằng dấu phẩy: <code>[arg=value,arg2=value]</code>.
+- Tất cả tham số đều không bắt buộc.
+- Bot hỗ trợ hàng nghìn trang web.
+- Chế độ nội tuyến hỗ trợ <code>lang</code> và <code>overwrite</code>. Để dùng <code>items</code>, hãy gửi lệnh.
+- Thêm <code>yv2t_bot=false</code> vào liên kết để bot bỏ qua.
+- Bot tải tệp ở chất lượng tốt nhất trong giới hạn %{max_file_size_in_mb} MB.
+- Bot này có mã nguồn mở: %{source_code}.\
+"""
+
+[link_visibility]
+changed_to_visible = "Liên kết hiện được <b>hiển thị</b> trong chú thích"
+changed_to_hidden = "Liên kết hiện được <b>ẩn</b> trong chú thích"
+error = "Không thể thay đổi cách hiển thị liên kết"
+private_only = "Hãy dùng lệnh này trong chat riêng"
+
+[exclude_domain]
+already_in_list = "Tên miền này đã có trong danh sách loại trừ"
+limit_reached = "Danh sách loại trừ đã đầy. Tối đa 15 tên miền."
+not_in_list = "Không tìm thấy tên miền trong danh sách loại trừ"
+add_error = "Không thể loại trừ tên miền"
+remove_error = "Không thể xóa tên miền khỏi danh sách"
+current_list_header = "Danh sách loại trừ:"
+added_template = """
+Đã thêm tên miền %{domain} vào danh sách loại trừ.
+Bot sẽ không tự động tải các liên kết từ tên miền này.
+Để xóa tên miền khỏi danh sách, dùng <code>/rm_exclude_domain</code>.\
+"""
+removed_template = """
+Đã xóa tên miền %{domain} khỏi danh sách loại trừ.
+Để loại trừ lại tên miền này, dùng <code>/add_exclude_domain</code>.\
+"""
+
+[stats]
+body = """
+<b>Thống kê</b>
+- Tổng số cuộc trò chuyện: %{chats_count}
+- Theo loại:
+%{chat_types}\
+- Lượt tải trong 1, 7 và 30 ngày và tổng cộng: %{d1}/%{d7}/%{d30}/%{total}
+- Máy chủ tải xuống:
+%{nodes}- Hàng đợi:
+  - Đang chờ: %{queue_waiting}
+  - Chưa xác nhận: %{queue_pending}
+- Tên miền phổ biến nhất:
+%{top_domains}\
+"""
+chat_type_line = "  - %{chat_type}: %{count}"
+chat_type_private = "Chat riêng"
+chat_type_group = "Nhóm"
+chat_type_supergroup = "Siêu nhóm"
+chat_type_channel = "Kênh"
+chat_type_unknown = "Không rõ"
+node_line = "%{name}. (%{active}/%{max})"
+node_unavailable = "%{name}. Không khả dụng (không rõ tải hiện tại)"
+queue_unavailable = "Không khả dụng"
+top_domain_line = "%{index}. %{domain} (%{count})"
+get_error = "Không thể lấy thống kê"
+
+[progress]
+sending = "Đang gửi..."
+downloading = "Đang tải xuống..."
+downloading_playlist = "Đang tải danh sách phát... %{current}/%{total}"
+media_progress = "Tiến độ tải xuống: %{progress}"
+error_downloading = "Không thể tải xuống :("
+error_downloading_some = "Không thể tải xuống một số tệp :("
+download_retries = "Số lần thử tải lại: %{count}"
+media_download_retries = "%{n}. %{url} (số lần thử lại: %{count}):"
+
+[download]
+upload_failed_resend = "Bot chưa thử gửi lại tệp. Hãy gửi lại liên kết sau khi hết thời gian chờ được thông báo."
+execution_unknown = "Quá trình tải đã dừng hoặc chưa rõ kết quả. Bot sẽ không tự động thử lại. Bạn có thể gửi lại liên kết."
+error_queue = "Không thể đưa lượt tải vào hàng đợi. Vui lòng thử lại sau."
+preparing = "Đang chuẩn bị tải xuống..."
+playlist_empty = "Danh sách phát trống"
+no_media_found = "Không tìm thấy tệp đa phương tiện"
+error_parse_range = "Không thể đọc khoảng thời gian"
+error_parse_sections = "Không thể đọc các đoạn đã chọn"
+error_get_info = "Không thể lấy thông tin"
+error_get_media = "Không thể lấy tệp đa phương tiện"
+error_send_media = "Không thể gửi tệp đa phương tiện"
+error_send_message = "Không thể gửi tin nhắn"
+error_send_playlist = "Không thể gửi danh sách phát"
+error_download_playlist = "Không thể tải danh sách phát"
+error_edit_message = "Không thể sửa tin nhắn"
+
+[shazam]
+no_audio = "Trả lời tin nhắn thoại, tệp âm thanh hoặc video bằng /shazam, hoặc gửi tệp với /shazam trong chú thích."
+too_large = "Tệp âm thanh quá lớn để nhận diện. Hãy thử một đoạn ngắn."
+recognizing = "Đang nhận diện bài hát..."
+no_match = "Không nhận diện được bài hát. Hãy thử một đoạn rõ hơn hoặc dài hơn."
+error = "Không thể nhận diện âm thanh :("
+result = "<b>%{title}</b> — %{artist}"
+album = "%{album}"
+link = "<a href=\"%{url}\">Shazam</a>"
+
+[inline]
+no_name = "Không có tên"
+download_auto = "Nhấn để tải xuống (tự động)"
+download_video = "Nhấn để tải video"
+download_audio = "Nhấn để tải âm thanh"
+download_photo = "Nhấn để tải ảnh"
+error_search_media = "Không thể tìm kiếm tệp đa phương tiện"
+
+[bot_commands]
+format = "Tùy chọn video hoặc định dạng cho liên kết"
+start = "Xem trợ giúp"
+vd = "Tải video"
+ad = "Tải âm thanh"
+rv = "Video ngẫu nhiên"
+ra = "Âm thanh ngẫu nhiên"
+add_ed = "Loại trừ tên miền"
+rm_ed = "Xóa tên miền khỏi danh sách loại trừ"
+change_link_visibility = "Hiện hoặc ẩn liên kết"
+shazam = "Nhận diện bài hát"
+stats = "Thống kê"
+lang = "Đổi ngôn ngữ"
+
+[lang]
+unknown = "Ngôn ngữ không được hỗ trợ: <code>%{lang}</code>. Các ngôn ngữ hiện có: %{languages}."
+changed = "Đã đổi ngôn ngữ sang <b>%{lang}</b>."
+error = "Không thể đổi ngôn ngữ"
+name = "Tiếng Việt"
+
+[menu]
+main = """
+Gửi liên kết để bot tải xuống.
+
+Chọn một mục bên dưới:\
+"""
+settings = "<b>Cài đặt</b>"
+group_settings = "<b>Cài đặt</b>\nNgôn ngữ và cách hiển thị liên kết trong chú thích là cài đặt cá nhân. Danh sách tên miền bị loại trừ áp dụng cho cả cuộc trò chuyện."
+language = "<b>Ngôn ngữ</b>"
+help = "<b>Trợ giúp</b>"
+domains = """
+<b>Tên miền bị loại trừ</b> (%{count}/%{limit})
+Bot chỉ tải liên kết từ các tên miền này khi bạn dùng lệnh.\
+"""
+domain = "Đã loại trừ tên miền %{domain}."
+domain_delete = "Xóa %{domain} khỏi danh sách loại trừ?"
+domain_add = "Gửi tên miền hoặc liên kết bạn muốn loại trừ."
+domain_invalid = "Không tìm thấy tên miền trong tin nhắn này"
+domain_added = "Đã loại trừ tên miền %{domain}"
+domain_removed = "Đã xóa tên miền khỏi danh sách loại trừ"
+not_owner = "Chỉ người mở menu này mới có thể sử dụng."
+admin_only = "Chỉ quản trị viên cuộc trò chuyện mới có thể quản lý danh sách loại trừ."
+bot_admin_required = "Hãy cấp quyền quản trị cho bot để dùng menu trong cuộc trò chuyện này."
+admin_check_error = "Không thể kiểm tra quyền quản trị. Hãy thử lại sau."
+btn_settings = "⚙️ Cài đặt"
+btn_language = "🌐 Ngôn ngữ"
+btn_help = "📖 Trợ giúp"
+btn_stats = "📊 Thống kê"
+btn_source = "💻 Mã nguồn"
+btn_back = "◀️ Quay lại"
+btn_cancel = "❌ Hủy"
+btn_refresh = "🔄 Làm mới"
+btn_link_visibility = "🔗 Liên kết trong chú thích"
+btn_video_format = "🎞 Định dạng video"
+btn_domains = "🚫 Tên miền bị loại trừ"
+btn_add = "➕ Thêm"
+btn_delete = "🗑 Xóa"
+btn_confirm_delete = "🗑 Xác nhận xóa"
+btn_help_commands = "⌨️ Lệnh"
+btn_help_arguments = "🧩 Tham số"
+btn_help_inline = "🔎 Chế độ nội tuyến"
+btn_help_guest = "👋 Chế độ khách"
+
+[format]
+choose_format = "Chọn một định dạng để tải xuống."
+audio_output = "Âm thanh được gửi ở định dạng M4A."
+confirm = "Tải xuống"
+choice_changed = "Xác nhận định dạng đang chọn."
+video = "Video"
+audio = "Âm thanh"
+best = "Tốt nhất hiện có"
+previous = "Trước"
+next = "Tiếp"
+expired = "Lựa chọn này đã hết hạn hoặc đã được sử dụng. Hãy gửi lại /format."
+unavailable = "Không có định dạng video hoặc âm thanh nào cho liên kết này."
+error = "Không thể lấy danh sách định dạng."
+private_only = "Hãy dùng /format trong chat riêng."
+single_item = "Bạn chỉ có thể chọn định dạng cho từng mục. Hãy bỏ tham số items."
+usage = "Gửi /format kèm liên kết, hoặc trả lời tin nhắn có liên kết."
+selected_unavailable = "Định dạng đã chọn không còn khả dụng. Hãy gửi lại /format."
+
+[format.preferences]
+title = "Tùy chọn định dạng video"
+description = "Các lựa chọn được lưu ngay lập tức. Khi tải video, bot ưu tiên các tùy chọn này và dùng định dạng có sẵn nếu không tìm được định dạng phù hợp."
+resolution = "Giới hạn độ phân giải ưu tiên"
+codec = "Codec video"
+container = "Định dạng tệp"
+automatic = "Tự động"
+automatic_resolution = "Tự động (1080p)"
+reset = "Đặt lại tùy chọn"
+error = "Không thể cập nhật tùy chọn video. Hãy thử lại sau."

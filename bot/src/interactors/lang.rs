@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use rust_i18n::t;
-use telers::errors::HandlerError;
+use telers::{
+    errors::HandlerError,
+    utils::text::{html_code, html_quote},
+};
 use tracing::error;
 
 use crate::{
@@ -70,7 +73,12 @@ where
                 if let Some(locale) = Locale::parse(val) {
                     locale
                 } else {
-                    let text = t!("lang.unknown", locale = current.as_str(), lang = val);
+                    let languages = Locale::ALL
+                        .into_iter()
+                        .map(|locale| html_code(locale.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let text = t!("lang.unknown", locale = current.as_str(), lang = html_quote(val), languages = languages);
                     self.send_text(input, &text).await;
                     return Ok(());
                 }

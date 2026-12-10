@@ -28,7 +28,7 @@ This file describes the current architecture and the rules future changes should
 - config path env vars: `CONFIG_PATH` (bot), `DOWNLOADER_CONFIG_PATH`, `COOKIE_ASSIGNMENT_CONFIG_PATH`
 - `DOWNLOADER_SERVICE_DNS` (`host:port`) is required by the bot and the cookie-assignment controller; the charts set it to `downloader.<namespace>.svc.cluster.local:50051`
 - Dockerfiles live in `deployment/` (`Dockerfile.<component>` for release, `Dockerfile.<component>.dev` for the local Compose stack)
-- bot locales live in `bot/locales/{en,ru,uk}.toml`; every new text key must be added to all three
+- bot locales live in `bot/locales/`; add every new text key to all locale files
 - `justfile` is the entry point for lint, fmt, images, Helm, and Kubernetes helpers
 
 ## Docker Compose Development
@@ -142,7 +142,7 @@ Client channels also use HTTP/2 keepalive (30s interval, 20s timeout, while idle
 - downloads media streams from downloader nodes and forwards media plus thumbnail streams to Telegram
 - refreshes node status every 5 seconds and node cookie capabilities every `[download].capabilities_refresh_interval` seconds (0 disables)
 - recognizes songs for `/shazam` by downloading the Telegram file and calling the node `SongRecognizer`, then enqueues the found track as an audio download; in private chats a voice, audio, video or video note without a command runs the same flow
-- serves `en`, `ru`, and `uk` locales; `/lang` switches the user's preferred locale
+- serves the locales defined in `bot/src/locale.rs`; `/lang` switches the user's preferred locale
 - in private chats `/start`, `/help`, `/stats`, and `/lang` without an argument open an inline-button menu (main, settings, language, help pages, stats, excluded domains) that edits one message per button press. Groups also support the menu through `/start` and `/lang` without arguments; group `/help` and `/stats` keep their plain responses. A bare link still downloads, except while that user's add-domain prompt waits for a typed domain
 
 ### Bot Queue Rules

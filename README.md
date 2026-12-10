@@ -36,7 +36,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 - Broad platform support — YouTube, TikTok, Instagram, Facebook, Twitter/X, Spotify, VK, Bluesky, Coub and more
 - Persistent download queue — waiting jobs survive bot restarts; interrupted jobs are discarded without replay
 - Cached re-sends — already downloaded media is reused by Telegram `file_id` without downloading it again
-- Language selection (English, Russian, Ukrainian)
+- Language selection (English, Russian, Ukrainian, Arabic, Spanish, Hindi, Indonesian, Brazilian Portuguese, and Vietnamese)
 - Media crop
 - Skip download param
 - Random media
@@ -58,7 +58,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | `/add_ed`, `/rm_ed` | Exclude or re-include a domain for the current chat; administrators only in groups |
 | `/change_link_visibility` | Show or hide the source link in captions (private chats) |
 | `/stats` | Cache, node, queue and chat statistics |
-| `/lang` | Change your interface language; without an argument, open the language menu |
+| `/lang [code]` | Open the language menu or select a language by code (`en`, `ru`, `uk`, `ar`, `es`, `hi`, `id`, `pt`, `vi`) |
 | `/start` | Open the button menu for settings, language, excluded domains, help and stats |
 | `/help` | In a private chat, open the help menu; in groups, show help text with all arguments |
 

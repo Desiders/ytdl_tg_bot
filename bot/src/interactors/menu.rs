@@ -30,8 +30,6 @@ use crate::{
     },
 };
 
-const LOCALES: [Locale; 3] = [Locale::En, Locale::Ru, Locale::Uk];
-
 pub type Fsm = Context<MemoryStorage>;
 
 pub enum MenuTarget<'a> {
@@ -828,7 +826,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
         }
         Screen::Language => (
             label("menu.language"),
-            LOCALES
+            Locale::ALL
                 .into_iter()
                 .map(|target| Button {
                     text: with_selection(&t!("lang.name", locale = target.as_str()), target == page.locale),
@@ -1019,11 +1017,41 @@ mod tests {
 
     #[test]
     fn current_language_is_ticked() {
-        let view = render(Screen::Language, &page(&[]));
+        let mut page = page(&[]);
+        page.locale = Locale::Pt;
+        let view = render(Screen::Language, &page);
         let labels: Vec<&str> = view.keyboard.rows.iter().flatten().map(|button| button.text.as_str()).collect();
 
-        assert_eq!(labels[..3], ["English [✅]", "Русский", "Українська"]);
-        assert_eq!(callbacks(&view)[..3], ["set_language:en", "set_language:ru", "set_language:uk"]);
+        assert_eq!(
+            labels,
+            [
+                "English",
+                "Русский",
+                "Українська",
+                "العربية",
+                "Español",
+                "हिन्दी",
+                "Bahasa Indonesia",
+                "Português (Brasil) [✅]",
+                "Tiếng Việt",
+                "◀️ Voltar",
+            ]
+        );
+        assert_eq!(
+            callbacks(&view),
+            [
+                "set_language:en",
+                "set_language:ru",
+                "set_language:uk",
+                "set_language:ar",
+                "set_language:es",
+                "set_language:hi",
+                "set_language:id",
+                "set_language:pt",
+                "set_language:vi",
+                "open:main",
+            ]
+        );
     }
 
     #[test]
