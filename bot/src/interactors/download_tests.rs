@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    future::{poll_fn, ready, Future},
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -58,9 +59,10 @@ use crate::{
         get_media::{self, GetMediaByURLKind},
         messenger::{
             AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, DeleteMessageRequest,
-            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerError,
-            MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage,
-            TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest, UploadedMedia,
+            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MenuMessage,
+            MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendRichMenuRequest,
+            SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget,
+            UploadVideoRequest, UploadedMedia,
         },
         send_media,
     },
@@ -347,11 +349,19 @@ impl MessengerPort for RecordingMessenger {
         }
         Ok(())
     }
-    fn send_rich_menu(&self, _: SendRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<SentMessage, MessengerError>> + Send {
-        std::future::poll_fn(|_| unreachable!())
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<MenuMessage, MessengerError>> + Send {
+        let target = request.ephemeral.unwrap();
+        ready(Ok(MenuMessage::EphemeralMessage {
+            chat_id: request.chat_id,
+            receiver_user_id: target.receiver_user_id,
+            ephemeral_message_id: 2,
+        }))
     }
-    fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<(), MessengerError>> + Send {
-        std::future::poll_fn(|_| unreachable!())
+    fn delete_ephemeral_message(&self, _: i64, _: i64, _: i64) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        poll_fn(|_| unreachable!())
+    }
+    fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        poll_fn(|_| unreachable!())
     }
     async fn edit_caption(&self, request: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         assert!(self.0.post_metadata_active.load(Relaxed));
@@ -402,8 +412,17 @@ impl MessengerPort for RecordingMessenger {
     async fn send_menu(&self, _: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn edit_menu(&self, _: EditMenuRequest<'_>) -> Result<(), MessengerError> {
-        unreachable!()
+    fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        assert_eq!(
+            request.target,
+            MenuMessage::EphemeralMessage {
+                chat_id: -7,
+                receiver_user_id: 1,
+                ephemeral_message_id: 2
+            }
+        );
+        self.0.edits.lock().unwrap().push(request.text.to_owned());
+        ready(Ok(()))
     }
     async fn answer_callback(&self, _: AnswerCallbackRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
@@ -970,28 +989,24 @@ async fn format_catalog_error_shows_escaped_details_and_original_link() {
     );
     let fsm = Fsm::new(
         MemoryStorage::new(),
-        StorageKey::new(1, 1, 1, None, None).destiny(format::FORMAT_FSM_DESTINY),
+        StorageKey::new(1, -7, 1, None, None).destiny(format::FORMAT_FSM_DESTINY),
     );
     let url = Url::parse("https://example.test/watch?v=synthetic&index=0").unwrap();
-    let params = Params::default();
-    let chat = ChatConfig::new(1, false, "en".into());
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        open.execute(format::OpenInput {
-            chat_id: 1,
+    let job = DownloadJob::new(
+        MediaType::Video,
+        Some(url),
+        Params::default(),
+        ChatConfig::new(1, false, "en".into()),
+        true,
+        JobTarget::Command {
+            chat_id: -7,
             message_id: 1,
-            is_private: true,
-            progress_message_id: Some(2),
-            force_refresh: true,
-            url: Some(&url),
-            params: &params,
-            chat_cfg: &chat,
-            fsm: &fsm,
-        }),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(10), open.refresh(&job, &fsm))
+        .await
+        .unwrap()
+        .unwrap();
 
     let edits = fixture.state.edits.lock().unwrap();
     let [text] = edits.as_slice() else {

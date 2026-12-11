@@ -8,7 +8,7 @@ commands = """
 <b>Comandos</b>
 - <code>/vd</code> — baixe um vídeo e acompanhe o progresso. \
 Ao enviar apenas o link, o download é feito no modo silencioso.
-- <code>/f</code> — ajuste as preferências de vídeo ou escolha o formato de um link na conversa privada
+- <code>/f</code> — ajuste as preferências de vídeo ou escolha o formato de um link
 - <code>/ad</code> — baixe áudio
 - <code>/pd</code> — baixe fotos
 - <code>/rv</code>, <code>/ra</code> — baixe um vídeo ou áudio aleatório
@@ -179,7 +179,7 @@ Envie um link e eu faço o download.
 Escolha uma opção:\
 """
 settings = "<b>Configurações</b>"
-group_settings = "<b>Configurações</b>\nO idioma e os links nas legendas são configurações pessoais. As exclusões de domínio valem para toda a conversa."
+group_settings = "<b>Configurações</b>\nO idioma, o formato de vídeo e os links nas legendas são configurações pessoais. As exclusões de domínio valem para toda a conversa."
 language = "<b>Idioma</b>"
 help = "<b>Ajuda</b>"
 domains = """
@@ -216,6 +216,7 @@ btn_help_inline = "🔎 Modo inline"
 btn_help_guest = "👋 Modo convidado"
 
 [format]
+group_choose_format = "Escolha um formato. O arquivo será enviado ao grupo."
 choose_format = "Escolha um formato para baixar."
 audio_output = "O áudio é enviado em M4A."
 confirm = "Baixar"
@@ -228,7 +229,6 @@ next = "Próximo"
 expired = "Essa seleção expirou ou já foi usada. Envie /format novamente."
 unavailable = "Não há formatos de vídeo ou áudio disponíveis para esse link."
 error = "Não foi possível obter os formatos."
-private_only = "Use /format na conversa privada."
 single_item = "Você pode escolher o formato de um item por vez. Remova o argumento items."
 usage = "Envie /format com um link ou responda a uma mensagem que contenha um link."
 selected_unavailable = "O formato escolhido não está mais disponível. Envie /format novamente."

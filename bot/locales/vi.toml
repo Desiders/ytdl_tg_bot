@@ -8,7 +8,7 @@ commands = """
 <b>Lệnh</b>
 - <code>/vd</code> — tải video và theo dõi tiến độ. \
 Nếu chỉ gửi liên kết, bot sẽ tải xuống mà không thông báo tiến độ.
-- <code>/f</code> — đặt tùy chọn video hoặc chọn định dạng cho liên kết trong chat riêng
+- <code>/f</code> — đặt tùy chọn video hoặc chọn định dạng cho liên kết
 - <code>/ad</code> — tải âm thanh
 - <code>/pd</code> — tải ảnh
 - <code>/rv</code>, <code>/ra</code> — tải video hoặc âm thanh ngẫu nhiên
@@ -179,7 +179,7 @@ Gửi liên kết để bot tải xuống.
 Chọn một mục bên dưới:\
 """
 settings = "<b>Cài đặt</b>"
-group_settings = "<b>Cài đặt</b>\nNgôn ngữ và cách hiển thị liên kết trong chú thích là cài đặt cá nhân. Danh sách tên miền bị loại trừ áp dụng cho cả cuộc trò chuyện."
+group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và cách hiển thị liên kết trong chú thích là cài đặt cá nhân. Danh sách tên miền bị loại trừ áp dụng cho cả cuộc trò chuyện."
 language = "<b>Ngôn ngữ</b>"
 help = "<b>Trợ giúp</b>"
 domains = """
@@ -216,6 +216,7 @@ btn_help_inline = "🔎 Chế độ nội tuyến"
 btn_help_guest = "👋 Chế độ khách"
 
 [format]
+group_choose_format = "Chọn một định dạng. Tệp sẽ được gửi vào nhóm."
 choose_format = "Chọn một định dạng để tải xuống."
 audio_output = "Âm thanh được gửi ở định dạng M4A."
 confirm = "Tải xuống"
@@ -228,7 +229,6 @@ next = "Tiếp"
 expired = "Lựa chọn này đã hết hạn hoặc đã được sử dụng. Hãy gửi lại /format."
 unavailable = "Không có định dạng video hoặc âm thanh nào cho liên kết này."
 error = "Không thể lấy danh sách định dạng."
-private_only = "Hãy dùng /format trong chat riêng."
 single_item = "Bạn chỉ có thể chọn định dạng cho từng mục. Hãy bỏ tham số items."
 usage = "Gửi /format kèm liên kết, hoặc trả lời tin nhắn có liên kết."
 selected_unavailable = "Định dạng đã chọn không còn khả dụng. Hãy gửi lại /format."

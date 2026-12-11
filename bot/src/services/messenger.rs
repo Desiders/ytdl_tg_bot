@@ -3,6 +3,7 @@ pub mod telegram;
 
 use crate::entities::MediaForUpload;
 
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use telers::errors::HandlerError;
 use url::Url;
@@ -98,7 +99,7 @@ pub struct EphemeralMessage {
     pub reply_to_ephemeral_message_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MenuMessage {
     ChatMessage {
         chat_id: i64,
@@ -143,13 +144,13 @@ pub enum RichBlock {
 
 pub struct SendRichMenuRequest<'a> {
     pub chat_id: i64,
+    pub ephemeral: Option<EphemeralMessage>,
     pub reply_to_message_id: Option<i64>,
     pub blocks: &'a [RichBlock],
 }
 
 pub struct EditRichMenuRequest<'a> {
-    pub chat_id: i64,
-    pub message_id: i64,
+    pub target: MenuMessage,
     pub blocks: &'a [RichBlock],
 }
 
@@ -301,12 +302,19 @@ pub trait MessengerPort: Send + Sync {
 
     fn delete_message(&self, request: DeleteMessageRequest) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
+    fn delete_ephemeral_message(
+        &self,
+        chat_id: i64,
+        receiver_user_id: i64,
+        ephemeral_message_id: i64,
+    ) -> impl Future<Output = Result<(), MessengerError>> + Send;
+
     fn send_menu(&self, request: SendMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
     /// An edit to identical content succeeds without a change.
     fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
-    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<MenuMessage, MessengerError>> + Send;
 
     /// An edit to identical content succeeds without a change.
     fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;

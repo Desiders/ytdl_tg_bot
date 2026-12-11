@@ -1,6 +1,5 @@
 use froodi::Inject;
 use telers::{
-    enums::ChatType,
     event::{telegram::HandlerResult, EventReturn},
     types::{CallbackQuery, MaybeInaccessibleMessage, Message},
     Extension,
@@ -11,7 +10,7 @@ use url::Url;
 use super::menu::{callback_access_input, message_access_input};
 
 use crate::{
-    entities::{ChatConfig, OwnChatConfig, Params},
+    entities::{OwnChatConfig, Params},
     interactors::{
         format::{self, preferences},
         menu::Fsm,
@@ -26,20 +25,20 @@ pub async fn open<Messenger>(
     message: Message,
     params: Params,
     url: Option<Extension<Url>>,
-    Extension(chat_cfg): Extension<ChatConfig>,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
     fsm: Fsm,
     Inject(interactor): Inject<format::Open<Messenger>>,
 ) -> HandlerResult
 where
     Messenger: MessengerPort,
 {
+    let Some(chat_cfg) = chat_cfg else {
+        return Ok(EventReturn::Finish);
+    };
     interactor
         .execute(format::OpenInput {
-            chat_id: message.chat().id(),
+            access: message_access_input(&message),
             message_id: message.message_id(),
-            is_private: ChatType::from(message.chat()) == ChatType::Private,
-            progress_message_id: None,
-            force_refresh: false,
             url: url.as_ref().map(|url| &url.0),
             params: &params,
             chat_cfg: &chat_cfg,
@@ -60,20 +59,15 @@ pub async fn select<Messenger>(
 where
     Messenger: MessengerPort,
 {
-    let Some(message) = query.message.as_deref() else {
-        return Ok(EventReturn::Finish);
-    };
-    let Some(chat_cfg) = chat_cfg else {
+    let (Some(chat_cfg), Some(access)) = (chat_cfg, callback_access_input(&query)) else {
         return Ok(EventReturn::Finish);
     };
     interactor
         .execute(format::SelectInput {
-            chat_id: message.chat().id(),
-            user_id: query.from.id,
-            message_id: message.message_id(),
-            callback_id: &query.id,
+            access,
+            rich_message_id: rich_message_id(&query),
             data: &data,
-            locale: chat_cfg.locale(),
+            chat_cfg: &chat_cfg,
             fsm: &fsm,
         })
         .await?;
@@ -141,17 +135,18 @@ where
     let (Some(chat_cfg), Some(access)) = (chat_cfg, callback_access_input(&query)) else {
         return Ok(EventReturn::Finish);
     };
-    let rich_message_id = query
-        .message
-        .as_deref()
-        .and_then(|message| message.rich_message().map(|_| message.message_id()));
     interactor
         .execute(preferences::SetInput {
             access,
-            rich_message_id,
+            rich_message_id: rich_message_id(&query),
             action: data.action,
             chat_cfg: &chat_cfg,
         })
         .await?;
     Ok(EventReturn::Finish)
+}
+
+fn rich_message_id(query: &CallbackQuery) -> Option<i64> {
+    let message = query.message.as_deref()?;
+    message.rich_message().map(|_| message.message_id())
 }

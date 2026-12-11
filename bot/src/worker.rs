@@ -465,20 +465,16 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                 let storage = child.get::<MemoryStorage>().await.unwrap();
                 let fsm = Fsm::new(
                     (*storage).clone(),
-                    StorageKey::new(bot.id, *chat_id, *chat_id, None, None).destiny(format::FORMAT_FSM_DESTINY),
+                    StorageKey::new(bot.id, *chat_id, job.chat_cfg.tg_id, None, None).destiny(format::FORMAT_FSM_DESTINY),
                 );
-                Box::pin(menu.execute(format::OpenInput {
-                    chat_id: *chat_id,
-                    message_id: *message_id,
-                    is_private: true,
-                    progress_message_id: job.progress_message_id,
-                    force_refresh: true,
-                    url: Some(url),
-                    params: &job.params,
-                    chat_cfg: &job.chat_cfg,
-                    fsm: &fsm,
-                }))
-                .await?;
+                if job.progress_message_id.is_none() {
+                    let progress_message = current_message.send_replace(None);
+                    if let Some((chat_id, message_id)) = progress_message {
+                        let messenger = child.get::<TelegramMessenger>().await.unwrap();
+                        let _ = progress::delete(messenger.as_ref(), chat_id, message_id).await;
+                    }
+                }
+                Box::pin(menu.refresh(job, &fsm)).await?;
             }
         }
         JobTarget::Inline {

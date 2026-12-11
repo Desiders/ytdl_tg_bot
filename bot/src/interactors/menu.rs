@@ -808,22 +808,23 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                 },
             ],
         ),
-        Screen::Settings => {
-            let mut buttons = vec![Button {
-                text: with_tick(&label("menu.btn_link_visibility"), page.link_is_visible),
-                action: callback(&SetLinkVisibility {
-                    visible: !page.link_is_visible,
-                }),
-            }];
-            if !page.is_group {
-                buttons.push(Button {
+        Screen::Settings => (
+            label(if page.is_group { "menu.group_settings" } else { "menu.settings" }),
+            vec![
+                Button {
+                    text: with_tick(&label("menu.btn_link_visibility"), page.link_is_visible),
+                    action: callback(&SetLinkVisibility {
+                        visible: !page.link_is_visible,
+                    }),
+                },
+                Button {
                     text: label("menu.btn_video_format"),
                     action: ButtonAction::Callback(OPEN_VIDEO_PREFERENCES.to_owned()),
-                });
-            }
-            buttons.extend([open(label("menu.btn_domains"), Screen::Domains), back(Screen::Main)]);
-            (label(if page.is_group { "menu.group_settings" } else { "menu.settings" }), buttons)
-        }
+                },
+                open(label("menu.btn_domains"), Screen::Domains),
+                back(Screen::Main),
+            ],
+        ),
         Screen::Language => (
             label("menu.language"),
             Locale::ALL

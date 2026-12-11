@@ -8,7 +8,7 @@ commands = """
 <b>Perintah</b>
 - <code>/vd</code> — unduh video dan pantau prosesnya. \
 Jika hanya mengirim tautan, unduhan berjalan dalam mode senyap.
-- <code>/f</code> — atur preferensi video atau pilih format untuk tautan di chat pribadi
+- <code>/f</code> — atur preferensi video atau pilih format untuk tautan
 - <code>/ad</code> — unduh audio
 - <code>/pd</code> — unduh foto
 - <code>/rv</code>, <code>/ra</code> — unduh video atau audio acak
@@ -179,7 +179,7 @@ Kirim tautan dan bot akan mengunduhnya.
 Pilih salah satu opsi:\
 """
 settings = "<b>Pengaturan</b>"
-group_settings = "<b>Pengaturan</b>\nBahasa dan tampilan tautan di keterangan adalah pengaturan pribadi. Pengecualian domain berlaku untuk seluruh chat."
+group_settings = "<b>Pengaturan</b>\nBahasa, format video, dan tampilan tautan di keterangan adalah pengaturan pribadi. Pengecualian domain berlaku untuk seluruh chat."
 language = "<b>Bahasa</b>"
 help = "<b>Bantuan</b>"
 domains = """
@@ -216,6 +216,7 @@ btn_help_inline = "🔎 Mode inline"
 btn_help_guest = "👋 Mode tamu"
 
 [format]
+group_choose_format = "Pilih satu format. File akan dikirim ke grup."
 choose_format = "Pilih satu format untuk diunduh."
 audio_output = "Audio dikirim dalam format M4A."
 confirm = "Unduh"
@@ -228,7 +229,6 @@ next = "Berikutnya"
 expired = "Pilihan ini sudah kedaluwarsa atau sudah digunakan. Kirim /format lagi."
 unavailable = "Tidak ada format video atau audio yang tersedia untuk tautan ini."
 error = "Gagal mengambil daftar format."
-private_only = "Gunakan /format di chat pribadi."
 single_item = "Kamu hanya dapat memilih format untuk satu item setiap kali. Hapus argumen items."
 usage = "Kirim /format dengan tautan, atau balas pesan yang berisi tautan."
 selected_unavailable = "Format yang dipilih tidak lagi tersedia. Kirim /format lagi."

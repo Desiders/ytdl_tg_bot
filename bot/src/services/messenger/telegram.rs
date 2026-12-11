@@ -22,8 +22,8 @@ use telers::{
     enums::ParseMode,
     errors::{SessionErrorKind, TelegramErrorKind},
     methods::{
-        self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteMessage, EditEphemeralMessageText, EditMessageText,
-        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
+        self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteEphemeralMessage, DeleteMessage, EditEphemeralMessageText,
+        EditMessageText, GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
     },
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
@@ -53,9 +53,9 @@ const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 use super::{
     AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction, ButtonStyle,
     DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest,
-    InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest,
-    SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
-    UploadTarget, UploadVideoRequest, UploadedMedia,
+    EphemeralMessage, InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
+    SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest,
+    UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest, UploadedMedia,
 };
 
 #[derive(Clone)]
@@ -169,14 +169,7 @@ impl MessengerPort for TelegramMessenger {
                         .ephemeral
                         .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
-                .reply_parameters_option(match request.ephemeral {
-                    Some(target) => target
-                        .reply_to_ephemeral_message_id
-                        .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
-                    None => request
-                        .reply_to_message_id
-                        .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
-                }),
+                .reply_parameters_option(reply_parameters(request.ephemeral, request.reply_to_message_id)),
             0,
             None,
         )
@@ -248,6 +241,17 @@ impl MessengerPort for TelegramMessenger {
         Ok(())
     }
 
+    async fn delete_ephemeral_message(&self, chat_id: i64, receiver_user_id: i64, ephemeral_message_id: i64) -> Result<(), MessengerError> {
+        with_retries(
+            self,
+            DeleteEphemeralMessage::new(chat_id, receiver_user_id, ephemeral_message_id),
+            0,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn send_menu(&self, request: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         with_retries(
             self,
@@ -260,12 +264,7 @@ impl MessengerPort for TelegramMessenger {
                         .ephemeral
                         .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
-                .reply_parameters_option(
-                    request
-                        .ephemeral
-                        .and_then(|target| target.reply_to_ephemeral_message_id)
-                        .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
-                )
+                .reply_parameters_option(reply_parameters(request.ephemeral, None))
                 .reply_markup(InlineKeyboardMarkup::from(request.keyboard)),
             0,
             None,
@@ -306,26 +305,53 @@ impl MessengerPort for TelegramMessenger {
         }
     }
 
-    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<SentMessage, MessengerError> {
+    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<MenuMessage, MessengerError> {
+        let chat_id = request.chat_id;
         let method = SendRichMessage::new(rich_message(request.blocks))
-            .chat_id(request.chat_id)
-            .reply_parameters_option(
+            .chat_id(chat_id)
+            .ephemeral_message_parameters_option(
                 request
-                    .reply_to_message_id
-                    .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
-            );
+                    .ephemeral
+                    .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
+            )
+            .reply_parameters_option(reply_parameters(request.ephemeral, request.reply_to_message_id));
         let message = with_retries(self, method, 0, None).await?;
-        Ok(SentMessage {
+        if let Some(target) = request.ephemeral {
+            let ephemeral_message_id = message
+                .ephemeral_message_id()
+                .ok_or_else(|| MessengerError::new("Missing ephemeral message ID"))?;
+            return Ok(MenuMessage::EphemeralMessage {
+                chat_id,
+                receiver_user_id: target.receiver_user_id,
+                ephemeral_message_id,
+            });
+        }
+        Ok(MenuMessage::ChatMessage {
+            chat_id,
             message_id: message.message_id(),
         })
     }
 
     async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
-        let method = EditMessageText::new()
-            .chat_id(request.chat_id)
-            .message_id(request.message_id)
-            .rich_message(rich_message(request.blocks));
-        match with_retries(self, method, 0, None).await {
+        let rich_message = rich_message(request.blocks);
+        let result = match request.target {
+            MenuMessage::ChatMessage { chat_id, message_id } => {
+                let method = EditMessageText::new()
+                    .chat_id(chat_id)
+                    .message_id(message_id)
+                    .rich_message(rich_message);
+                with_retries(self, method, 0, None).await.map(|_| ())
+            }
+            MenuMessage::EphemeralMessage {
+                chat_id,
+                receiver_user_id,
+                ephemeral_message_id,
+            } => {
+                let method = EditEphemeralMessageText::new(chat_id, receiver_user_id, ephemeral_message_id).rich_message(rich_message);
+                with_retries(self, method, 0, None).await.map(|_| ())
+            }
+        };
+        match result {
             Err(err) if !is_message_not_modified(&err) => Err(err.into()),
             _ => Ok(()),
         }
@@ -977,6 +1003,17 @@ fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), Messeng
     Err(err.into())
 }
 
+fn reply_parameters(ephemeral: Option<EphemeralMessage>, message_id: Option<i64>) -> Option<ReplyParameters> {
+    match ephemeral {
+        Some(target) => target
+            .reply_to_ephemeral_message_id
+            .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
+        None => message_id
+            .filter(|&id| id > 0)
+            .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
+    }
+}
+
 fn upload_reply_parameters(target: UploadTarget) -> Option<ReplyParameters> {
     match target {
         UploadTarget::Reply { message_id, .. } => Some(ReplyParameters::new().message_id(message_id).allow_sending_without_reply(true)),
@@ -1284,7 +1321,7 @@ mod upload_deadline_tests {
 mod rate_limit_tests {
     use super::*;
     use crate::services::{
-        messenger::{Button, EphemeralMessage, MediaGroupItem},
+        messenger::{Button, MediaGroupItem},
         queue::test_support::Fixture,
     };
     use futures_util::stream;
@@ -2045,8 +2082,10 @@ mod rate_limit_tests {
         ];
         test_messenger(server.address, &fixture)
             .edit_rich_menu(EditRichMenuRequest {
-                chat_id: 1,
-                message_id: 42,
+                target: MenuMessage::ChatMessage {
+                    chat_id: 1,
+                    message_id: 42,
+                },
                 blocks: &blocks,
             })
             .await
@@ -2123,17 +2162,44 @@ mod rate_limit_tests {
         use crate::{locale::Locale, services::messenger::format::render_preferences, value_objects::video_preferences::VideoPreferences};
 
         let fixture = Fixture::new().await;
-        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
         let blocks = render_preferences(VideoPreferences::default(), Locale::En);
-        test_messenger(server.address, &fixture)
-            .edit_rich_menu(EditRichMenuRequest {
-                chat_id: 1,
-                message_id: 42,
+        let response = json!({
+            "ok": true,
+            "result": {
+                "message_id": 0, "ephemeral_message_id": 42, "date": 1,
+                "chat": {"id": -100, "type": "group", "title": "Synthetic group"},
+                "receiver_user": {"id": 1, "is_bot": false, "first_name": "Synthetic user"},
+                "rich_message": {"blocks": []}
+            }
+        });
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let target = test_messenger(server.address, &fixture)
+            .send_rich_menu(SendRichMenuRequest {
+                chat_id: -100,
+                ephemeral: Some(EphemeralMessage {
+                    receiver_user_id: 1,
+                    reply_to_ephemeral_message_id: Some(7),
+                }),
+                reply_to_message_id: None,
                 blocks: &blocks,
             })
             .await
             .unwrap();
         let request = server.request.await.unwrap();
+        assert!(request.contains("/sendRichMessage "));
+        assert!(request.contains(r#""receiver_user_id":1"#));
+        assert!(request.contains(r#""ephemeral_message_id":7"#));
+
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .await
+            .unwrap();
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editEphemeralMessageText "));
+        assert!(request.contains("name=\"ephemeral_message_id\"\r\n\r\n42"));
+        assert!(request.contains("name=\"receiver_user_id\"\r\n\r\n1"));
+        assert!(!request.contains("name=\"message_id\""));
         let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
         let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
         let rows: Vec<_> = payload["blocks"]

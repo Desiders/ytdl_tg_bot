@@ -8,7 +8,7 @@ commands = """
 <b>Commands</b>
 - <code>/vd</code> — download video. Use this command to track download progress; \
 otherwise, downloading happens in silent mode.
-- <code>/f</code> — set video preferences or choose a format for a link in private chat
+- <code>/f</code> — set video preferences or choose a format for a link
 - <code>/ad</code> — download audio
 - <code>/pd</code> — download photo
 - <code>/rv</code>, <code>/ra</code> — random video or audio
@@ -179,7 +179,7 @@ Send me a link and I'll download it.
 Choose a section below:\
 """
 settings = "<b>Settings</b>"
-group_settings = "<b>Settings</b>\nLanguage and caption links are personal settings. Excluded domains apply to the whole chat."
+group_settings = "<b>Settings</b>\nLanguage, video format and caption links are personal settings. Excluded domains apply to the whole chat."
 language = "<b>Language</b>"
 help = "<b>Help</b>"
 domains = """
@@ -216,6 +216,7 @@ btn_help_inline = "🔎 Inline mode"
 btn_help_guest = "👋 Guest mode"
 
 [format]
+group_choose_format = "Choose one format. The file will be sent to the group."
 choose_format = "Choose one format to download."
 audio_output = "Audio is sent as M4A."
 confirm = "Download"
@@ -228,7 +229,6 @@ next = "Next"
 expired = "This choice has expired or was already used. Send /format again."
 unavailable = "No video or audio formats are available for this link."
 error = "Failed to get formats."
-private_only = "Use /format in private chat."
 single_item = "You can choose a format for one item at a time. Remove the items argument."
 usage = "Send /format with a link, or reply to a message containing one."
 selected_unavailable = "The selected format is no longer available. Send /format again."
