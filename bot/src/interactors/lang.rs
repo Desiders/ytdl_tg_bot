@@ -78,7 +78,12 @@ where
                         .map(|locale| html_code(locale.as_str()))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let text = t!("lang.unknown", locale = current.as_str(), lang = html_quote(val), languages = languages);
+                    let text = t!(
+                        "lang.unknown",
+                        locale = current.as_str(),
+                        lang = html_quote(val),
+                        languages = languages
+                    );
                     self.send_text(input, &text).await;
                     return Ok(());
                 }
