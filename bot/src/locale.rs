@@ -6,6 +6,7 @@ pub enum Locale {
     Uk,
     Ar,
     Es,
+    Fa,
     Hi,
     Id,
     Pt,
@@ -13,7 +14,7 @@ pub enum Locale {
 }
 
 impl Locale {
-    pub const ALL: [Self; 9] = [Self::En, Self::Ru, Self::Uk, Self::Ar, Self::Es, Self::Hi, Self::Id, Self::Pt, Self::Vi];
+    pub const ALL: [Self; 10] = [Self::En, Self::Ru, Self::Uk, Self::Ar, Self::Es, Self::Fa, Self::Hi, Self::Id, Self::Pt, Self::Vi];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -22,6 +23,7 @@ impl Locale {
             Self::Uk => "uk",
             Self::Ar => "ar",
             Self::Es => "es",
+            Self::Fa => "fa",
             Self::Hi => "hi",
             Self::Id => "id",
             Self::Pt => "pt",
@@ -66,6 +68,7 @@ mod tests {
             (Some("uk-UA"), Locale::Uk),
             (Some("ar-EG"), Locale::Ar),
             (Some("es-419"), Locale::Es),
+            (Some("fa-IR"), Locale::Fa),
             (Some("hi-IN"), Locale::Hi),
             (Some("id-ID"), Locale::Id),
             (Some("pt-BR"), Locale::Pt),

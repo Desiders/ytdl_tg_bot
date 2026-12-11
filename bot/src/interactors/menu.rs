@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn current_language_is_ticked() {
         let mut page = page(&[]);
-        page.locale = Locale::Pt;
+        page.locale = Locale::Fa;
         let view = render(Screen::Language, &page);
         let labels: Vec<&str> = view.keyboard.rows.iter().flatten().map(|button| button.text.as_str()).collect();
 
@@ -1030,11 +1030,12 @@ mod tests {
                 "Українська",
                 "العربية",
                 "Español",
+                "فارسی [✅]",
                 "हिन्दी",
                 "Bahasa Indonesia",
-                "Português (Brasil) [✅]",
+                "Português (Brasil)",
                 "Tiếng Việt",
-                "◀️ Voltar",
+                "◀️ بازگشت",
             ]
         );
         assert_eq!(
@@ -1045,6 +1046,7 @@ mod tests {
                 "set_language:uk",
                 "set_language:ar",
                 "set_language:es",
+                "set_language:fa",
                 "set_language:hi",
                 "set_language:id",
                 "set_language:pt",
