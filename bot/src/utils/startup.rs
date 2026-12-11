@@ -36,18 +36,15 @@ fn build_commands(locale: &str) -> Vec<BotCommand> {
 async fn set_my_commands(bot: Bot) -> HandlerResult {
     bot.send(SetMyCommands::new(build_commands(Locale::En.as_str())).scope(BotCommandScopeAllPrivateChats {}))
         .await?;
-    bot.send(
-        SetMyCommands::new(build_commands(Locale::Ru.as_str()))
-            .scope(BotCommandScopeAllPrivateChats {})
-            .language_code(Locale::Ru.as_str()),
-    )
-    .await?;
-    bot.send(
-        SetMyCommands::new(build_commands(Locale::Uk.as_str()))
-            .scope(BotCommandScopeAllPrivateChats {})
-            .language_code(Locale::Uk.as_str()),
-    )
-    .await?;
+    for locale in Locale::ALL.into_iter().filter(|locale| *locale != Locale::En) {
+        let code = locale.as_str();
+        bot.send(
+            SetMyCommands::new(build_commands(code))
+                .scope(BotCommandScopeAllPrivateChats {})
+                .language_code(code),
+        )
+        .await?;
+    }
     Ok(())
 }
 

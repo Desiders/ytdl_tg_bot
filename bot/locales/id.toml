@@ -1,0 +1,245 @@
+_version = 1
+
+[start]
+source_code_label = "kode sumber"
+
+[help]
+commands = """
+<b>Perintah</b>
+- <code>/vd</code> — unduh video dan pantau prosesnya. \
+Jika hanya mengirim tautan, unduhan berjalan dalam mode senyap.
+- <code>/f</code> — atur preferensi video atau pilih format untuk tautan di chat pribadi
+- <code>/ad</code> — unduh audio
+- <code>/pd</code> — unduh foto
+- <code>/rv</code>, <code>/ra</code> — unduh video atau audio acak
+- <code>/shazam</code> — kenali lagu dengan membalas pesan suara, audio, atau video. \
+Di chat pribadi, cukup kirim pesan suara, audio, video, atau pesan video
+- <code>/add_ed</code> — kecualikan domain dari unduhan
+- <code>/rm_ed</code> — hapus domain dari daftar pengecualian
+- <code>/change_link_visibility</code> — tampilkan atau sembunyikan tautan di keterangan media
+- <code>/stats</code> — lihat statistik penggunaan
+- <code>/lang</code> — ubah bahasa antarmuka\
+"""
+inline = """
+<b>Mode inline</b>
+- <code>@%{username} &lt;url&gt;</code> — unduh dari tautan
+- <code>@%{username} &lt;title&gt;</code> — cari di YouTube\
+"""
+guest = """
+<b>Mode tamu</b>
+Gunakan bot di chat yang tidak diikutinya:
+- Kirim <code>&lt;url&gt; @%{username}</code> sebagai pesan.
+- Atau balas pesan yang berisi tautan dengan <code>@%{username}</code>.
+
+Argumen perintah dan pengaturan chat pribadi tidak berlaku di mode ini.\
+"""
+arguments = """
+<b>Argumen</b>
+Untuk <code>/vd</code> dan <code>/ad</code>:
+  - lang: bahasa audio pilihan. Contoh: <code>/vd [lang=ru]</code>
+  - items: unduh item dari daftar putar dengan <code>start:end:step</code> \
+(default: 1 untuk tiap nilai, maksimal 10 file per perintah). \
+Contoh: <code>/vd [items=1:3:1]</code>
+  - overwrite: unduh ulang dan ganti media dalam cache. \
+Contoh: <code>/vd [overwrite=true]</code>
+  - crop: unduh bagian tertentu dengan format <code>start-end</code>. \
+Mendukung <code>hh:mm:ss</code> (awal default: 0, akhir dibiarkan kosong). \
+Contoh: <code>/vd [crop=00:01:30-]</code>
+Untuk <code>/rv</code> dan <code>/ra</code>:
+  - domains: pisahkan domain sumber dengan <code>|</code>. Contoh: <code>/rv [domains=youtube.com|youtu.be]</code>
+
+<b>Catatan</b>
+- Tulis argumen di dalam kurung siku dan pisahkan dengan koma: <code>[arg=value,arg2=value]</code>.
+- Semua argumen bersifat opsional.
+- Bot mendukung ribuan situs web.
+- Mode inline mendukung <code>lang</code> dan <code>overwrite</code>. Untuk menggunakan <code>items</code>, kirim perintah.
+- Tambahkan <code>yv2t_bot=false</code> ke tautan agar bot mengabaikannya.
+- Media diunduh dengan kualitas terbaik hingga batas %{max_file_size_in_mb} MB.
+- Bot ini bersifat sumber terbuka: %{source_code}.\
+"""
+
+[link_visibility]
+changed_to_visible = "Tautan di keterangan kini <b>ditampilkan</b>"
+changed_to_hidden = "Tautan di keterangan kini <b>disembunyikan</b>"
+error = "Gagal mengubah pengaturan tampilan tautan"
+private_only = "Gunakan perintah ini di chat pribadi"
+
+[exclude_domain]
+already_in_list = "Domain ini sudah ada di daftar pengecualian"
+limit_reached = "Daftar pengecualian sudah penuh. Maksimal 15 domain."
+not_in_list = "Domain tidak ditemukan di daftar pengecualian"
+add_error = "Gagal mengecualikan domain"
+remove_error = "Gagal menghapus domain dari daftar pengecualian"
+current_list_header = "Daftar pengecualian:"
+added_template = """
+Domain %{domain} ditambahkan ke daftar pengecualian.
+Tautan dari domain ini tidak akan diunduh dalam mode senyap.
+Untuk menghapusnya dari daftar, gunakan <code>/rm_exclude_domain</code>.\
+"""
+removed_template = """
+Domain %{domain} dihapus dari daftar pengecualian.
+Untuk mengecualikannya lagi, gunakan <code>/add_exclude_domain</code>.\
+"""
+
+[stats]
+body = """
+<b>Statistik</b>
+- Jumlah chat: %{chats_count}
+- Menurut jenis:
+%{chat_types}\
+- Unduhan selama 1, 7, dan 30 hari terakhir serta total: %{d1}/%{d7}/%{d30}/%{total}
+- Node:
+%{nodes}- Antrean:
+  - Menunggu: %{queue_waiting}
+  - Belum dikonfirmasi: %{queue_pending}
+- Domain terpopuler:
+%{top_domains}\
+"""
+chat_type_line = "  - %{chat_type}: %{count}"
+chat_type_private = "Pribadi"
+chat_type_group = "Grup"
+chat_type_supergroup = "Supergrup"
+chat_type_channel = "Kanal"
+chat_type_unknown = "Tidak diketahui"
+node_line = "%{name}. (%{active}/%{max})"
+node_unavailable = "%{name}. Tidak tersedia (beban tidak diketahui)"
+queue_unavailable = "Tidak tersedia"
+top_domain_line = "%{index}. %{domain} (%{count})"
+get_error = "Gagal mengambil statistik"
+
+[progress]
+sending = "Mengirim..."
+downloading = "Mengunduh..."
+downloading_playlist = "Mengunduh daftar putar... %{current}/%{total}"
+media_progress = "Progres unduhan: %{progress}"
+error_downloading = "Gagal mengunduh :("
+error_downloading_some = "Beberapa file gagal diunduh :("
+download_retries = "Percobaan ulang unduhan: %{count}"
+media_download_retries = "%{n}. %{url} (percobaan ulang: %{count}):"
+
+[download]
+upload_failed_resend = "Pengiriman tidak dicoba ulang. Kirim kembali tautannya setelah waktu tunggu yang ditampilkan berlalu."
+execution_unknown = "Unduhan berhenti atau status akhirnya tidak diketahui. Unduhan tidak akan dicoba ulang secara otomatis. Kamu bisa mengirim tautannya lagi."
+error_queue = "Gagal memasukkan unduhan ke antrean. Coba lagi nanti."
+preparing = "Menyiapkan unduhan..."
+playlist_empty = "Daftar putar kosong"
+no_media_found = "Tidak ada media yang ditemukan"
+error_parse_range = "Gagal membaca rentang waktu"
+error_parse_sections = "Gagal membaca bagian yang diminta"
+error_get_info = "Gagal mengambil informasi"
+error_get_media = "Gagal mengambil media"
+error_send_media = "Gagal mengirim media"
+error_send_message = "Gagal mengirim pesan"
+error_send_playlist = "Gagal mengirim daftar putar"
+error_download_playlist = "Gagal mengunduh daftar putar"
+error_edit_message = "Gagal mengedit pesan"
+
+[shazam]
+no_audio = "Balas pesan suara, audio, atau video dengan /shazam, atau kirim pesan tersebut dengan /shazam di keterangannya."
+too_large = "File audio terlalu besar untuk dikenali. Coba gunakan cuplikan pendek."
+recognizing = "Mengenali lagu..."
+no_match = "Lagu tidak dapat dikenali. Coba cuplikan yang lebih jelas atau lebih panjang."
+error = "Gagal mengenali audio :("
+result = "<b>%{title}</b> — %{artist}"
+album = "%{album}"
+link = "<a href=\"%{url}\">Shazam</a>"
+
+[inline]
+no_name = "Tanpa nama"
+download_auto = "Ketuk untuk mengunduh (otomatis)"
+download_video = "Ketuk untuk mengunduh video"
+download_audio = "Ketuk untuk mengunduh audio"
+download_photo = "Ketuk untuk mengunduh foto"
+error_search_media = "Gagal mencari media"
+
+[bot_commands]
+format = "Preferensi video atau format untuk tautan"
+start = "Tampilkan bantuan"
+vd = "Unduh video"
+ad = "Unduh audio"
+rv = "Video acak"
+ra = "Audio acak"
+add_ed = "Kecualikan domain"
+rm_ed = "Hapus domain dari daftar pengecualian"
+change_link_visibility = "Tampilkan atau sembunyikan tautan"
+shazam = "Kenali lagu"
+stats = "Statistik"
+lang = "Ubah bahasa"
+
+[lang]
+unknown = "Bahasa tidak dikenal: <code>%{lang}</code>. Bahasa yang tersedia: %{languages}."
+changed = "Bahasa diubah ke <b>%{lang}</b>."
+error = "Gagal mengubah bahasa"
+name = "Bahasa Indonesia"
+
+[menu]
+main = """
+Kirim tautan dan bot akan mengunduhnya.
+
+Pilih salah satu opsi:\
+"""
+settings = "<b>Pengaturan</b>"
+group_settings = "<b>Pengaturan</b>\nBahasa dan tampilan tautan di keterangan adalah pengaturan pribadi. Pengecualian domain berlaku untuk seluruh chat."
+language = "<b>Bahasa</b>"
+help = "<b>Bantuan</b>"
+domains = """
+<b>Domain yang dikecualikan</b> (%{count}/%{limit})
+Tautan dari domain ini hanya diunduh jika kamu menggunakan perintah.\
+"""
+domain = "Domain %{domain} dikecualikan."
+domain_delete = "Hapus %{domain} dari daftar pengecualian?"
+domain_add = "Kirim domain atau tautan yang ingin dikecualikan."
+domain_invalid = "Tidak ada domain dalam pesan ini"
+domain_added = "Domain %{domain} dikecualikan"
+domain_removed = "Domain dihapus dari daftar pengecualian"
+not_owner = "Hanya orang yang membuka menu ini yang dapat menggunakannya."
+admin_only = "Hanya admin chat yang dapat mengelola domain yang dikecualikan."
+bot_admin_required = "Jadikan bot sebagai admin untuk menggunakan menu di chat ini."
+admin_check_error = "Gagal memeriksa izin admin. Coba lagi nanti."
+btn_settings = "⚙️ Pengaturan"
+btn_language = "🌐 Bahasa"
+btn_help = "📖 Bantuan"
+btn_stats = "📊 Statistik"
+btn_source = "💻 Kode sumber"
+btn_back = "◀️ Kembali"
+btn_cancel = "❌ Batal"
+btn_refresh = "🔄 Muat ulang"
+btn_link_visibility = "🔗 Tautan di keterangan"
+btn_video_format = "🎞 Format video"
+btn_domains = "🚫 Domain yang dikecualikan"
+btn_add = "➕ Tambah"
+btn_delete = "🗑 Hapus"
+btn_confirm_delete = "🗑 Ya, hapus"
+btn_help_commands = "⌨️ Perintah"
+btn_help_arguments = "🧩 Argumen"
+btn_help_inline = "🔎 Mode inline"
+btn_help_guest = "👋 Mode tamu"
+
+[format]
+choose_format = "Pilih satu format untuk diunduh."
+audio_output = "Audio dikirim dalam format M4A."
+confirm = "Unduh"
+choice_changed = "Konfirmasi format yang dipilih."
+video = "Video"
+audio = "Audio"
+best = "Terbaik yang tersedia"
+previous = "Sebelumnya"
+next = "Berikutnya"
+expired = "Pilihan ini sudah kedaluwarsa atau sudah digunakan. Kirim /format lagi."
+unavailable = "Tidak ada format video atau audio yang tersedia untuk tautan ini."
+error = "Gagal mengambil daftar format."
+private_only = "Gunakan /format di chat pribadi."
+single_item = "Kamu hanya dapat memilih format untuk satu item setiap kali. Hapus argumen items."
+usage = "Kirim /format dengan tautan, atau balas pesan yang berisi tautan."
+selected_unavailable = "Format yang dipilih tidak lagi tersedia. Kirim /format lagi."
+
+[format.preferences]
+title = "Preferensi format video"
+description = "Pilihanmu langsung disimpan. Bot mengutamakan pengaturan ini saat mengunduh video dan menggunakan format yang tersedia jika tidak ada yang cocok."
+resolution = "Batas resolusi pilihan"
+codec = "Kodek video"
+container = "Format file"
+automatic = "Otomatis"
+automatic_resolution = "Otomatis (1080p)"
+reset = "Setel ulang preferensi"
+error = "Gagal memperbarui preferensi video. Coba lagi nanti."

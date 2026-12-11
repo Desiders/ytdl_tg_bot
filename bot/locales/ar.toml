@@ -1,0 +1,245 @@
+_version = 1
+
+[start]
+source_code_label = "الشفرة المصدرية"
+
+[help]
+commands = """
+<b>الأوامر</b>
+- <code>/vd</code> — نزّل فيديو وتابع تقدّم التنزيل. \
+إذا أرسلت الرابط وحده، فسيجري التنزيل دون عرض التقدّم.
+- <code>/f</code> — اضبط تفضيلات الفيديو أو اختر صيغة لرابط في المحادثة الخاصة
+- <code>/ad</code> — نزّل ملفًا صوتيًا
+- <code>/pd</code> — نزّل صورة
+- <code>/rv</code> أو <code>/ra</code> — نزّل فيديو أو ملفًا صوتيًا عشوائيًا
+- <code>/shazam</code> — تعرّف على أغنية بالرد على رسالة صوتية أو ملف صوتي أو فيديو. \
+في المحادثة الخاصة، يكفي إرسال رسالة صوتية أو ملف صوتي أو فيديو أو رسالة فيديو
+- <code>/add_ed</code> — استثنِ نطاقًا من التنزيل
+- <code>/rm_ed</code> — أزل نطاقًا من قائمة الاستثناءات
+- <code>/change_link_visibility</code> — أظهر الرابط في وصف الوسائط أو أخفِه
+- <code>/stats</code> — اعرض إحصاءات الاستخدام
+- <code>/lang</code> — غيّر لغة الواجهة\
+"""
+inline = """
+<b>الوضع المضمّن</b>
+- <code>@%{username} &lt;url&gt;</code> — نزّل من رابط
+- <code>@%{username} &lt;title&gt;</code> — ابحث في يوتيوب\
+"""
+guest = """
+<b>وضع الضيف</b>
+استخدم البوت في المحادثات التي لا يشارك فيها:
+- أرسل <code>&lt;url&gt; @%{username}</code> في رسالة.
+- أو ردّ على رسالة تحتوي على رابط باستخدام <code>@%{username}</code>.
+
+لا تُطبّق خيارات الأوامر ولا إعدادات محادثتك الخاصة في هذا الوضع.\
+"""
+arguments = """
+<b>خيارات الأوامر</b>
+مع الأمرين <code>/vd</code> و<code>/ad</code>:
+  - lang: لغة الصوت المفضلة. مثال: <code>/vd [lang=ru]</code>
+  - items: نزّل عناصر من قائمة تشغيل بالصيغة <code>start:end:step</code> \
+(القيمة الافتراضية لكل خانة هي 1، والحد الأقصى 10 ملفات لكل أمر). \
+مثال: <code>/vd [items=1:3:1]</code>
+  - overwrite: أعِد التنزيل واستبدل الملف المخزّن مؤقتًا. \
+مثال: <code>/vd [overwrite=true]</code>
+  - crop: نزّل مقطعًا زمنيًا بالصيغة <code>start-end</code>. \
+يمكن استخدام <code>hh:mm:ss</code> (البداية الافتراضية 0، وتُترك النهاية فارغة). \
+مثال: <code>/vd [crop=00:01:30-]</code>
+مع الأمرين <code>/rv</code> و<code>/ra</code>:
+  - domains: افصل بين نطاقات المصادر بالرمز <code>|</code>. مثال: <code>/rv [domains=youtube.com|youtu.be]</code>
+
+<b>ملاحظات</b>
+- اكتب الخيارات بين أقواس مربعة وافصل بينها بفواصل: <code>[arg=value,arg2=value]</code>.
+- جميع الخيارات اختيارية.
+- يدعم البوت آلاف المواقع.
+- يدعم الوضع المضمّن <code>lang</code> و<code>overwrite</code>. لاستخدام <code>items</code>، أرسل أمرًا.
+- أضف <code>yv2t_bot=false</code> إلى الرابط ليتجاهله البوت.
+- تُنزَّل الوسائط بأفضل جودة ممكنة ضمن حدّ %{max_file_size_in_mb} ميغابايت.
+- البوت مفتوح المصدر: %{source_code}.\
+"""
+
+[link_visibility]
+changed_to_visible = "أصبح الرابط <b>ظاهرًا</b> في الوصف"
+changed_to_hidden = "أصبح الرابط <b>مخفيًا</b> في الوصف"
+error = "تعذّر تغيير إعداد ظهور الرابط"
+private_only = "استخدم هذا الأمر في المحادثة الخاصة"
+
+[exclude_domain]
+already_in_list = "هذا النطاق موجود بالفعل في قائمة الاستثناءات"
+limit_reached = "قائمة الاستثناءات ممتلئة. الحد الأقصى 15 نطاقًا."
+not_in_list = "النطاق غير موجود في قائمة الاستثناءات"
+add_error = "تعذّر استثناء النطاق"
+remove_error = "تعذّرت إزالة النطاق من القائمة"
+current_list_header = "قائمة الاستثناءات:"
+added_template = """
+أُضيف النطاق %{domain} إلى قائمة الاستثناءات.
+لن تُنزَّل روابط هذا النطاق في الوضع الصامت.
+لإزالته من القائمة، استخدم <code>/rm_exclude_domain</code>.\
+"""
+removed_template = """
+أُزيل النطاق %{domain} من قائمة الاستثناءات.
+لاستثنائه مرة أخرى، استخدم <code>/add_exclude_domain</code>.\
+"""
+
+[stats]
+body = """
+<b>الإحصاءات</b>
+- إجمالي المحادثات: %{chats_count}
+- حسب النوع:
+%{chat_types}\
+- التنزيلات في آخر يوم و7 أيام و30 يومًا والإجمالي: %{d1}/%{d7}/%{d30}/%{total}
+- عُقد التنزيل:
+%{nodes}- قائمة الانتظار:
+  - في الانتظار: %{queue_waiting}
+  - بانتظار التأكيد: %{queue_pending}
+- النطاقات الأكثر استخدامًا:
+%{top_domains}\
+"""
+chat_type_line = "  - %{chat_type}: %{count}"
+chat_type_private = "خاصة"
+chat_type_group = "مجموعة"
+chat_type_supergroup = "مجموعة فائقة"
+chat_type_channel = "قناة"
+chat_type_unknown = "غير معروف"
+node_line = "%{name}. (%{active}/%{max})"
+node_unavailable = "%{name}. غير متاحة (الحمل غير معروف)"
+queue_unavailable = "غير متاحة"
+top_domain_line = "%{index}. %{domain} (%{count})"
+get_error = "تعذّر جلب الإحصاءات"
+
+[progress]
+sending = "جارٍ الإرسال..."
+downloading = "جارٍ التنزيل..."
+downloading_playlist = "جارٍ تنزيل قائمة التشغيل... %{current}/%{total}"
+media_progress = "تقدّم التنزيل: %{progress}"
+error_downloading = "تعذّر التنزيل :("
+error_downloading_some = "تعذّر تنزيل بعض الملفات :("
+download_retries = "مرات إعادة محاولة التنزيل: %{count}"
+media_download_retries = "%{n}. %{url} (مرات إعادة المحاولة: %{count}):"
+
+[download]
+upload_failed_resend = "لم يُعَد إرسال الملف. أرسل الرابط مجددًا بعد انقضاء مدة الانتظار المحددة، إن ظهرت."
+execution_unknown = "توقّف التنزيل أو تعذّر تحديد نتيجته النهائية. لن يُعاد التنزيل تلقائيًا. يمكنك إرسال الرابط مرة أخرى."
+error_queue = "تعذّرت إضافة التنزيل إلى قائمة الانتظار. حاول مرة أخرى لاحقًا."
+preparing = "جارٍ تجهيز التنزيل..."
+playlist_empty = "قائمة التشغيل فارغة"
+no_media_found = "لم يُعثر على وسائط"
+error_parse_range = "تعذّرت قراءة المدة المحددة"
+error_parse_sections = "تعذّرت قراءة المقاطع المحددة"
+error_get_info = "تعذّر جلب المعلومات"
+error_get_media = "تعذّر جلب الوسائط"
+error_send_media = "تعذّر إرسال الوسائط"
+error_send_message = "تعذّر إرسال الرسالة"
+error_send_playlist = "تعذّر إرسال قائمة التشغيل"
+error_download_playlist = "تعذّر تنزيل قائمة التشغيل"
+error_edit_message = "تعذّر تعديل الرسالة"
+
+[shazam]
+no_audio = "ردّ باستخدام /shazam على رسالة صوتية أو ملف صوتي أو فيديو، أو أرسل الوسائط مع /shazam في الوصف."
+too_large = "الملف الصوتي أكبر من أن يُحلّل. جرّب مقطعًا قصيرًا."
+recognizing = "جارٍ التعرّف على الأغنية..."
+no_match = "تعذّر التعرّف على الأغنية. جرّب مقطعًا أوضح أو أطول."
+error = "تعذّر التعرّف على الصوت :("
+result = "<b>%{title}</b> — %{artist}"
+album = "%{album}"
+link = "<a href=\"%{url}\">Shazam</a>"
+
+[inline]
+no_name = "بلا اسم"
+download_auto = "اضغط للتنزيل (تلقائي)"
+download_video = "اضغط لتنزيل الفيديو"
+download_audio = "اضغط لتنزيل الصوت"
+download_photo = "اضغط لتنزيل الصورة"
+error_search_media = "تعذّر البحث عن الوسائط"
+
+[bot_commands]
+format = "تفضيلات الفيديو أو اختيار صيغة لرابط"
+start = "عرض المساعدة"
+vd = "تنزيل فيديو"
+ad = "تنزيل صوت"
+rv = "فيديو عشوائي"
+ra = "ملف صوتي عشوائي"
+add_ed = "استثناء نطاق"
+rm_ed = "إزالة نطاق من قائمة الاستثناءات"
+change_link_visibility = "إظهار الرابط أو إخفاؤه"
+shazam = "التعرّف على أغنية"
+stats = "الإحصاءات"
+lang = "تغيير اللغة"
+
+[lang]
+unknown = "لغة غير مدعومة: <code>%{lang}</code>. اللغات المتاحة: %{languages}."
+changed = "تغيّرت اللغة إلى <b>%{lang}</b>."
+error = "تعذّر تغيير اللغة"
+name = "العربية"
+
+[menu]
+main = """
+أرسل رابطًا وسأنزّل محتواه.
+
+اختر قسمًا من القائمة:\
+"""
+settings = "<b>الإعدادات</b>"
+group_settings = "<b>الإعدادات</b>\nاللغة وظهور الروابط في الوصف إعدادان شخصيان. تُطبّق استثناءات النطاقات على المحادثة بأكملها."
+language = "<b>اللغة</b>"
+help = "<b>المساعدة</b>"
+domains = """
+<b>النطاقات المستثناة</b> (%{count}/%{limit})
+تُنزَّل الروابط من هذه النطاقات عند استخدام أمر فقط.\
+"""
+domain = "النطاق %{domain} مستثنى."
+domain_delete = "هل تريد إزالة %{domain} من قائمة الاستثناءات؟"
+domain_add = "أرسل النطاق أو الرابط الذي تريد استثناءه."
+domain_invalid = "لم يُعثر على نطاق في هذه الرسالة"
+domain_added = "تم استثناء النطاق %{domain}"
+domain_removed = "أُزيل النطاق من قائمة الاستثناءات"
+not_owner = "لا يمكن استخدام هذه القائمة إلا لمن فتحها."
+admin_only = "يمكن لمشرفي المحادثة فقط إدارة النطاقات المستثناة."
+bot_admin_required = "امنح البوت صلاحيات المشرف لاستخدام القائمة في هذه المحادثة."
+admin_check_error = "تعذّر التحقّق من صلاحيات المشرف. حاول مرة أخرى لاحقًا."
+btn_settings = "⚙️ الإعدادات"
+btn_language = "🌐 اللغة"
+btn_help = "📖 المساعدة"
+btn_stats = "📊 الإحصاءات"
+btn_source = "💻 الشفرة المصدرية"
+btn_back = "◀️ رجوع"
+btn_cancel = "❌ إلغاء"
+btn_refresh = "🔄 تحديث"
+btn_link_visibility = "🔗 الرابط في الوصف"
+btn_video_format = "🎞 صيغة الفيديو"
+btn_domains = "🚫 النطاقات المستثناة"
+btn_add = "➕ إضافة"
+btn_delete = "🗑 إزالة"
+btn_confirm_delete = "🗑 نعم، أزل النطاق"
+btn_help_commands = "⌨️ الأوامر"
+btn_help_arguments = "🧩 خيارات الأوامر"
+btn_help_inline = "🔎 الوضع المضمّن"
+btn_help_guest = "👋 وضع الضيف"
+
+[format]
+choose_format = "اختر صيغة واحدة للتنزيل."
+audio_output = "يُرسَل الصوت بصيغة M4A."
+confirm = "تنزيل"
+choice_changed = "أكّد الصيغة المحددة حاليًا."
+video = "فيديو"
+audio = "صوت"
+best = "أفضل صيغة متاحة"
+previous = "السابق"
+next = "التالي"
+expired = "انتهت صلاحية هذا الاختيار أو استُخدم بالفعل. أرسل /format مرة أخرى."
+unavailable = "لا توجد صيغ فيديو أو صوت متاحة لهذا الرابط."
+error = "تعذّر جلب الصيغ."
+private_only = "استخدم /format في المحادثة الخاصة."
+single_item = "يمكنك اختيار صيغة لعنصر واحد في كل مرة. احذف الخيار items."
+usage = "أرسل /format مع رابط، أو ردّ به على رسالة تحتوي على رابط."
+selected_unavailable = "الصيغة المختارة لم تعد متاحة. أرسل /format مرة أخرى."
+
+[format.preferences]
+title = "تفضيلات صيغة الفيديو"
+description = "تُحفظ خياراتك فورًا. يعطي البوت الأولوية لهذه الإعدادات عند تنزيل الفيديو ويستخدم صيغة متاحة إذا لم يجد صيغة مطابقة."
+resolution = "الحد المفضّل لدقة الفيديو"
+codec = "ترميز الفيديو"
+container = "صيغة الملف"
+automatic = "تلقائي"
+automatic_resolution = "تلقائي (1080p)"
+reset = "إعادة ضبط التفضيلات"
+error = "تعذّر تحديث تفضيلات الفيديو. حاول مرة أخرى لاحقًا."

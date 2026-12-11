@@ -1,0 +1,245 @@
+_version = 1
+
+[start]
+source_code_label = "código-fonte"
+
+[help]
+commands = """
+<b>Comandos</b>
+- <code>/vd</code> — baixe um vídeo e acompanhe o progresso. \
+Ao enviar apenas o link, o download é feito no modo silencioso.
+- <code>/f</code> — ajuste as preferências de vídeo ou escolha o formato de um link na conversa privada
+- <code>/ad</code> — baixe áudio
+- <code>/pd</code> — baixe fotos
+- <code>/rv</code>, <code>/ra</code> — baixe um vídeo ou áudio aleatório
+- <code>/shazam</code> — identifique uma música ao responder a uma mensagem de voz, áudio ou vídeo. \
+Na conversa privada, basta enviar uma mensagem de voz, um áudio, um vídeo ou uma mensagem de vídeo
+- <code>/add_ed</code> — exclua um domínio dos downloads
+- <code>/rm_ed</code> — volte a incluir um domínio nos downloads
+- <code>/change_link_visibility</code> — mostre ou oculte o link nas legendas dos arquivos
+- <code>/stats</code> — veja as estatísticas de uso
+- <code>/lang</code> — mude o idioma da interface\
+"""
+inline = """
+<b>Modo inline</b>
+- <code>@%{username} &lt;url&gt;</code> — baixe a partir de um link
+- <code>@%{username} &lt;title&gt;</code> — pesquise no YouTube\
+"""
+guest = """
+<b>Modo convidado</b>
+Use o bot em conversas das quais ele não participa:
+- Envie <code>&lt;url&gt; @%{username}</code> como mensagem.
+- Ou responda a uma mensagem com link usando <code>@%{username}</code>.
+
+Nesse modo, os argumentos dos comandos e suas configurações da conversa privada não se aplicam.\
+"""
+arguments = """
+<b>Argumentos</b>
+Para <code>/vd</code> e <code>/ad</code>:
+  - lang: idioma preferido do áudio. Exemplo: <code>/vd [lang=ru]</code>
+  - items: baixe itens de uma playlist usando <code>start:end:step</code> \
+(padrão: 1 em cada campo, até 10 arquivos por comando). \
+Exemplo: <code>/vd [items=1:3:1]</code>
+  - overwrite: baixe novamente e substitua o arquivo em cache. \
+Exemplo: <code>/vd [overwrite=true]</code>
+  - crop: baixe um trecho no formato <code>start-end</code>. \
+Aceita <code>hh:mm:ss</code> (início padrão: 0, fim em branco). \
+Exemplo: <code>/vd [crop=00:01:30-]</code>
+Para <code>/rv</code> e <code>/ra</code>:
+  - domains: sites separados por <code>|</code>. Exemplo: <code>/rv [domains=youtube.com|youtu.be]</code>
+
+<b>Observações</b>
+- Coloque os argumentos entre colchetes e separe-os por vírgulas: <code>[arg=value,arg2=value]</code>.
+- Todos os argumentos são opcionais.
+- O bot é compatível com milhares de sites.
+- O modo inline aceita <code>lang</code> e <code>overwrite</code>. Para usar <code>items</code>, envie um comando.
+- Adicione <code>yv2t_bot=false</code> a um link para o bot ignorá-lo.
+- Os arquivos são baixados na melhor qualidade possível, respeitando o limite de %{max_file_size_in_mb} MB.
+- O bot é de código aberto: %{source_code}.\
+"""
+
+[link_visibility]
+changed_to_visible = "O link agora está <b>visível</b> na legenda"
+changed_to_hidden = "O link agora está <b>oculto</b> na legenda"
+error = "Não foi possível mudar a visibilidade do link"
+private_only = "Use este comando na conversa privada"
+
+[exclude_domain]
+already_in_list = "Esse domínio já está na lista de exclusão"
+limit_reached = "A lista de exclusão está cheia. O limite é de 15 domínios."
+not_in_list = "O domínio não está na lista de exclusão"
+add_error = "Não foi possível excluir o domínio"
+remove_error = "Não foi possível remover o domínio da lista"
+current_list_header = "Lista de exclusão:"
+added_template = """
+O domínio %{domain} foi adicionado à lista de exclusão.
+Os links desse domínio não serão baixados no modo silencioso.
+Para removê-lo da lista, use <code>/rm_exclude_domain</code>.\
+"""
+removed_template = """
+O domínio %{domain} foi removido da lista de exclusão.
+Para voltar a excluí-lo, use <code>/add_exclude_domain</code>.\
+"""
+
+[stats]
+body = """
+<b>Estatísticas</b>
+- Total de conversas: %{chats_count}
+- Por tipo:
+%{chat_types}\
+- Downloads em 1, 7 e 30 dias e no total: %{d1}/%{d7}/%{d30}/%{total}
+- Nós:
+%{nodes}- Fila:
+  - Em espera: %{queue_waiting}
+  - Pendentes de confirmação: %{queue_pending}
+- Domínios mais populares:
+%{top_domains}\
+"""
+chat_type_line = "  - %{chat_type}: %{count}"
+chat_type_private = "Privada"
+chat_type_group = "Grupo"
+chat_type_supergroup = "Supergrupo"
+chat_type_channel = "Canal"
+chat_type_unknown = "Desconhecido"
+node_line = "%{name}. (%{active}/%{max})"
+node_unavailable = "%{name}. Indisponível (carga desconhecida)"
+queue_unavailable = "Indisponível"
+top_domain_line = "%{index}. %{domain} (%{count})"
+get_error = "Não foi possível obter as estatísticas"
+
+[progress]
+sending = "Enviando..."
+downloading = "Baixando..."
+downloading_playlist = "Baixando playlist... %{current}/%{total}"
+media_progress = "Progresso do download: %{progress}"
+error_downloading = "Não foi possível concluir o download :("
+error_downloading_some = "Não foi possível baixar alguns arquivos :("
+download_retries = "Novas tentativas de download: %{count}"
+media_download_retries = "%{n}. %{url} (novas tentativas: %{count}):"
+
+[download]
+upload_failed_resend = "O envio não foi repetido. Envie o link novamente depois do tempo de espera indicado."
+execution_unknown = "O download parou ou seu estado final é desconhecido. Não haverá outra tentativa automática. Você pode enviar o link novamente."
+error_queue = "Não foi possível colocar o download na fila. Tente novamente mais tarde."
+preparing = "Preparando o download..."
+playlist_empty = "A playlist está vazia"
+no_media_found = "Nenhum arquivo de mídia encontrado"
+error_parse_range = "Não foi possível interpretar o intervalo"
+error_parse_sections = "Não foi possível interpretar os trechos"
+error_get_info = "Não foi possível obter as informações"
+error_get_media = "Não foi possível obter o arquivo de mídia"
+error_send_media = "Não foi possível enviar o arquivo de mídia"
+error_send_message = "Não foi possível enviar a mensagem"
+error_send_playlist = "Não foi possível enviar a playlist"
+error_download_playlist = "Não foi possível baixar a playlist"
+error_edit_message = "Não foi possível editar a mensagem"
+
+[shazam]
+no_audio = "Responda a uma mensagem de voz, áudio ou vídeo com /shazam ou envie uma com /shazam na legenda."
+too_large = "O áudio é muito grande para ser identificado. Tente um trecho curto."
+recognizing = "Identificando a música..."
+no_match = "Não foi possível identificar a música. Tente um trecho mais claro ou mais longo."
+error = "Não foi possível identificar o áudio :("
+result = "<b>%{title}</b> — %{artist}"
+album = "%{album}"
+link = "<a href=\"%{url}\">Shazam</a>"
+
+[inline]
+no_name = "Sem nome"
+download_auto = "Toque para baixar (automático)"
+download_video = "Toque para baixar o vídeo"
+download_audio = "Toque para baixar o áudio"
+download_photo = "Toque para baixar a foto"
+error_search_media = "Não foi possível pesquisar arquivos de mídia"
+
+[bot_commands]
+format = "Preferências de vídeo ou formato de um link"
+start = "Mostrar ajuda"
+vd = "Baixar vídeo"
+ad = "Baixar áudio"
+rv = "Vídeo aleatório"
+ra = "Áudio aleatório"
+add_ed = "Excluir domínio"
+rm_ed = "Voltar a incluir um domínio"
+change_link_visibility = "Mostrar ou ocultar o link"
+shazam = "Identificar uma música"
+stats = "Estatísticas"
+lang = "Mudar idioma"
+
+[lang]
+unknown = "Idioma desconhecido: <code>%{lang}</code>. Idiomas disponíveis: %{languages}."
+changed = "Idioma alterado para <b>%{lang}</b>."
+error = "Não foi possível mudar o idioma"
+name = "Português (Brasil)"
+
+[menu]
+main = """
+Envie um link e eu faço o download.
+
+Escolha uma opção:\
+"""
+settings = "<b>Configurações</b>"
+group_settings = "<b>Configurações</b>\nO idioma e os links nas legendas são configurações pessoais. As exclusões de domínio valem para toda a conversa."
+language = "<b>Idioma</b>"
+help = "<b>Ajuda</b>"
+domains = """
+<b>Domínios excluídos</b> (%{count}/%{limit})
+Os links desses domínios só são baixados quando você usa um comando.\
+"""
+domain = "O domínio %{domain} está excluído."
+domain_delete = "Remover %{domain} da lista de exclusão?"
+domain_add = "Envie o domínio ou um link que deseja excluir."
+domain_invalid = "Nenhum domínio encontrado nesta mensagem"
+domain_added = "Domínio %{domain} excluído"
+domain_removed = "Domínio removido da lista"
+not_owner = "Só quem abriu este menu pode usá-lo."
+admin_only = "Só os administradores da conversa podem gerenciar os domínios excluídos."
+bot_admin_required = "Torne o bot administrador para usar o menu nesta conversa."
+admin_check_error = "Não foi possível verificar as permissões de administrador. Tente novamente mais tarde."
+btn_settings = "⚙️ Configurações"
+btn_language = "🌐 Idioma"
+btn_help = "📖 Ajuda"
+btn_stats = "📊 Estatísticas"
+btn_source = "💻 Código-fonte"
+btn_back = "◀️ Voltar"
+btn_cancel = "❌ Cancelar"
+btn_refresh = "🔄 Atualizar"
+btn_link_visibility = "🔗 Link nas legendas"
+btn_video_format = "🎞 Formato de vídeo"
+btn_domains = "🚫 Domínios excluídos"
+btn_add = "➕ Adicionar"
+btn_delete = "🗑 Remover"
+btn_confirm_delete = "🗑 Sim, remover"
+btn_help_commands = "⌨️ Comandos"
+btn_help_arguments = "🧩 Argumentos"
+btn_help_inline = "🔎 Modo inline"
+btn_help_guest = "👋 Modo convidado"
+
+[format]
+choose_format = "Escolha um formato para baixar."
+audio_output = "O áudio é enviado em M4A."
+confirm = "Baixar"
+choice_changed = "Confirme o formato selecionado."
+video = "Vídeo"
+audio = "Áudio"
+best = "Melhor disponível"
+previous = "Anterior"
+next = "Próximo"
+expired = "Essa seleção expirou ou já foi usada. Envie /format novamente."
+unavailable = "Não há formatos de vídeo ou áudio disponíveis para esse link."
+error = "Não foi possível obter os formatos."
+private_only = "Use /format na conversa privada."
+single_item = "Você pode escolher o formato de um item por vez. Remova o argumento items."
+usage = "Envie /format com um link ou responda a uma mensagem que contenha um link."
+selected_unavailable = "O formato escolhido não está mais disponível. Envie /format novamente."
+
+[format.preferences]
+title = "Preferências de formato de vídeo"
+description = "Suas escolhas são salvas na hora. O bot tenta usá-las ao baixar vídeos e usa um formato disponível se não encontrar um que corresponda às suas preferências."
+resolution = "Limite de resolução preferido"
+codec = "Codec de vídeo"
+container = "Formato do arquivo"
+automatic = "Automático"
+automatic_resolution = "Automático (1080p)"
+reset = "Redefinir preferências"
+error = "Não foi possível atualizar as preferências de vídeo. Tente novamente mais tarde."

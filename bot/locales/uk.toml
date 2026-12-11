@@ -167,7 +167,7 @@ stats = "Статистика"
 lang = "Змінити мову"
 
 [lang]
-unknown = "Невідома мова: <code>%{lang}</code>. Доступні: <code>en</code>, <code>ru</code>, <code>uk</code>."
+unknown = "Невідома мова: <code>%{lang}</code>. Доступні мови: %{languages}."
 changed = "Мову змінено на <b>%{lang}</b>."
 error = "Не вдалося змінити мову"
 name = "Українська"
