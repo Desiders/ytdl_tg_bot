@@ -983,7 +983,6 @@ async fn format_catalog_error_shows_escaped_details_and_original_link() {
     let open = format::Open::new(
         fixture.messenger.clone(),
         fixture.router.clone(),
-        Arc::new(tokio::sync::Mutex::new(())),
         fixture.tx.clone(),
         fixture.formatter.clone(),
     );

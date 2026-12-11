@@ -9,10 +9,7 @@ use telers::{
     errors::HandlerError,
     utils::text::{html_expandable_blockquote, html_quote},
 };
-use tokio::{
-    sync::Mutex,
-    time::{error::Elapsed, timeout},
-};
+use tokio::time::{error::Elapsed, timeout};
 use tonic::Code;
 use tracing::{error, instrument};
 use url::Url;
@@ -71,7 +68,6 @@ enum LoadMediaError {
 pub struct Open<Messenger> {
     messenger: Arc<Messenger>,
     node_router: Arc<NodeRouter>,
-    updates: Arc<Mutex<()>>,
     tx_manager: Arc<Box<dyn TxManager>>,
     error_formatter: Arc<ErrorFormatter>,
 }
@@ -81,14 +77,12 @@ impl<Messenger> Open<Messenger> {
     pub const fn new(
         messenger: Arc<Messenger>,
         node_router: Arc<NodeRouter>,
-        updates: Arc<Mutex<()>>,
         tx_manager: Arc<Box<dyn TxManager>>,
         error_formatter: Arc<ErrorFormatter>,
     ) -> Self {
         Self {
             messenger,
             node_router,
-            updates,
             tx_manager,
             error_formatter,
         }
@@ -339,27 +333,23 @@ where
             return edit_notice(self.messenger.as_ref(), target, &text, url).await;
         };
         let view = View::default();
-        {
-            let updates = self.updates.lock().await;
-            // Ephemeral IDs can be reused. Order overlapping requests by their original commands.
-            if fsm.get_value::<_, FormatSelection>(SELECTION_KEY).await?.is_some_and(
-                |active| matches!(active.job.target, JobTarget::Command { message_id: id, .. } if *message_id > 0 && id > *message_id),
-            ) {
-                drop(updates);
-                let text = t!("format.expired", locale = locale.as_str());
-                return edit_notice(self.messenger.as_ref(), target, &text, url).await;
-            }
-            let selection = FormatSelection {
-                target,
-                job,
-                media_id: media.id,
-                source_id: media.source_id.clone(),
-                source_url: media.source_url.clone(),
-                view,
-                choice: None,
-            };
-            fsm.set_value(SELECTION_KEY, selection).await?;
+        // Ephemeral IDs can be reused. Order overlapping requests by their original commands.
+        if fsm.get_value::<_, FormatSelection>(SELECTION_KEY).await?.is_some_and(
+            |active| matches!(active.job.target, JobTarget::Command { message_id: id, .. } if *message_id > 0 && id > *message_id),
+        ) {
+            let text = t!("format.expired", locale = locale.as_str());
+            return edit_notice(self.messenger.as_ref(), target, &text, url).await;
         }
+        let selection = FormatSelection {
+            target,
+            job,
+            media_id: media.id,
+            source_id: media.source_id.clone(),
+            source_url: media.source_url.clone(),
+            view,
+            choice: None,
+        };
+        fsm.set_value(SELECTION_KEY, selection).await?;
         let blocks = render(&media, view, None, target, locale);
         self.messenger
             .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
@@ -416,35 +406,46 @@ where
         let Some(target) = rich_target(&input.access, input.chat_cfg, input.rich_message_id) else {
             return self.answer(callback_id, locale, Some("menu.not_owner")).await;
         };
-        // Telers handles each update in a separate task. Keep the FSM read and transition together.
-        let updates = self.open.updates.lock().await;
         let Some(mut selection) = input
             .fsm
             .get_value::<_, FormatSelection>(SELECTION_KEY)
             .await?
             .filter(|selection| selection.target == target)
         else {
-            drop(updates);
             return self.answer(callback_id, locale, Some("format.expired")).await;
         };
         if let Action::Confirm(choice) = input.data.action {
             if selection.choice != Some(choice) {
-                drop(updates);
                 return self.answer(callback_id, locale, Some("format.choice_changed")).await;
             }
+            self.prepare_download(input.fsm, callback_id, target, locale).await?;
         }
-        let media = match self.tx_manager.media_reader().get(selection.media_id).await {
+        let confirming = matches!(input.data.action, Action::Confirm(_));
+        let media = self.tx_manager.media_reader().get(selection.media_id).await;
+        if !confirming {
+            let active = input.fsm.get_value::<_, FormatSelection>(SELECTION_KEY).await?;
+            if active.is_none_or(|active| active.job.job_id != selection.job.job_id) {
+                return self.answer(callback_id, locale, None).await;
+            }
+        }
+        let media = match media {
             Ok(Some(media)) if media.source_id == selection.source_id && media.source_url == selection.source_url => media,
             Ok(_) => {
-                input.fsm.remove_data().await?;
-                drop(updates);
-                let _ = self.answer(callback_id, locale, None).await;
+                if !confirming {
+                    input.fsm.remove_data().await?;
+                    let _ = self.answer(callback_id, locale, None).await;
+                }
                 return self.open.show(selection.job, target, input.fsm, true).await;
             }
             Err(err) => {
                 error!(%err, "Read cached media error");
-                drop(updates);
-                return self.answer(callback_id, locale, Some("format.error")).await;
+                if !confirming {
+                    return self.answer(callback_id, locale, Some("format.error")).await;
+                }
+                if let Some(url) = &selection.job.url {
+                    edit_notice(self.messenger.as_ref(), target, &t!("format.error", locale = locale.as_str()), url).await?;
+                }
+                return Ok(());
             }
         };
         match input.data.action {
@@ -464,6 +465,8 @@ where
                     resolve_choice(&media, choice).filter(|_| is_choice_visible(&media, selection.view, choice))
                 {
                     selection.job.media_type = media_type;
+                    selection.job.chat_cfg.clone_from(input.chat_cfg);
+                    selection.job.link_is_visible = input.chat_cfg.link_is_visible;
                     selection.job.selected_media = if let Some((id, format)) = format {
                         Some(SelectedMedia {
                             media_format_id: id,
@@ -477,15 +480,8 @@ where
                     } else {
                         None
                     };
-                    input.fsm.remove_data().await?;
-                    drop(updates);
-                    let _ = self.answer(callback_id, locale, None).await;
                     if let MenuMessage::ChatMessage { message_id, .. } = target {
                         selection.job.progress_message_id = Some(message_id);
-                        let blocks = [RichBlock::Paragraph(
-                            t!("download.preparing", locale = locale.as_str()).into_owned(),
-                        )];
-                        let _ = self.messenger.edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks }).await;
                     }
                     return self.enqueue(target, &selection.job).await;
                 }
@@ -494,10 +490,13 @@ where
         }
         let blocks = render(&media, selection.view, selection.choice, target, locale);
         input.fsm.set_value(SELECTION_KEY, selection).await?;
-        let _ = self.answer(callback_id, locale, None).await;
-        let result = self.messenger.edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks }).await;
-        drop(updates);
-        result.map_err(HandlerError::new)
+        if !confirming {
+            let _ = self.answer(callback_id, locale, None).await;
+        }
+        self.messenger
+            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .await
+            .map_err(HandlerError::new)
     }
 }
 
@@ -505,6 +504,18 @@ impl<Messenger> Select<Messenger>
 where
     Messenger: MessengerPort,
 {
+    async fn prepare_download(&self, fsm: &Fsm, callback_id: &str, target: MenuMessage, locale: Locale) -> Result<(), HandlerError> {
+        fsm.remove_data().await?;
+        let blocks = [RichBlock::Paragraph(
+            t!("download.preparing", locale = locale.as_str()).into_owned(),
+        )];
+        let _ = tokio::join!(
+            self.answer(callback_id, locale, None),
+            self.messenger.edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks }),
+        );
+        Ok(())
+    }
+
     async fn enqueue(&self, target: MenuMessage, job: &DownloadJob) -> Result<(), HandlerError> {
         if let Err(err) = self.queue.enqueue(job).await {
             error!(%err, "Enqueue format download error");

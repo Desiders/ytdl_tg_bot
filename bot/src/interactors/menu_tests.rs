@@ -1084,7 +1084,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let opener = Arc::new(Open::new(
         messenger.clone(),
         test_support::router(1),
-        Arc::new(tokio::sync::Mutex::new(())),
         db.tx_manager.clone(),
         db.formatter.clone(),
     ));
@@ -1271,14 +1270,18 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    let (first, second) = tokio::join!(interactor.execute(input(&confirm_audio)), interactor.execute(input(&confirm_audio)));
-    first.unwrap();
-    second.unwrap();
-    assert!(events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|event| event == "edit rich Preparing download..."));
+    let (browse, confirm) = tokio::join!(biased; interactor.execute(input(&browse_video)), interactor.execute(input(&confirm_audio)));
+    browse.unwrap();
+    confirm.unwrap();
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|event| event.starts_with("edit rich "))
+            .unwrap(),
+        "edit rich Preparing download..."
+    );
     let job = fixture
         .queue
         .read_next(&mut fixture.connection(), "test")
@@ -1308,6 +1311,8 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     interactor.execute(input(&confirm_audio)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
+    let mut before_hiding_link = chat_cfg.clone();
+    before_hiding_link.link_is_visible = true;
     let group_fsm = Fsm::new(
         MemoryStorage::new(),
         StorageKey::new(1, -7, CHAT_ID, None, None).destiny(FORMAT_FSM_DESTINY),
@@ -1318,6 +1323,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
                 ephemeral_message_id: None,
                 ..access_input(-7, None)
             },
+            chat_cfg: &before_hiding_link,
             fsm: &group_fsm,
             ..open_input()
         })
@@ -1330,7 +1336,13 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         fsm: &group_fsm,
         ..input(data)
     };
-    interactor.execute(group_input(&choose_video)).await.unwrap();
+    interactor
+        .execute(SelectInput {
+            chat_cfg: &before_hiding_link,
+            ..group_input(&choose_video)
+        })
+        .await
+        .unwrap();
     assert!(last_event().contains("[Download"));
     interactor
         .execute(SelectInput {
@@ -1343,7 +1355,13 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .await
         .unwrap();
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
+    events.lock().unwrap().clear();
     interactor.execute(group_input(&confirm_video)).await.unwrap();
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "edit rich Preparing download..."));
     assert_eq!(last_event(), "ephemeral delete -7:1:2");
     let group_job = fixture
         .queue
@@ -1361,6 +1379,8 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     ));
     assert_eq!(group_job.progress_message_id, None);
     assert_eq!(group_job.chat_cfg.tg_id, CHAT_ID);
+    assert!(!group_job.link_is_visible);
+    assert!(!group_job.chat_cfg.link_is_visible);
     assert_eq!(group_job.selected_media.unwrap().media_format_id, media.formats[1].id);
     let cached = db
         .tx_manager
