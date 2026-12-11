@@ -22,8 +22,8 @@ use telers::{
     enums::ParseMode,
     errors::{SessionErrorKind, TelegramErrorKind},
     methods::{
-        self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteMessage, EditEphemeralMessageText, EditMessageText,
-        GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
+        self, AnswerCallbackQuery, AnswerGuestQuery, AnswerInlineQuery, DeleteEphemeralMessage, DeleteMessage, EditEphemeralMessageText,
+        EditMessageText, GetChatAdministrators, GetMe, SendMediaGroup, SendMessage, SendRichMessage, TelegramMethod,
     },
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
@@ -32,13 +32,14 @@ use telers::{
         LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
-    Bot,
+    Bot, Either,
 };
 use tokio::{
     sync::Mutex,
     time::{timeout, Instant},
 };
 use tracing::{error, warn};
+use url::Url;
 
 mod description;
 
@@ -52,9 +53,9 @@ const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 use super::{
     AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, Button, ButtonAction, ButtonStyle,
     DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest,
-    InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest,
-    SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest,
-    UploadVideoRequest,
+    EphemeralMessage, InlineQueryArticle, Keyboard, MenuMessage, MessengerError, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
+    SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest,
+    UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest, UploadedMedia,
 };
 
 #[derive(Clone)]
@@ -168,14 +169,7 @@ impl MessengerPort for TelegramMessenger {
                         .ephemeral
                         .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
-                .reply_parameters_option(match request.ephemeral {
-                    Some(target) => target
-                        .reply_to_ephemeral_message_id
-                        .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
-                    None => request
-                        .reply_to_message_id
-                        .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
-                }),
+                .reply_parameters_option(reply_parameters(request.ephemeral, request.reply_to_message_id)),
             0,
             None,
         )
@@ -247,6 +241,17 @@ impl MessengerPort for TelegramMessenger {
         Ok(())
     }
 
+    async fn delete_ephemeral_message(&self, chat_id: i64, receiver_user_id: i64, ephemeral_message_id: i64) -> Result<(), MessengerError> {
+        with_retries(
+            self,
+            DeleteEphemeralMessage::new(chat_id, receiver_user_id, ephemeral_message_id),
+            0,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn send_menu(&self, request: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         with_retries(
             self,
@@ -259,12 +264,7 @@ impl MessengerPort for TelegramMessenger {
                         .ephemeral
                         .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
                 )
-                .reply_parameters_option(
-                    request
-                        .ephemeral
-                        .and_then(|target| target.reply_to_ephemeral_message_id)
-                        .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
-                )
+                .reply_parameters_option(reply_parameters(request.ephemeral, None))
                 .reply_markup(InlineKeyboardMarkup::from(request.keyboard)),
             0,
             None,
@@ -305,26 +305,53 @@ impl MessengerPort for TelegramMessenger {
         }
     }
 
-    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<SentMessage, MessengerError> {
+    async fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> Result<MenuMessage, MessengerError> {
+        let chat_id = request.chat_id;
         let method = SendRichMessage::new(rich_message(request.blocks))
-            .chat_id(request.chat_id)
-            .reply_parameters_option(
+            .chat_id(chat_id)
+            .ephemeral_message_parameters_option(
                 request
-                    .reply_to_message_id
-                    .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
-            );
+                    .ephemeral
+                    .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
+            )
+            .reply_parameters_option(reply_parameters(request.ephemeral, request.reply_to_message_id));
         let message = with_retries(self, method, 0, None).await?;
-        Ok(SentMessage {
+        if let Some(target) = request.ephemeral {
+            let ephemeral_message_id = message
+                .ephemeral_message_id()
+                .ok_or_else(|| MessengerError::new("Missing ephemeral message ID"))?;
+            return Ok(MenuMessage::EphemeralMessage {
+                chat_id,
+                receiver_user_id: target.receiver_user_id,
+                ephemeral_message_id,
+            });
+        }
+        Ok(MenuMessage::ChatMessage {
+            chat_id,
             message_id: message.message_id(),
         })
     }
 
     async fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> Result<(), MessengerError> {
-        let method = EditMessageText::new()
-            .chat_id(request.chat_id)
-            .message_id(request.message_id)
-            .rich_message(rich_message(request.blocks));
-        match with_retries(self, method, 0, None).await {
+        let rich_message = rich_message(request.blocks);
+        let result = match request.target {
+            MenuMessage::ChatMessage { chat_id, message_id } => {
+                let method = EditMessageText::new()
+                    .chat_id(chat_id)
+                    .message_id(message_id)
+                    .rich_message(rich_message);
+                with_retries(self, method, 0, None).await.map(|_| ())
+            }
+            MenuMessage::EphemeralMessage {
+                chat_id,
+                receiver_user_id,
+                ephemeral_message_id,
+            } => {
+                let method = EditEphemeralMessageText::new(chat_id, receiver_user_id, ephemeral_message_id).rich_message(rich_message);
+                with_retries(self, method, 0, None).await.map(|_| ())
+            }
+        };
+        match result {
             Err(err) if !is_message_not_modified(&err) => Err(err.into()),
             _ => Ok(()),
         }
@@ -366,10 +393,9 @@ impl MessengerPort for TelegramMessenger {
         Ok(sent.inline_message_id.into())
     }
 
-    async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadVideoRequest {
-            chat_id,
-            reply_to_message_id,
+            target,
             media_for_upload:
                 MediaForUpload {
                     path,
@@ -382,45 +408,45 @@ impl MessengerPort for TelegramMessenger {
             width,
             height,
             duration,
-            with_delete,
+            description,
             webpage_url,
             link_is_visible,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendVideo::new(video)
-            .chat_id(chat_id)
-            .width_option(width)
-            .height_option(height)
-            .supports_streaming(true)
-            .duration_option(duration)
-            .disable_notification(true)
-            .thumbnail_option(thumbnail)
-            .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
-            .parse_mode(ParseMode::HTML)
-            .reply_parameters_option(reply_to_message_id.map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)));
-
-        let message = until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await?;
-        drop(temp_dir);
-        let message_id = message.message_id();
-        let file_id = match message.video() {
-            Some(video) => video.file_id.clone(),
-            None => message.document().expect("Video upload returns video or document").file_id.clone(),
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let message = if let UploadTarget::Edit { chat_id, message_id } = target {
+            let media = InputMediaVideo::new(video)
+                .width_option(width)
+                .height_option(height)
+                .supports_streaming(true)
+                .duration_option(duration)
+                .thumbnail_option(thumbnail)
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
+            self.edit_upload(chat_id, message_id, media.into(), deadline).await?
+        } else {
+            let method = methods::SendVideo::new(video)
+                .chat_id(target.chat_id())
+                .disable_notification(true)
+                .reply_parameters_option(upload_reply_parameters(target))
+                .width_option(width)
+                .height_option(height)
+                .supports_streaming(true)
+                .duration_option(duration)
+                .thumbnail_option(thumbnail)
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
+            until_upload_deadline(Box::pin(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32()))), deadline).await?
         };
-        drop(message);
-
-        if with_delete {
-            self.spawn_delete_message(chat_id, message_id);
-        }
-
-        Ok(file_id)
+        drop(temp_dir);
+        self.uploaded_media(target, &message)
     }
 
-    async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadAudioRequest {
-            chat_id,
-            reply_to_message_id,
+            target,
             media_for_upload:
                 MediaForUpload {
                     path,
@@ -432,46 +458,45 @@ impl MessengerPort for TelegramMessenger {
             name,
             title,
             performer,
+            caption,
             duration,
-            with_delete,
+            description,
             webpage_url,
             link_is_visible,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let method = methods::SendAudio::new(audio)
-            .chat_id(chat_id)
-            .title_option(title)
-            .duration_option(duration)
-            .disable_notification(true)
-            .performer_option(performer)
-            .thumbnail_option(thumbnail)
-            .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
-            .parse_mode(ParseMode::HTML)
-            .reply_parameters_option(reply_to_message_id.map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)));
-
-        let message = until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await?;
+        let caption = upload_caption(target, caption, description, link_is_visible, webpage_url);
+        let message = if let UploadTarget::Edit { chat_id, message_id } = target {
+            let media = InputMediaAudio::new(audio)
+                .title_option(title)
+                .performer_option(performer)
+                .duration_option(duration)
+                .thumbnail_option(thumbnail)
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
+            self.edit_upload(chat_id, message_id, media.into(), deadline).await?
+        } else {
+            let method = methods::SendAudio::new(audio)
+                .chat_id(target.chat_id())
+                .disable_notification(true)
+                .reply_parameters_option(upload_reply_parameters(target))
+                .title_option(title)
+                .performer_option(performer)
+                .duration_option(duration)
+                .thumbnail_option(thumbnail)
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
+            until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await?
+        };
         drop(temp_dir);
-        let message_id = message.message_id();
-        let file_id = message
-            .audio()
-            .map(|val| val.file_id.clone())
-            .or(message.voice().map(|val| val.file_id.clone()))
-            .expect("Audio upload returns audio or voice");
-        drop(message);
-
-        if with_delete {
-            self.spawn_delete_message(chat_id, message_id);
-        }
-
-        Ok(file_id)
+        self.uploaded_media(target, &message)
     }
 
-    async fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadPhotoRequest {
-            chat_id,
-            reply_to_message_id,
+            target,
             media_for_upload:
                 MediaForUpload {
                     path,
@@ -481,67 +506,31 @@ impl MessengerPort for TelegramMessenger {
                     ..
                 },
             name,
-            with_delete,
+            description,
             webpage_url,
             link_is_visible,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream), &send_name);
-        let method = methods::SendPhoto::new(photo)
-            .chat_id(chat_id)
-            .disable_notification(true)
-            .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
-            .parse_mode(ParseMode::HTML)
-            .reply_parameters_option(reply_to_message_id.map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)));
-
-        let message = until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await?;
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let message = self.send_photo(target, photo, caption, deadline).await?;
         drop(temp_dir);
-        let message_id = message.message_id();
-        let file_id = message
-            .photo()
-            .and_then(|photos| photos.last())
-            .map(|photo| photo.file_id.clone())
-            .or(message.document().map(|document| document.file_id.clone()))
-            .expect("Photo upload returns photo or document");
-        drop(message);
-
-        if with_delete {
-            self.spawn_delete_message(chat_id, message_id);
-        }
-
-        Ok(file_id)
+        self.uploaded_media(target, &message)
     }
 
-    async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadPhotoUrlRequest {
-            chat_id,
-            reply_to_message_id,
+            target,
             photo_url,
-            with_delete,
+            description,
             webpage_url,
             link_is_visible,
         } = request;
-        let method = methods::SendPhoto::new(InputFile::url(photo_url.as_str()))
-            .chat_id(chat_id)
-            .disable_notification(true)
-            .caption_option(if link_is_visible { media_link(Some(webpage_url)) } else { None })
-            .parse_mode(ParseMode::HTML)
-            .reply_parameters_option(reply_to_message_id.map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)));
-
-        let message = once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())).await?;
-        let message_id = message.message_id();
-        let file_id = message
-            .photo()
-            .and_then(|photos| photos.last())
-            .map(|photo| photo.file_id.clone())
-            .expect("Photo URL upload returns photo");
-        drop(message);
-
-        if with_delete {
-            self.spawn_delete_message(chat_id, message_id);
-        }
-
-        Ok(file_id)
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let message = self
+            .send_photo(target, InputFile::url(photo_url.as_str()), caption, Instant::now() + UPLOAD_TIMEOUT)
+            .await?;
+        self.uploaded_media(target, &message)
     }
 
     async fn send_video_by_id(&self, request: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
@@ -818,6 +807,61 @@ impl MessengerPort for TelegramMessenger {
 }
 
 impl TelegramMessenger {
+    async fn send_photo(
+        &self,
+        target: UploadTarget,
+        photo: InputFile,
+        caption: Option<String>,
+        deadline: Instant,
+    ) -> Result<Message, MessengerError> {
+        if let UploadTarget::Edit { chat_id, message_id } = target {
+            let media = InputMediaPhoto::new(photo).caption_option(caption).parse_mode(ParseMode::HTML);
+            self.edit_upload(chat_id, message_id, media.into(), deadline).await
+        } else {
+            let method = methods::SendPhoto::new(photo)
+                .chat_id(target.chat_id())
+                .disable_notification(true)
+                .reply_parameters_option(upload_reply_parameters(target))
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
+            until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await
+        }
+    }
+
+    async fn edit_upload(&self, chat_id: i64, message_id: i64, media: InputMedia, deadline: Instant) -> Result<Message, MessengerError> {
+        let method = methods::EditMessageMedia::new(media)
+            .chat_id(chat_id)
+            .message_id(message_id)
+            .reply_markup(InlineKeyboardMarkup::new([[]]));
+        // A streamed upload cannot be replayed if Telegram rejects the edit.
+        match until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await? {
+            Either::Left(message) => Ok(message),
+            Either::Right(_) => Err(MessengerError::new("Telegram returned no message for a chat media edit")),
+        }
+    }
+
+    fn uploaded_media(&self, target: UploadTarget, message: &Message) -> Result<UploadedMedia, MessengerError> {
+        let message_id = message.message_id();
+        let file_id = message
+            .video()
+            .map(|video| &video.file_id)
+            .or_else(|| message.audio().map(|audio| &audio.file_id))
+            .or_else(|| message.voice().map(|voice| &voice.file_id))
+            .or_else(|| message.photo().and_then(|photos| photos.last()).map(|photo| &photo.file_id))
+            .or_else(|| message.document().map(|document| &document.file_id))
+            .ok_or_else(|| MessengerError::new("Telegram returned no file ID for uploaded media"))?;
+        let message = if let UploadTarget::Staging { chat_id } = target {
+            self.spawn_delete_message(chat_id, message_id);
+            None
+        } else {
+            Some(SentMessage { message_id })
+        };
+        Ok(UploadedMedia {
+            remote_id: file_id.clone(),
+            message,
+        })
+    }
+
     /// Best-effort fire-and-forget delete that logs failures via `error_formatter`.
     /// Used after every "send + auto-delete" upload (the receiver chat is just a
     /// staging area whose messages get deleted once we have the `file_id`).
@@ -959,13 +1003,39 @@ fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), Messeng
     Err(err.into())
 }
 
-/// A custom caption, or the expandable source description, followed by the source link when visible.
-fn caption_with_link(
+fn reply_parameters(ephemeral: Option<EphemeralMessage>, message_id: Option<i64>) -> Option<ReplyParameters> {
+    match ephemeral {
+        Some(target) => target
+            .reply_to_ephemeral_message_id
+            .map(|id| ReplyParameters::new().ephemeral_message_id(id)),
+        None => message_id
+            .filter(|&id| id > 0)
+            .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
+    }
+}
+
+fn upload_reply_parameters(target: UploadTarget) -> Option<ReplyParameters> {
+    match target {
+        UploadTarget::Reply { message_id, .. } => Some(ReplyParameters::new().message_id(message_id).allow_sending_without_reply(true)),
+        _ => None,
+    }
+}
+
+fn upload_caption(
+    target: UploadTarget,
     caption: Option<&str>,
     description: Option<&str>,
     link_is_visible: bool,
-    webpage_url: Option<&url::Url>,
+    webpage_url: &Url,
 ) -> Option<String> {
+    match target {
+        UploadTarget::Staging { .. } => media_link(Some(webpage_url)),
+        _ => caption_with_link(caption, description, link_is_visible, Some(webpage_url)),
+    }
+}
+
+/// A custom caption, or the expandable source description, followed by the source link when visible.
+fn caption_with_link(caption: Option<&str>, description: Option<&str>, link_is_visible: bool, webpage_url: Option<&Url>) -> Option<String> {
     let link = if link_is_visible { media_link(webpage_url) } else { None };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
@@ -1251,7 +1321,7 @@ mod upload_deadline_tests {
 mod rate_limit_tests {
     use super::*;
     use crate::services::{
-        messenger::{Button, EphemeralMessage, MediaGroupItem},
+        messenger::{Button, MediaGroupItem},
         queue::test_support::Fixture,
     };
     use futures_util::stream;
@@ -1267,7 +1337,6 @@ mod rate_limit_tests {
         net::{TcpListener, TcpStream},
         time::{pause, resume},
     };
-    use url::Url;
 
     #[test]
     fn media_edit_fallback_requires_a_definitive_target_rejection() {
@@ -1429,6 +1498,49 @@ mod rate_limit_tests {
             .await
             .unwrap();
         assert!(sent.is_none());
+    }
+
+    #[tokio::test]
+    async fn video_upload_replaces_progress_with_stream_and_thumbnail() {
+        let fixture = Fixture::new().await;
+        let response = json!({"ok": true, "result": {
+            "message_id": 7, "date": 1, "chat": {"id": 321, "type": "private"},
+            "video": {"file_id": "video-id", "file_unique_id": "unique-id", "width": 640, "height": 360, "duration": 8}
+        }});
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let temp_dir = TempDir::new().unwrap();
+        let url = Url::parse("https://example.test/video").unwrap();
+        let uploaded = test_messenger(server.address, &fixture)
+            .upload_video(UploadVideoRequest {
+                target: UploadTarget::Edit {
+                    chat_id: 321,
+                    message_id: 7,
+                },
+                media_for_upload: MediaForUpload {
+                    path: temp_dir.path().join("media.mp4"),
+                    thumb_stream: Some(MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic thumbnail"))]))),
+                    temp_dir,
+                    stream: MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic media"))])),
+                    deadline: Instant::now() + Duration::from_secs(10),
+                },
+                name: "Synthetic video",
+                width: Some(640),
+                height: Some(360),
+                duration: Some(8),
+                description: Some("**Description**"),
+                webpage_url: &url,
+                link_is_visible: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(uploaded.remote_id.as_ref(), "video-id");
+        assert_eq!(uploaded.message.unwrap().message_id, 7);
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editMessageMedia "));
+        assert!(request.contains("synthetic media") && request.contains("synthetic thumbnail"));
+        assert_eq!(request.matches("attach://").count(), 2);
+        assert!(request.contains("<blockquote expandable><b>Description</b></blockquote>"));
+        assert!(!request.contains(url.as_str()));
     }
 
     #[tokio::test]
@@ -1970,8 +2082,10 @@ mod rate_limit_tests {
         ];
         test_messenger(server.address, &fixture)
             .edit_rich_menu(EditRichMenuRequest {
-                chat_id: 1,
-                message_id: 42,
+                target: MenuMessage::ChatMessage {
+                    chat_id: 1,
+                    message_id: 42,
+                },
                 blocks: &blocks,
             })
             .await
@@ -2032,7 +2146,7 @@ mod rate_limit_tests {
         let updates = with_retries(&test_messenger(server.address, &fixture), methods::GetUpdates::new(), 0, None)
             .await
             .unwrap();
-        let telers::Either::Left(update) = &updates[0] else {
+        let Either::Left(update) = &updates[0] else {
             panic!("Rich callback did not deserialize as a Telegram update");
         };
         let query = update.callback_query().unwrap();
@@ -2048,17 +2162,44 @@ mod rate_limit_tests {
         use crate::{locale::Locale, services::messenger::format::render_preferences, value_objects::video_preferences::VideoPreferences};
 
         let fixture = Fixture::new().await;
-        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
         let blocks = render_preferences(VideoPreferences::default(), Locale::En);
-        test_messenger(server.address, &fixture)
-            .edit_rich_menu(EditRichMenuRequest {
-                chat_id: 1,
-                message_id: 42,
+        let response = json!({
+            "ok": true,
+            "result": {
+                "message_id": 0, "ephemeral_message_id": 42, "date": 1,
+                "chat": {"id": -100, "type": "group", "title": "Synthetic group"},
+                "receiver_user": {"id": 1, "is_bot": false, "first_name": "Synthetic user"},
+                "rich_message": {"blocks": []}
+            }
+        });
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let target = test_messenger(server.address, &fixture)
+            .send_rich_menu(SendRichMenuRequest {
+                chat_id: -100,
+                ephemeral: Some(EphemeralMessage {
+                    receiver_user_id: 1,
+                    reply_to_ephemeral_message_id: Some(7),
+                }),
+                reply_to_message_id: None,
                 blocks: &blocks,
             })
             .await
             .unwrap();
         let request = server.request.await.unwrap();
+        assert!(request.contains("/sendRichMessage "));
+        assert!(request.contains(r#""receiver_user_id":1"#));
+        assert!(request.contains(r#""ephemeral_message_id":7"#));
+
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .await
+            .unwrap();
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editEphemeralMessageText "));
+        assert!(request.contains("name=\"ephemeral_message_id\"\r\n\r\n42"));
+        assert!(request.contains("name=\"receiver_user_id\"\r\n\r\n1"));
+        assert!(!request.contains("name=\"message_id\""));
         let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
         let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
         let rows: Vec<_> = payload["blocks"]
@@ -2163,13 +2304,16 @@ mod rate_limit_tests {
             request.extend_from_slice(&buffer[..count]);
             if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
                 let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                let length: usize = headers
+                let length = headers
                     .lines()
                     .find_map(|line| line.strip_prefix("content-length: "))
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                if request.len() >= end + 4 + length {
+                    .map(|value| value.parse::<usize>().unwrap());
+                let complete = if let Some(length) = length {
+                    request.len() >= end + 4 + length
+                } else {
+                    headers.contains("transfer-encoding: chunked") && request.ends_with(b"0\r\n\r\n")
+                };
+                if complete {
                     return request;
                 }
             }
@@ -2309,28 +2453,7 @@ mod rate_limit_tests {
             let mut received = Vec::new();
             for index in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0; 4096];
-                loop {
-                    let count = socket.read(&mut buffer).await.unwrap();
-                    assert_ne!(count, 0);
-                    request.extend_from_slice(&buffer[..count]);
-                    if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                        let length = headers
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length: "))
-                            .map(|value| value.parse::<usize>().unwrap());
-                        let complete = if let Some(length) = length {
-                            request.len() >= end + 4 + length
-                        } else {
-                            headers.contains("transfer-encoding: chunked") && request.ends_with(b"0\r\n\r\n")
-                        };
-                        if complete {
-                            break;
-                        }
-                    }
-                }
+                let request = read_http_request(&mut socket).await;
                 let path = String::from_utf8_lossy(&request).lines().next().unwrap().to_owned();
                 received.push((path, Instant::now()));
                 let (status, body) = if index == 0 {
@@ -2374,8 +2497,7 @@ mod rate_limit_tests {
         let error = tokio::time::timeout(
             Duration::from_secs(3),
             messenger.upload_video(UploadVideoRequest {
-                chat_id: 1,
-                reply_to_message_id: None,
+                target: UploadTarget::Reply { chat_id: 1, message_id: 1 },
                 media_for_upload: MediaForUpload {
                     path: temp_dir.path().join("media.mp4"),
                     thumb_stream: None,
@@ -2387,7 +2509,7 @@ mod rate_limit_tests {
                 width: None,
                 height: None,
                 duration: None,
-                with_delete: false,
+                description: None,
                 webpage_url: &url,
                 link_is_visible: false,
             }),

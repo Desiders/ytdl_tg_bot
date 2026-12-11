@@ -3,6 +3,7 @@ pub mod telegram;
 
 use crate::entities::MediaForUpload;
 
+use serde::{Deserialize, Serialize};
 use std::future::Future;
 use telers::errors::HandlerError;
 use url::Url;
@@ -34,6 +35,7 @@ impl From<MessengerError> for HandlerError {
     }
 }
 
+#[derive(Debug)]
 pub struct SentMessage {
     pub message_id: i64,
 }
@@ -97,7 +99,7 @@ pub struct EphemeralMessage {
     pub reply_to_ephemeral_message_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MenuMessage {
     ChatMessage {
         chat_id: i64,
@@ -142,13 +144,13 @@ pub enum RichBlock {
 
 pub struct SendRichMenuRequest<'a> {
     pub chat_id: i64,
+    pub ephemeral: Option<EphemeralMessage>,
     pub reply_to_message_id: Option<i64>,
     pub blocks: &'a [RichBlock],
 }
 
 pub struct EditRichMenuRequest<'a> {
-    pub chat_id: i64,
-    pub message_id: i64,
+    pub target: MenuMessage,
     pub blocks: &'a [RichBlock],
 }
 
@@ -189,47 +191,67 @@ pub struct AnswerInlineQueryRequest<'a> {
     pub is_personal: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadTarget {
+    Staging { chat_id: i64 },
+    Reply { chat_id: i64, message_id: i64 },
+    Edit { chat_id: i64, message_id: i64 },
+}
+
+impl UploadTarget {
+    #[must_use]
+    pub const fn chat_id(self) -> i64 {
+        match self {
+            Self::Staging { chat_id } | Self::Reply { chat_id, .. } | Self::Edit { chat_id, .. } => chat_id,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct UploadedMedia {
+    pub remote_id: Box<str>,
+    /// Only direct uploads retain a message for subsequent caption edits.
+    pub message: Option<SentMessage>,
+}
+
 pub struct UploadVideoRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration: Option<i64>,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadAudioRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
     pub title: Option<&'a str>,
     pub performer: Option<&'a str>,
+    pub caption: Option<&'a str>,
     pub duration: Option<i64>,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadPhotoRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadPhotoUrlRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub photo_url: &'a Url,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
@@ -280,12 +302,19 @@ pub trait MessengerPort: Send + Sync {
 
     fn delete_message(&self, request: DeleteMessageRequest) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
+    fn delete_ephemeral_message(
+        &self,
+        chat_id: i64,
+        receiver_user_id: i64,
+        ephemeral_message_id: i64,
+    ) -> impl Future<Output = Result<(), MessengerError>> + Send;
+
     fn send_menu(&self, request: SendMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
     /// An edit to identical content succeeds without a change.
     fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
-    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<MenuMessage, MessengerError>> + Send;
 
     /// An edit to identical content succeeds without a change.
     fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
@@ -298,13 +327,13 @@ pub trait MessengerPort: Send + Sync {
 
     fn answer_guest(&self, request: AnswerGuestRequest<'_>) -> impl Future<Output = Result<String, MessengerError>> + Send;
 
-    fn upload_video(&self, request: UploadVideoRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_video(&self, request: UploadVideoRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_audio(&self, request: UploadAudioRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_audio(&self, request: UploadAudioRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
     fn send_video_by_id(&self, request: SendMediaByIdRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
 

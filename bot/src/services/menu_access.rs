@@ -38,6 +38,22 @@ pub struct MenuAccessInput<'a> {
     pub ephemeral_message_id: Option<i64>,
 }
 
+impl MenuAccessInput<'_> {
+    #[must_use]
+    pub fn is_owner(&self, user_id: i64) -> bool {
+        if self.user_id != Some(user_id) || self.is_bot || self.sender_chat_id.is_some() {
+            return false;
+        }
+        match self.chat_type {
+            ChatType::Private => self.chat_id == user_id && self.ephemeral_message_id.is_none(),
+            ChatType::Group | ChatType::Supergroup => {
+                self.callback_id.is_none() || (self.ephemeral_message_id.is_some() && self.menu_owner_id == Some(user_id))
+            }
+            ChatType::Channel => false,
+        }
+    }
+}
+
 impl<Messenger> MenuAccess<Messenger>
 where
     Messenger: MessengerPort,
@@ -63,7 +79,7 @@ where
         }
 
         let locale = chat_cfg.locale();
-        if input.callback_id.is_some() && (input.ephemeral_message_id.is_none() || input.menu_owner_id != Some(user_id)) {
+        if !input.is_owner(user_id) {
             self.deny(input, &t!("menu.not_owner", locale = locale.as_str()), user_id, notice_target)
                 .await;
             return false;

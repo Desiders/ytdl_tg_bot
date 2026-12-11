@@ -62,7 +62,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | `/start` | Open the button menu for settings, language, excluded domains, help and stats |
 | `/help` | In a private chat, open the help menu; in groups, show help text with all arguments |
 
-Commands are registered only for private chats. In groups, send `/start` or `/lang`
+Commands are registered only for private chats. In groups, send `/start`, `/format` or `/lang`
 manually to open a menu visible only to you. The bot must be an administrator to send
 this private response; an ordinary `/start` is deleted after successful menu delivery
 when permissions allow.
@@ -75,14 +75,14 @@ If the menu context expires, the bot tries to send the result in a private chat.
 
 A bare link in a private chat is downloaded automatically with media-type detection; in groups the same happens silently. In groups, add `yv2t_bot=false` to the URL query to skip automatic downloading.
 
-In a private chat, send `/format` on its own or open **Settings → Video format** to
+Send `/format` on its own or open **Settings → Video format** to
 set your video preferences. Automatic resolution is capped at 1080p. Choose 1440p
 or 2160p to allow higher resolutions on regular downloads. Choose a video codec
 and MP4, WebM, MOV, or MKV as preferences, or leave them on **Auto**.
 
 For a single download, send `/format <url>` or reply to a link with `/f`. Choose one
-video or audio format and tap **Download**. Use `/format [overwrite=true] <url>` to
-refresh the list.
+video or audio format and tap **Download**. In groups, only you see the menu, and
+everyone sees the downloaded file. Use `/format [overwrite=true] <url>` to refresh the list.
 
 Source descriptions appear in expandable captions. Automatic downloads also add available
 post text and context, with one expandable quote per post. Use `overwrite=true` to refresh a

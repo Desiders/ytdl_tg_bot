@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 use telers::{client::telegram::APIServer, fsm::MemoryStorage, Bot};
-use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info};
 use uuid::ContextV7;
 
@@ -179,7 +178,6 @@ registry! {
     scope(App) [
         provide(|| async move { Ok(Mutex::new(ContextV7::new())) }),
         provide(|| async move { Ok(MemoryStorage::new()) }),
-        provide(|| async move { Ok(AsyncMutex::new(())) }),
         provide(|| async move { Ok(Client::new()) }),
         provide(|Inject(cfg): Inject<TrackingParamsConfig>| async move {
             match UrlCleaner::from_embedded_rules(&cfg) {
@@ -274,10 +272,9 @@ registry! {
         provide(|
             Inject(messenger): Inject<Messenger>,
             Inject(node_router),
-            Inject(updates),
             Inject(tx_manager),
             Inject(error_formatter)| async move {
-                Ok(format::Open::new(messenger, node_router, updates, tx_manager, error_formatter))
+                Ok(format::Open::new(messenger, node_router, tx_manager, error_formatter))
             }
         ),
         provide(|

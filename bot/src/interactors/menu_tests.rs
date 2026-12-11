@@ -36,12 +36,13 @@ use crate::{
             DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTextRequest,
             EphemeralMessage, Keyboard, MenuMessage, MessengerError, MessengerPort, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
             SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, UploadAudioRequest, UploadPhotoRequest,
-            UploadPhotoUrlRequest, UploadVideoRequest,
+            UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
     },
     utils::ErrorFormatter,
     value_objects::{
+        format::OPEN_VIDEO_PREFERENCES,
         menu::{DomainKey, MenuState, Screen},
         ChatType,
     },
@@ -131,20 +132,52 @@ impl MessengerPort for RecordingMessenger {
         self.record(format!("edit text {}", request.text));
         Ok(())
     }
-    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send {
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<MenuMessage, MessengerError>> + Send {
         let mut lines = vec![];
         rich_blocks(request.blocks, &mut lines);
         self.record(format!("send rich {}", lines.join("\n")));
-        ready(Ok(SentMessage { message_id: 3 }))
+        let chat_id = request.chat_id;
+        let target = match request.ephemeral {
+            Some(receiver) => {
+                self.record(format!(
+                    "ephemeral rich {chat_id}:{}:{:?}",
+                    receiver.receiver_user_id, receiver.reply_to_ephemeral_message_id
+                ));
+                MenuMessage::EphemeralMessage {
+                    chat_id,
+                    receiver_user_id: receiver.receiver_user_id,
+                    ephemeral_message_id: 2,
+                }
+            }
+            None => MenuMessage::ChatMessage { chat_id, message_id: 3 },
+        };
+        ready(self.1.lock().unwrap().take().map_or(Ok(target), Err))
     }
     fn edit_rich_menu(&self, request: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
         let mut lines = vec![];
         rich_blocks(request.blocks, &mut lines);
+        if let MenuMessage::EphemeralMessage {
+            chat_id,
+            receiver_user_id,
+            ephemeral_message_id,
+        } = request.target
+        {
+            self.record(format!("ephemeral edit {chat_id}:{receiver_user_id}:{ephemeral_message_id}"));
+        }
         self.record(format!("edit rich {}", lines.join("\n")));
         ready(Ok(()))
     }
     async fn edit_caption(&self, _: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
+    }
+    fn delete_ephemeral_message(
+        &self,
+        chat_id: i64,
+        receiver_user_id: i64,
+        ephemeral_message_id: i64,
+    ) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        self.record(format!("ephemeral delete {chat_id}:{receiver_user_id}:{ephemeral_message_id}"));
+        ready(Ok(()))
     }
     async fn delete_message(&self, request: DeleteMessageRequest) -> Result<(), MessengerError> {
         self.record(format!("delete {}:{}", request.chat_id, request.message_id));
@@ -156,16 +189,16 @@ impl MessengerPort for RecordingMessenger {
     async fn answer_inline_query(&self, _: AnswerInlineQueryRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn upload_video(&self, _: UploadVideoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_video(&self, _: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_audio(&self, _: UploadAudioRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_audio(&self, _: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_photo_url(&self, _: UploadPhotoUrlRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo_url(&self, _: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
     async fn send_video_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
@@ -751,6 +784,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     personal = fixture.chat().await.config;
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));
+    assert!(settings.contains(OPEN_VIDEO_PREFERENCES));
 
     fixture.events.lock().unwrap().clear();
     fsm.set_state(MenuState::DomainInput).await.unwrap();
@@ -1050,7 +1084,6 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let opener = Arc::new(Open::new(
         messenger.clone(),
         test_support::router(1),
-        Arc::new(tokio::sync::Mutex::new(())),
         db.tx_manager.clone(),
         db.formatter.clone(),
     ));
@@ -1059,11 +1092,8 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let chat_cfg = ChatConfig::new(CHAT_ID, false, "en".into());
     let params = Params([("crop".into(), "00:00:10-00:00:20".into())].into());
     let open_input = || OpenInput {
-        chat_id: CHAT_ID,
+        access: access_input(CHAT_ID, None),
         message_id: 10,
-        is_private: true,
-        progress_message_id: None,
-        force_refresh: false,
         url: Some(&url),
         params: &params,
         chat_cfg: &chat_cfg,
@@ -1072,7 +1102,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     timeout(Duration::from_secs(5), async {
         opener
             .execute(OpenInput {
-                progress_message_id: Some(2),
+                message_id: 9,
                 ..open_input()
             })
             .await
@@ -1137,12 +1167,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let video = Choice::Format(media.formats[1].id);
     let audio = Choice::Format(media.formats[2].id);
     let input = |data| SelectInput {
-        chat_id: CHAT_ID,
-        user_id: CHAT_ID,
-        message_id: 3,
-        callback_id: CALLBACK_ID,
+        access: access_input(CHAT_ID, Some(CALLBACK_ID)),
+        rich_message_id: Some(3),
         data,
-        locale: Locale::En,
+        chat_cfg: &chat_cfg,
         fsm: &fsm,
     };
     let choose_video = SelectFormat {
@@ -1221,7 +1249,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     };
     interactor
         .execute(SelectInput {
-            message_id: 2,
+            rich_message_id: Some(2),
             ..input(&confirm_audio)
         })
         .await
@@ -1229,8 +1257,12 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     interactor
         .execute(SelectInput {
-            chat_id: 2,
-            user_id: 2,
+            access: MenuAccessInput {
+                chat_id: 2,
+                user_id: Some(2),
+                ..access_input(CHAT_ID, Some(CALLBACK_ID))
+            },
+            chat_cfg: &ChatConfig::new(2, false, "en".into()),
             fsm: &other_fsm,
             ..input(&confirm_audio)
         })
@@ -1238,14 +1270,18 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    let (first, second) = tokio::join!(interactor.execute(input(&confirm_audio)), interactor.execute(input(&confirm_audio)));
-    first.unwrap();
-    second.unwrap();
-    assert!(events
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|event| event == "edit rich Preparing download..."));
+    let (browse, confirm) = tokio::join!(biased; interactor.execute(input(&browse_video)), interactor.execute(input(&confirm_audio)));
+    browse.unwrap();
+    confirm.unwrap();
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|event| event.starts_with("edit rich "))
+            .unwrap(),
+        "edit rich Preparing download..."
+    );
     let job = fixture
         .queue
         .read_next(&mut fixture.connection(), "test")
@@ -1275,6 +1311,77 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     interactor.execute(input(&confirm_audio)).await.unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert!(fixture.queue.read_next(&mut fixture.connection(), "test").await.unwrap().is_none());
+    let mut before_hiding_link = chat_cfg.clone();
+    before_hiding_link.link_is_visible = true;
+    let group_fsm = Fsm::new(
+        MemoryStorage::new(),
+        StorageKey::new(1, -7, CHAT_ID, None, None).destiny(FORMAT_FSM_DESTINY),
+    );
+    opener
+        .execute(OpenInput {
+            access: MenuAccessInput {
+                ephemeral_message_id: None,
+                ..access_input(-7, None)
+            },
+            chat_cfg: &before_hiding_link,
+            fsm: &group_fsm,
+            ..open_input()
+        })
+        .await
+        .unwrap();
+    assert!(last_event().contains(t!("format.group_choose_format", locale = "en").as_ref()));
+    let group_input = |data| SelectInput {
+        access: access_input(-7, Some(CALLBACK_ID)),
+        rich_message_id: Some(0),
+        fsm: &group_fsm,
+        ..input(data)
+    };
+    interactor
+        .execute(SelectInput {
+            chat_cfg: &before_hiding_link,
+            ..group_input(&choose_video)
+        })
+        .await
+        .unwrap();
+    assert!(last_event().contains("[Download"));
+    interactor
+        .execute(SelectInput {
+            access: MenuAccessInput {
+                menu_owner_id: Some(2),
+                ..access_input(-7, Some(CALLBACK_ID))
+            },
+            ..group_input(&confirm_video)
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
+    events.lock().unwrap().clear();
+    interactor.execute(group_input(&confirm_video)).await.unwrap();
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "edit rich Preparing download..."));
+    assert_eq!(last_event(), "ephemeral delete -7:1:2");
+    let group_job = fixture
+        .queue
+        .read_next(&mut fixture.connection(), "test")
+        .await
+        .unwrap()
+        .unwrap()
+        .job;
+    assert!(matches!(
+        group_job.target,
+        JobTarget::Command {
+            chat_id: -7,
+            message_id: 10
+        }
+    ));
+    assert_eq!(group_job.progress_message_id, None);
+    assert_eq!(group_job.chat_cfg.tg_id, CHAT_ID);
+    assert!(!group_job.link_is_visible);
+    assert!(!group_job.chat_cfg.link_is_visible);
+    assert_eq!(group_job.selected_media.unwrap().media_format_id, media.formats[1].id);
     let cached = db
         .tx_manager
         .media_reader()
@@ -1364,11 +1471,85 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
 }
 
 #[tokio::test]
-async fn rich_video_preferences_save_only_for_the_private_menu_owner() {
+async fn group_video_preferences_require_the_ephemeral_recipient() {
+    use crate::{
+        interactors::format::preferences,
+        value_objects::{format::VideoPreferenceAction, video_preferences::VideoPreferences},
+    };
+
+    let fixture = Fixture::new(&[]).await;
+    let messenger = Arc::new(RecordingMessenger(fixture.events.clone(), fixture.menu_send_error.clone()));
+    let opener = preferences::Open::new(messenger.clone());
+    let chat_cfg = fixture.chat().await.config;
+    let setter = preferences::Set::new(
+        messenger,
+        Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
+        fixture.formatter.clone(),
+    );
+    let set = |access| {
+        setter.execute(preferences::SetInput {
+            access,
+            rich_message_id: Some(0),
+            action: VideoPreferenceAction::MaxHeight(Some(720)),
+            chat_cfg: &chat_cfg,
+        })
+    };
+    for access in [
+        MenuAccessInput {
+            ephemeral_message_id: None,
+            ..access_input(-7, Some(CALLBACK_ID))
+        },
+        MenuAccessInput {
+            menu_owner_id: Some(2),
+            ..access_input(-7, Some(CALLBACK_ID))
+        },
+        MenuAccessInput {
+            menu_owner_id: None,
+            ..access_input(-7, Some(CALLBACK_ID))
+        },
+    ] {
+        set(access).await.unwrap();
+    }
+    assert_eq!(fixture.chat().await.config.video_preferences, VideoPreferences::default());
+    let group = access_input(-7, Some(CALLBACK_ID));
+    opener
+        .execute(preferences::OpenInput {
+            access: group,
+            reply_to_message_id: None,
+            chat_cfg: &chat_cfg,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.events().pop().unwrap(), "ephemeral rich -7:1:Some(2)");
+    set(group).await.unwrap();
+    assert_eq!(fixture.chat().await.config.video_preferences.max_height, Some(720));
+    assert!(fixture.events().iter().any(|event| event == "ephemeral edit -7:1:2"));
+
+    *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::AdministratorRequired("BOT_NOT_ADMIN".into()));
+    opener
+        .execute(preferences::OpenInput {
+            access: MenuAccessInput {
+                ephemeral_message_id: None,
+                ..access_input(-7, None)
+            },
+            reply_to_message_id: Some(9),
+            chat_cfg: &chat_cfg,
+        })
+        .await
+        .unwrap();
+    let events = fixture.events();
+    assert!(events.ends_with(&[
+        format!("notice -7 {}", t!("menu.bot_admin_required", locale = "en")),
+        "reply 9".into()
+    ]));
+}
+
+#[tokio::test]
+async fn rich_video_preferences_save_only_for_the_menu_owner() {
     use crate::{
         interactors::format::preferences,
         value_objects::{
-            format::{SetVideoPreference, VideoPreferenceAction, OPEN_VIDEO_PREFERENCES},
+            format::{SetVideoPreference, VideoPreferenceAction},
             video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
         },
     };
@@ -1409,15 +1590,11 @@ async fn rich_video_preferences_save_only_for_the_private_menu_owner() {
             chat_cfg: &chat_cfg,
         })
     };
-    for access in [
-        access_input(-7, Some(CALLBACK_ID)),
-        MenuAccessInput {
-            user_id: Some(CHAT_ID + 1),
-            ..access_input(CHAT_ID, Some(CALLBACK_ID))
-        },
-    ] {
-        set(VideoPreferenceAction::MaxHeight(Some(720)), access).await.unwrap();
-    }
+    let wrong_user = MenuAccessInput {
+        user_id: Some(CHAT_ID + 1),
+        ..access_input(CHAT_ID, Some(CALLBACK_ID))
+    };
+    set(VideoPreferenceAction::MaxHeight(Some(720)), wrong_user).await.unwrap();
     assert_eq!(fixture.chat().await.config.video_preferences, VideoPreferences::default());
     assert!(SetVideoPreference::unpack("video_preference:height.999").is_err());
 

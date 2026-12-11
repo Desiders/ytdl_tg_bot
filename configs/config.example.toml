@@ -6,6 +6,7 @@ src_url = "https://github.com/.../..."
 dirs = "info,hyper=warn,reqwest=warn,tokio_util::codec=warn"
 
 [chat]
+# Temporary uploads for albums and inline results.
 receiver_chat_id = 123
 
 [timeouts]

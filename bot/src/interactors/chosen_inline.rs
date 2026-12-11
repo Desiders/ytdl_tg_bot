@@ -20,7 +20,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{EditTarget, MessengerPort, TextFormat},
+        messenger::{EditTarget, MessengerPort, TextFormat, UploadTarget},
         send_media,
     },
     utils::ErrorFormatter,
@@ -365,14 +365,15 @@ where
 
             let file_id = match progress::while_sending(
                 interactor.upload_media.execute(send_media::upload::SendVideoInput {
-                    chat_id: interactor.cfg.chat.receiver_chat_id,
-                    reply_to_message_id: None,
+                    target: UploadTarget::Staging {
+                        chat_id: interactor.cfg.chat.receiver_chat_id,
+                    },
                     media_for_upload,
                     name: media.title.as_deref().unwrap_or(media.id.as_ref()),
                     width: format.width,
                     height: format.height,
                     duration,
-                    with_delete: true,
+                    description: None,
                     webpage_url: &media.webpage_url,
                     link_is_visible: true,
                 }),
@@ -385,7 +386,7 @@ where
             )
             .await
             {
-                Ok(val) => val,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");
@@ -665,14 +666,16 @@ where
 
             let file_id = match progress::while_sending(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
-                    chat_id: interactor.cfg.chat.receiver_chat_id,
-                    reply_to_message_id: None,
+                    target: UploadTarget::Staging {
+                        chat_id: interactor.cfg.chat.receiver_chat_id,
+                    },
                     media_for_upload,
                     name: media.title.as_deref().unwrap_or(media.id.as_ref()),
                     title: media.title.as_deref(),
                     performer: media.uploader.as_deref(),
+                    caption: None,
                     duration,
-                    with_delete: true,
+                    description: None,
                     webpage_url: &media.webpage_url,
                     link_is_visible: true,
                 }),
@@ -685,7 +688,7 @@ where
             )
             .await
             {
-                Ok(val) => val,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");
@@ -894,16 +897,17 @@ where
             let file_id = match interactor
                 .upload_media
                 .execute(send_media::upload::SendPhotoUrlInput {
-                    chat_id: interactor.cfg.chat.receiver_chat_id,
-                    reply_to_message_id: None,
+                    target: UploadTarget::Staging {
+                        chat_id: interactor.cfg.chat.receiver_chat_id,
+                    },
                     photo_url,
-                    with_delete: true,
+                    description: None,
                     webpage_url: &media.webpage_url,
                     link_is_visible: true,
                 })
                 .await
             {
-                Ok(val) => val,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");

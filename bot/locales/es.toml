@@ -8,7 +8,7 @@ commands = """
 <b>Comandos</b>
 - <code>/vd</code> — descarga un video. Usa este comando para ver el progreso. \
 Si envías solo el enlace, la descarga se hace en modo silencioso.
-- <code>/f</code> — configura las preferencias de video o elige el formato de un enlace en el chat privado
+- <code>/f</code> — configura las preferencias de video o elige el formato de un enlace
 - <code>/ad</code> — descarga audio
 - <code>/pd</code> — descarga fotos
 - <code>/rv</code>, <code>/ra</code> — descarga un video o audio al azar
@@ -179,7 +179,7 @@ Envíame un enlace y lo descargaré.
 Elige una opción:\
 """
 settings = "<b>Ajustes</b>"
-group_settings = "<b>Ajustes</b>\nEl idioma y los enlaces en los textos de los archivos son ajustes personales. Los dominios excluidos se aplican a todo el chat."
+group_settings = "<b>Ajustes</b>\nEl idioma, el formato de video y los enlaces en los textos de los archivos son ajustes personales. Los dominios excluidos se aplican a todo el chat."
 language = "<b>Idioma</b>"
 help = "<b>Ayuda</b>"
 domains = """
@@ -216,6 +216,7 @@ btn_help_inline = "🔎 Modo en línea"
 btn_help_guest = "👋 Modo invitado"
 
 [format]
+group_choose_format = "Elige un formato. El archivo se enviará al grupo."
 choose_format = "Elige un formato de descarga."
 audio_output = "El audio se envía en formato M4A."
 confirm = "Descargar"
@@ -228,7 +229,6 @@ next = "Siguiente"
 expired = "Esta selección caducó o ya se usó. Envía /format de nuevo."
 unavailable = "No hay formatos de video ni de audio disponibles para este enlace."
 error = "No se pudieron obtener los formatos."
-private_only = "Usa /format en el chat privado."
 single_item = "Puedes elegir el formato de un elemento a la vez. Elimina el argumento items."
 usage = "Envía /format con un enlace o responde a un mensaje que lo contenga."
 selected_unavailable = "El formato elegido ya no está disponible. Envía /format de nuevo."

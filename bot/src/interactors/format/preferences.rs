@@ -4,19 +4,18 @@ use rust_i18n::t;
 use telers::errors::HandlerError;
 use tracing::error;
 
+use super::{rich_target, send_rich_menu};
+
 use crate::{
     entities::{ChatConfig, ChatConfigUpdate},
-    handlers_utils::progress,
     interactors::Interactor,
     services::{
         chat::{UpdateChatConfig, UpdateChatConfigInput},
         menu_access::MenuAccessInput,
-        messenger::{
-            format::render_preferences, AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock, SendRichMenuRequest,
-        },
+        messenger::{format::render_preferences, AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock},
     },
     utils::ErrorFormatter,
-    value_objects::{format::VideoPreferenceAction, ChatType},
+    value_objects::format::VideoPreferenceAction,
 };
 
 pub struct Open<Messenger> {
@@ -44,24 +43,14 @@ where
     type Err = HandlerError;
 
     async fn execute(self, input: OpenInput<'_>) -> Result<Self::Output, Self::Err> {
-        if !is_owner(&input.access, input.chat_cfg) {
-            let notice = t!("format.private_only", locale = input.chat_cfg.locale().as_str());
+        if !input.access.is_owner(input.chat_cfg.tg_id) {
             if let Some(callback_id) = input.access.callback_id {
                 self.messenger
                     .answer_callback(AnswerCallbackRequest {
                         callback_id,
-                        text: Some(&notice),
+                        text: Some(&t!("menu.not_owner", locale = input.chat_cfg.locale().as_str())),
                     })
                     .await?;
-            } else if matches!(input.access.chat_type, ChatType::Group | ChatType::Supergroup) {
-                progress::new(
-                    self.messenger.as_ref(),
-                    &notice,
-                    input.access.chat_id,
-                    input.reply_to_message_id,
-                    None,
-                )
-                .await?;
             }
             return Ok(());
         }
@@ -72,13 +61,15 @@ where
                 .await;
         }
         let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale());
-        self.messenger
-            .send_rich_menu(SendRichMenuRequest {
-                chat_id: input.access.chat_id,
-                reply_to_message_id: input.reply_to_message_id,
-                blocks: &blocks,
-            })
-            .await?;
+        send_rich_menu(
+            self.messenger.as_ref(),
+            input.access.chat_id,
+            input.chat_cfg,
+            input.reply_to_message_id,
+            input.access.ephemeral_message_id,
+            &blocks,
+        )
+        .await?;
         Ok(())
     }
 }
@@ -119,10 +110,7 @@ where
             return Ok(());
         };
         let locale = input.chat_cfg.locale();
-        let Some(message_id) = input
-            .rich_message_id
-            .filter(|&id| id > 0 && is_owner(&input.access, input.chat_cfg))
-        else {
+        let Some(target) = rich_target(&input.access, input.chat_cfg, input.rich_message_id) else {
             self.messenger
                 .answer_callback(AnswerCallbackRequest {
                     callback_id,
@@ -156,21 +144,8 @@ where
             }
         };
         self.messenger
-            .edit_rich_menu(EditRichMenuRequest {
-                chat_id: input.access.chat_id,
-                message_id,
-                blocks: &blocks,
-            })
+            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
             .await?;
         Ok(())
     }
-}
-
-fn is_owner(access: &MenuAccessInput<'_>, chat_cfg: &ChatConfig) -> bool {
-    access.chat_type == ChatType::Private
-        && access.chat_id == chat_cfg.tg_id
-        && access.user_id == Some(chat_cfg.tg_id)
-        && !access.is_bot
-        && access.sender_chat_id.is_none()
-        && access.ephemeral_message_id.is_none()
 }

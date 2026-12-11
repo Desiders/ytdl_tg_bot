@@ -6,7 +6,7 @@ use telers::callback_data::CallbackData as _;
 use crate::{
     entities::{CachedMedia, CachedMediaFormat},
     locale::Locale,
-    services::messenger::{Button, ButtonAction, ButtonStyle, RichBlock},
+    services::messenger::{Button, ButtonAction, ButtonStyle, MenuMessage, RichBlock},
     value_objects::{
         format::{Action, Choice, SelectFormat, SetVideoPreference, VideoPreferenceAction, View, VIDEO_HEIGHTS},
         video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
@@ -116,7 +116,7 @@ fn preference_button(text: String, action: VideoPreferenceAction) -> Button {
     }
 }
 
-pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, locale: Locale) -> Vec<RichBlock> {
+pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, target: MenuMessage, locale: Locale) -> Vec<RichBlock> {
     let page = FormatPage::new(media, view);
     let selected = selected.filter(|choice| page.is_choice_visible(*choice));
     let locale = locale.as_str();
@@ -125,7 +125,11 @@ pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, locale:
     if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
         blocks.push(RichBlock::Heading(title));
     }
-    blocks.push(RichBlock::Paragraph(t!("format.choose_format", locale = locale).into_owned()));
+    let prompt = match target {
+        MenuMessage::ChatMessage { .. } => "format.choose_format",
+        MenuMessage::EphemeralMessage { .. } => "format.group_choose_format",
+    };
+    blocks.push(RichBlock::Paragraph(t!(prompt, locale = locale).into_owned()));
 
     let tabs = page.tabs(view, locale);
     if !tabs.is_empty() {

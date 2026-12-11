@@ -1,5 +1,6 @@
 use std::{
     collections::VecDeque,
+    future::{poll_fn, ready, Future},
     pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -58,9 +59,10 @@ use crate::{
         get_media::{self, GetMediaByURLKind},
         messenger::{
             AnswerCallbackRequest, AnswerGuestRequest, AnswerInlineErrorRequest, AnswerInlineQueryRequest, DeleteMessageRequest,
-            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MessengerError,
-            MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage,
-            TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadVideoRequest,
+            EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTarget, EditTextRequest, MenuMessage,
+            MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest, SendMenuRequest, SendRichMenuRequest,
+            SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget,
+            UploadVideoRequest, UploadedMedia,
         },
         send_media,
     },
@@ -71,6 +73,7 @@ use crate::{
 #[derive(Default)]
 struct State {
     events: Mutex<Vec<String>>,
+    upload_targets: Mutex<Vec<UploadTarget>>,
     replies: Mutex<VecDeque<Option<Status>>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
     catalog_error: Option<Status>,
@@ -209,18 +212,22 @@ impl NodeCapabilities for FakeNode {
 struct RecordingMessenger(Arc<State>);
 
 impl RecordingMessenger {
-    fn edit_media(&self, kind: &str, request: &EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
+    fn edit_media(
+        &self,
+        kind: &str,
+        target: &EditTarget<'_>,
+        remote_id: &str,
+        caption: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(), MessengerError> {
         if self.0.reject_media_edit {
             self.0.event("media edit rejected");
             return Err(MessengerError::new("Synthetic media edit failure"));
         }
-        match request.target {
+        match target {
             EditTarget::ChatMessage { chat_id, message_id } => {
-                let mut event = format!(
-                    "{kind} chat:{chat_id}:{message_id} id={} caption={:?}",
-                    request.remote_id, request.caption
-                );
-                if let Some(description) = request.description {
+                let mut event = format!("{kind} chat:{chat_id}:{message_id} id={remote_id} caption={caption:?}");
+                if let Some(description) = description {
                     event.push_str(" description=");
                     event.push_str(description);
                 }
@@ -228,14 +235,46 @@ impl RecordingMessenger {
                 self.0.event("final command edit");
             }
             EditTarget::InlineMessage { inline_message_id } => {
-                assert_eq!(inline_message_id, "synthetic-inline");
+                assert_eq!(*inline_message_id, "synthetic-inline");
                 self.0.event("final inline edit");
             }
         }
         Ok(())
     }
 
-    async fn upload(&self, media: MediaForUpload) -> Result<Box<str>, MessengerError> {
+    fn uploaded(
+        &self,
+        kind: &str,
+        target: UploadTarget,
+        caption: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<UploadedMedia, MessengerError> {
+        self.0.upload_targets.lock().unwrap().push(target);
+        let remote_id = "synthetic-file-id";
+        let message = match target {
+            UploadTarget::Staging { chat_id } => {
+                assert_eq!(chat_id, 99);
+                None
+            }
+            UploadTarget::Edit { chat_id, message_id } => {
+                self.edit_media(
+                    kind,
+                    &EditTarget::ChatMessage { chat_id, message_id },
+                    remote_id,
+                    caption,
+                    description,
+                )?;
+                Some(SentMessage { message_id })
+            }
+            UploadTarget::Reply { .. } => Some(SentMessage { message_id: 43 }),
+        };
+        Ok(UploadedMedia {
+            remote_id: remote_id.into(),
+            message,
+        })
+    }
+
+    async fn upload(&self, media: MediaForUpload) -> Result<(), MessengerError> {
         self.0.event("upload started");
         // A later item must not already have spent time waiting behind this upload.
         assert!(media.deadline.duration_since(Instant::now()) > Duration::from_secs(350));
@@ -250,7 +289,7 @@ impl RecordingMessenger {
         if self.0.reject_upload {
             return Err(MessengerError::new("Too Many Requests: retry after 2"));
         }
-        Ok("synthetic-file-id".into())
+        Ok(())
     }
 }
 
@@ -310,11 +349,19 @@ impl MessengerPort for RecordingMessenger {
         }
         Ok(())
     }
-    fn send_rich_menu(&self, _: SendRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<SentMessage, MessengerError>> + Send {
-        std::future::poll_fn(|_| unreachable!())
+    fn send_rich_menu(&self, request: SendRichMenuRequest<'_>) -> impl Future<Output = Result<MenuMessage, MessengerError>> + Send {
+        let target = request.ephemeral.unwrap();
+        ready(Ok(MenuMessage::EphemeralMessage {
+            chat_id: request.chat_id,
+            receiver_user_id: target.receiver_user_id,
+            ephemeral_message_id: 2,
+        }))
     }
-    fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl std::future::Future<Output = Result<(), MessengerError>> + Send {
-        std::future::poll_fn(|_| unreachable!())
+    fn delete_ephemeral_message(&self, _: i64, _: i64, _: i64) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        poll_fn(|_| unreachable!())
+    }
+    fn edit_rich_menu(&self, _: EditRichMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        poll_fn(|_| unreachable!())
     }
     async fn edit_caption(&self, request: EditCaptionRequest<'_>) -> Result<(), MessengerError> {
         assert!(self.0.post_metadata_active.load(Relaxed));
@@ -326,11 +373,13 @@ impl MessengerPort for RecordingMessenger {
         self.0.event("delete");
         Ok(())
     }
-    async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<Box<str>, MessengerError> {
-        self.upload(request.media_for_upload).await
+    async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
+        self.upload(request.media_for_upload).await?;
+        self.uploaded("video", request.target, None, request.description)
     }
-    async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<Box<str>, MessengerError> {
-        self.upload(request.media_for_upload).await
+    async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
+        self.upload(request.media_for_upload).await?;
+        self.uploaded("audio", request.target, request.caption, request.description)
     }
     async fn send_video_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         self.0.event("final command send");
@@ -355,16 +404,25 @@ impl MessengerPort for RecordingMessenger {
         Ok(Some(SentMessage { message_id: 42 }))
     }
     async fn edit_video_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
-        self.edit_media("video", &request)
+        self.edit_media("video", &request.target, request.remote_id, request.caption, request.description)
     }
     async fn edit_audio_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
-        self.edit_media("audio", &request)
+        self.edit_media("audio", &request.target, request.remote_id, request.caption, request.description)
     }
     async fn send_menu(&self, _: SendMenuRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn edit_menu(&self, _: EditMenuRequest<'_>) -> Result<(), MessengerError> {
-        unreachable!()
+    fn edit_menu(&self, request: EditMenuRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send {
+        assert_eq!(
+            request.target,
+            MenuMessage::EphemeralMessage {
+                chat_id: -7,
+                receiver_user_id: 1,
+                ephemeral_message_id: 2
+            }
+        );
+        self.0.edits.lock().unwrap().push(request.text.to_owned());
+        ready(Ok(()))
     }
     async fn answer_callback(&self, _: AnswerCallbackRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
@@ -375,20 +433,20 @@ impl MessengerPort for RecordingMessenger {
     async fn answer_inline_query(&self, _: AnswerInlineQueryRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         assert_eq!(request.photo_url.host_str(), Some("example.test"));
         self.0.event("photo upload");
-        Ok("synthetic-file-id".into())
+        self.uploaded("photo", request.target, None, request.description)
     }
     async fn send_photo_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
         self.0.event("final command send");
         Ok(SentMessage { message_id: 42 })
     }
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
-        self.edit_media("photo", &request)
+        self.edit_media("photo", &request.target, request.remote_id, request.caption, request.description)
     }
     async fn send_photo_group(&self, request: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
         if request.items.is_empty() {
@@ -442,7 +500,8 @@ impl Fixture {
         let router = test_support::router(port);
         router.refresh_status().await;
         assert_eq!(router.subscribe_capacity().borrow().available, 5);
-        let cfg = test_support::config();
+        let mut cfg = test_support::config();
+        cfg.chat.receiver_chat_id = 99;
         Self {
             router,
             server,
@@ -644,7 +703,7 @@ impl Fixture {
         }
     }
 
-    async fn quiet(&self, audio: bool) -> Option<SentMessage> {
+    async fn quiet(&self, audio: bool, count: i16) -> Option<SentMessage> {
         self.state.post_metadata_active.store(false, Relaxed);
         let language = Language::default();
         let ctx = FulfillCtx {
@@ -667,7 +726,7 @@ impl Fixture {
                 Arc::new(send_media::id::SendAudioPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
             )
-            .fulfill(playlist(2), &ctx)
+            .fulfill(playlist(count), &ctx)
             .await
         } else {
             video::DownloadQuiet::new(
@@ -684,7 +743,7 @@ impl Fixture {
                 Arc::new(send_media::id::SendVideoPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddVideo::new(self.tx.clone())),
             )
-            .fulfill(playlist(2), &ctx)
+            .fulfill(playlist(count), &ctx)
             .await
         }
     }
@@ -752,13 +811,28 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
                 .collect(),
             uncached: vec![],
         };
+        let mut mixed = playlist(1);
+        if let GetMediaByURLKind::Playlist { cached, .. } = &mut mixed {
+            cached.push(MediaInPlaylist {
+                description: None,
+                file_id: "cached-file-id".into(),
+                playlist_index: 2,
+                webpage_url: None,
+            });
+        }
         for (message_id, metadata) in [
             (1, GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None)),
             (1, cached(1)),
             (1, playlist(1)),
             (42, cached(2)),
             (42, playlist(2)),
+            (42, mixed),
         ] {
+            let uploads = match &metadata {
+                GetMediaByURLKind::Playlist { uncached, .. } => uncached.len(),
+                _ => 0,
+            };
+            fixture.state.upload_targets.lock().unwrap().clear();
             fixture.state.events.lock().unwrap().clear();
             fixture.state.media_edits.lock().unwrap().clear();
             let message = tokio::time::timeout(Duration::from_secs(5), fixture.command_media(media_type, metadata, None))
@@ -768,6 +842,12 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             assert_eq!(message.message_id, message_id);
             let events = fixture.state.events.lock().unwrap();
             let is_album = message_id == 42;
+            let target = if is_album {
+                UploadTarget::Staging { chat_id: 99 }
+            } else {
+                UploadTarget::Edit { chat_id: 1, message_id: 1 }
+            };
+            assert_eq!(*fixture.state.upload_targets.lock().unwrap(), vec![target; uploads]);
             assert_eq!(events.iter().filter(|event| *event == "delete").count(), usize::from(is_album));
             assert_eq!(
                 events.iter().filter(|event| *event == "final command send").count(),
@@ -903,34 +983,29 @@ async fn format_catalog_error_shows_escaped_details_and_original_link() {
     let open = format::Open::new(
         fixture.messenger.clone(),
         fixture.router.clone(),
-        Arc::new(tokio::sync::Mutex::new(())),
         fixture.tx.clone(),
         fixture.formatter.clone(),
     );
     let fsm = Fsm::new(
         MemoryStorage::new(),
-        StorageKey::new(1, 1, 1, None, None).destiny(format::FORMAT_FSM_DESTINY),
+        StorageKey::new(1, -7, 1, None, None).destiny(format::FORMAT_FSM_DESTINY),
     );
     let url = Url::parse("https://example.test/watch?v=synthetic&index=0").unwrap();
-    let params = Params::default();
-    let chat = ChatConfig::new(1, false, "en".into());
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        open.execute(format::OpenInput {
-            chat_id: 1,
+    let job = DownloadJob::new(
+        MediaType::Video,
+        Some(url),
+        Params::default(),
+        ChatConfig::new(1, false, "en".into()),
+        true,
+        JobTarget::Command {
+            chat_id: -7,
             message_id: 1,
-            is_private: true,
-            progress_message_id: Some(2),
-            force_refresh: true,
-            url: Some(&url),
-            params: &params,
-            chat_cfg: &chat,
-            fsm: &fsm,
-        }),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(10), open.refresh(&job, &fsm))
+        .await
+        .unwrap()
+        .unwrap();
 
     let edits = fixture.state.edits.lock().unwrap();
     let [text] = edits.as_slice() else {
@@ -1166,10 +1241,30 @@ async fn failed_photo_in_playlist_keeps_error_when_other_photo_succeeds() {
 }
 
 #[tokio::test]
+async fn quiet_single_upload_replies_in_the_original_chat_without_resending() {
+    for audio in [false, true] {
+        let fixture = Fixture::new(State::default()).await;
+        let message = fixture.quiet(audio, 1).await.unwrap();
+        assert_eq!(message.message_id, 43);
+        assert_eq!(
+            *fixture.state.upload_targets.lock().unwrap(),
+            [UploadTarget::Reply { chat_id: 1, message_id: 1 }]
+        );
+        assert!(!fixture
+            .state
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "final command send" || event == "delete"));
+    }
+}
+
+#[tokio::test]
 async fn quiet_playlists_also_finish_each_upload_before_next_download() {
     for audio in [false, true] {
         let fixture = Fixture::new(State::default()).await;
-        let message = tokio::time::timeout(Duration::from_secs(10), fixture.quiet(audio))
+        let message = tokio::time::timeout(Duration::from_secs(10), fixture.quiet(audio, 2))
             .await
             .unwrap()
             .unwrap();
