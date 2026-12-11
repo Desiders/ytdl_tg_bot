@@ -248,7 +248,7 @@ impl RecordingMessenger {
         description: Option<&str>,
     ) -> Result<UploadedMedia, MessengerError> {
         self.0.upload_targets.lock().unwrap().push(target);
-        let file_id = "synthetic-file-id";
+        let remote_id = "synthetic-file-id";
         let message = match target {
             UploadTarget::Staging { chat_id } => {
                 assert_eq!(chat_id, 99);
@@ -258,7 +258,7 @@ impl RecordingMessenger {
                 self.edit_media(
                     kind,
                     &EditTarget::ChatMessage { chat_id, message_id },
-                    file_id,
+                    remote_id,
                     caption,
                     description,
                 )?;
@@ -267,7 +267,7 @@ impl RecordingMessenger {
             UploadTarget::Reply { .. } => Some(SentMessage { message_id: 43 }),
         };
         Ok(UploadedMedia {
-            file_id: file_id.into(),
+            remote_id: remote_id.into(),
             message,
         })
     }

@@ -230,19 +230,14 @@ where
             }
             Ok(Playlist { cached, uncached }) => {
                 let mut failed_media = vec![];
-                let (cached_len, uncached_len) = (cached.len(), uncached.len());
-                let target = if cached_len + uncached_len == 1 {
-                    UploadTarget::Edit {
-                        chat_id: input.chat_id,
-                        message_id: progress_message_id,
-                    }
-                } else {
-                    UploadTarget::Staging {
-                        chat_id: self.cfg.chat.receiver_chat_id,
-                    }
+                let cached_len = cached.len();
+                let playlist_len = cached_len + uncached.len();
+                let single = UploadTarget::Edit {
+                    chat_id: input.chat_id,
+                    message_id: progress_message_id,
                 };
-                let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
-                downloaded_playlist.extend(cached);
+                let target = send_media::upload::target(single, playlist_len, self.cfg.chat.receiver_chat_id);
+                let mut downloaded_playlist = cached;
                 let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
                 for (position, (media, formats)) in uncached.into_iter().enumerate() {
                     let (mut download_input, mut err_receiver, mut progress_receiver) =
@@ -257,7 +252,7 @@ where
                                 progress_str,
                                 progress::PlaylistItem {
                                     current_media_index: cached_len + position + 1,
-                                    playlist_len: cached_len + uncached_len,
+                                    playlist_len,
                                     webpage_url: &media.webpage_url,
                                 },
                                 input.chat_cfg.locale().as_str(),
@@ -348,7 +343,7 @@ where
                         if let Err(err) = self
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
-                                file_id: uploaded.file_id.clone(),
+                                file_id: uploaded.remote_id.to_string(),
                                 id: media.id,
                                 display_id: media.display_id,
                                 description: media.description.clone(),
@@ -369,7 +364,7 @@ where
                     }
                     downloaded_playlist.push(MediaInPlaylist {
                         description: media.description,
-                        file_id: uploaded.file_id,
+                        file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
                     });
@@ -606,9 +601,12 @@ where
                 }
             }
             Playlist { cached, uncached } => {
-                let target = ctx.upload_target(cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
-                let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
-                downloaded_playlist.extend(cached);
+                let single = UploadTarget::Reply {
+                    chat_id: ctx.chat_id,
+                    message_id: ctx.message_id,
+                };
+                let target = send_media::upload::target(single, cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
+                let mut downloaded_playlist = cached;
                 for (media, formats) in uncached {
                     let (mut download_input, mut err_receiver, _) =
                         media::DownloadMediaInput::new_with_progress(ctx.url, &media, ctx.sections, formats);
@@ -654,7 +652,7 @@ where
                         if let Err(err) = self
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
-                                file_id: uploaded.file_id.clone(),
+                                file_id: uploaded.remote_id.to_string(),
                                 id: media.id,
                                 display_id: media.display_id,
                                 description: media.description.clone(),
@@ -675,7 +673,7 @@ where
                     }
                     downloaded_playlist.push(MediaInPlaylist {
                         description: media.description,
-                        file_id: uploaded.file_id,
+                        file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
                     });

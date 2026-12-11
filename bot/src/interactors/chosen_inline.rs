@@ -386,7 +386,7 @@ where
             )
             .await
             {
-                Ok(uploaded) => uploaded.file_id,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");
@@ -688,7 +688,7 @@ where
             )
             .await
             {
-                Ok(uploaded) => uploaded.file_id,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");
@@ -907,7 +907,7 @@ where
                 })
                 .await
             {
-                Ok(uploaded) => uploaded.file_id,
+                Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
                     let err = interactor.error_formatter.format(&err);
                     error!(%err, "Send error");

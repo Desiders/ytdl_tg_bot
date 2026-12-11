@@ -10,6 +10,15 @@ use crate::{
 use std::sync::Arc;
 use url::Url;
 
+#[must_use]
+pub const fn target(single: UploadTarget, item_count: usize, receiver_chat_id: i64) -> UploadTarget {
+    if item_count == 1 {
+        single
+    } else {
+        UploadTarget::Staging { chat_id: receiver_chat_id }
+    }
+}
+
 pub struct SendVideo<Messenger> {
     messenger: Arc<Messenger>,
 }

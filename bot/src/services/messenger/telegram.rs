@@ -32,13 +32,14 @@ use telers::{
         LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
-    Bot,
+    Bot, Either,
 };
 use tokio::{
     sync::Mutex,
     time::{timeout, Instant},
 };
 use tracing::{error, warn};
+use url::Url;
 
 mod description;
 
@@ -388,7 +389,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = target.caption(None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
                 .width_option(width)
@@ -403,7 +404,7 @@ impl MessengerPort for TelegramMessenger {
             let method = methods::SendVideo::new(video)
                 .chat_id(target.chat_id())
                 .disable_notification(true)
-                .reply_parameters_option(target.reply_parameters())
+                .reply_parameters_option(upload_reply_parameters(target))
                 .width_option(width)
                 .height_option(height)
                 .supports_streaming(true)
@@ -440,7 +441,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = target.caption(caption, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, caption, description, link_is_visible, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaAudio::new(audio)
                 .title_option(title)
@@ -454,7 +455,7 @@ impl MessengerPort for TelegramMessenger {
             let method = methods::SendAudio::new(audio)
                 .chat_id(target.chat_id())
                 .disable_notification(true)
-                .reply_parameters_option(target.reply_parameters())
+                .reply_parameters_option(upload_reply_parameters(target))
                 .title_option(title)
                 .performer_option(performer)
                 .duration_option(duration)
@@ -485,7 +486,7 @@ impl MessengerPort for TelegramMessenger {
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream), &send_name);
-        let caption = target.caption(None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
         let message = self.send_photo(target, photo, caption, deadline).await?;
         drop(temp_dir);
         self.uploaded_media(target, &message)
@@ -499,7 +500,7 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_is_visible,
         } = request;
-        let caption = target.caption(None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
         let message = self
             .send_photo(target, InputFile::url(photo_url.as_str()), caption, Instant::now() + UPLOAD_TIMEOUT)
             .await?;
@@ -779,28 +780,6 @@ impl MessengerPort for TelegramMessenger {
     }
 }
 
-impl UploadTarget {
-    const fn chat_id(self) -> i64 {
-        match self {
-            Self::Reply { chat_id, .. } | Self::Edit { chat_id, .. } | Self::Staging { chat_id } => chat_id,
-        }
-    }
-
-    fn caption(self, caption: Option<&str>, description: Option<&str>, link_is_visible: bool, webpage_url: &url::Url) -> Option<String> {
-        match self {
-            Self::Staging { .. } => media_link(Some(webpage_url)),
-            _ => caption_with_link(caption, description, link_is_visible, Some(webpage_url)),
-        }
-    }
-
-    fn reply_parameters(self) -> Option<ReplyParameters> {
-        match self {
-            Self::Reply { message_id, .. } => Some(ReplyParameters::new().message_id(message_id).allow_sending_without_reply(true)),
-            _ => None,
-        }
-    }
-}
-
 impl TelegramMessenger {
     async fn send_photo(
         &self,
@@ -816,7 +795,7 @@ impl TelegramMessenger {
             let method = methods::SendPhoto::new(photo)
                 .chat_id(target.chat_id())
                 .disable_notification(true)
-                .reply_parameters_option(target.reply_parameters())
+                .reply_parameters_option(upload_reply_parameters(target))
                 .caption_option(caption)
                 .parse_mode(ParseMode::HTML);
             until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await
@@ -830,8 +809,8 @@ impl TelegramMessenger {
             .reply_markup(InlineKeyboardMarkup::new([[]]));
         // A streamed upload cannot be replayed if Telegram rejects the edit.
         match until_upload_deadline(once(self, method, Some(UPLOAD_TIMEOUT.as_secs_f32())), deadline).await? {
-            telers::Either::Left(message) => Ok(message),
-            telers::Either::Right(_) => Err(MessengerError::new("Telegram returned no message for a chat media edit")),
+            Either::Left(message) => Ok(message),
+            Either::Right(_) => Err(MessengerError::new("Telegram returned no message for a chat media edit")),
         }
     }
 
@@ -852,7 +831,7 @@ impl TelegramMessenger {
             Some(SentMessage { message_id })
         };
         Ok(UploadedMedia {
-            file_id: file_id.to_string(),
+            remote_id: file_id.clone(),
             message,
         })
     }
@@ -998,13 +977,28 @@ fn media_edit_result(result: Result<(), SessionErrorKind>) -> Result<(), Messeng
     Err(err.into())
 }
 
-/// A custom caption, or the expandable source description, followed by the source link when visible.
-fn caption_with_link(
+fn upload_reply_parameters(target: UploadTarget) -> Option<ReplyParameters> {
+    match target {
+        UploadTarget::Reply { message_id, .. } => Some(ReplyParameters::new().message_id(message_id).allow_sending_without_reply(true)),
+        _ => None,
+    }
+}
+
+fn upload_caption(
+    target: UploadTarget,
     caption: Option<&str>,
     description: Option<&str>,
     link_is_visible: bool,
-    webpage_url: Option<&url::Url>,
+    webpage_url: &Url,
 ) -> Option<String> {
+    match target {
+        UploadTarget::Staging { .. } => media_link(Some(webpage_url)),
+        _ => caption_with_link(caption, description, link_is_visible, Some(webpage_url)),
+    }
+}
+
+/// A custom caption, or the expandable source description, followed by the source link when visible.
+fn caption_with_link(caption: Option<&str>, description: Option<&str>, link_is_visible: bool, webpage_url: Option<&Url>) -> Option<String> {
     let link = if link_is_visible { media_link(webpage_url) } else { None };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
@@ -1306,7 +1300,6 @@ mod rate_limit_tests {
         net::{TcpListener, TcpStream},
         time::{pause, resume},
     };
-    use url::Url;
 
     #[test]
     fn media_edit_fallback_requires_a_definitive_target_rejection() {
@@ -1503,7 +1496,7 @@ mod rate_limit_tests {
             })
             .await
             .unwrap();
-        assert_eq!(uploaded.file_id, "video-id");
+        assert_eq!(uploaded.remote_id.as_ref(), "video-id");
         assert_eq!(uploaded.message.unwrap().message_id, 7);
         let request = server.request.await.unwrap();
         assert!(request.contains("/editMessageMedia "));
@@ -2114,7 +2107,7 @@ mod rate_limit_tests {
         let updates = with_retries(&test_messenger(server.address, &fixture), methods::GetUpdates::new(), 0, None)
             .await
             .unwrap();
-        let telers::Either::Left(update) = &updates[0] else {
+        let Either::Left(update) = &updates[0] else {
             panic!("Rich callback did not deserialize as a Telegram update");
         };
         let query = update.callback_query().unwrap();

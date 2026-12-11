@@ -190,16 +190,25 @@ pub struct AnswerInlineQueryRequest<'a> {
     pub is_personal: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadTarget {
     Staging { chat_id: i64 },
     Reply { chat_id: i64, message_id: i64 },
     Edit { chat_id: i64, message_id: i64 },
 }
 
+impl UploadTarget {
+    #[must_use]
+    pub const fn chat_id(self) -> i64 {
+        match self {
+            Self::Staging { chat_id } | Self::Reply { chat_id, .. } | Self::Edit { chat_id, .. } => chat_id,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct UploadedMedia {
-    pub file_id: String,
+    pub remote_id: Box<str>,
     /// Only direct uploads retain a message for subsequent caption edits.
     pub message: Option<SentMessage>,
 }

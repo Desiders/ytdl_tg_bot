@@ -186,19 +186,12 @@ where
             }
             Ok(Playlist { cached, uncached }) => {
                 let mut failed_media = vec![];
-                let (cached_len, uncached_len) = (cached.len(), uncached.len());
-                let target = if cached_len + uncached_len == 1 {
-                    UploadTarget::Edit {
-                        chat_id: input.chat_id,
-                        message_id: progress_message_id,
-                    }
-                } else {
-                    UploadTarget::Staging {
-                        chat_id: self.cfg.chat.receiver_chat_id,
-                    }
+                let single = UploadTarget::Edit {
+                    chat_id: input.chat_id,
+                    message_id: progress_message_id,
                 };
-                let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
-                downloaded_playlist.extend(cached);
+                let target = send_media::upload::target(single, cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
+                let mut downloaded_playlist = cached;
 
                 let _ = progress::is_sending(
                     self.messenger.as_ref(),
@@ -242,7 +235,7 @@ where
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
-                            file_id: uploaded.file_id.clone(),
+                            file_id: uploaded.remote_id.to_string(),
                             id: media.id,
                             display_id: media.display_id,
                             description: media.description.clone(),
@@ -262,7 +255,7 @@ where
                     }
                     downloaded_playlist.push(MediaInPlaylist {
                         description: media.description,
-                        file_id: uploaded.file_id,
+                        file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
                     });
