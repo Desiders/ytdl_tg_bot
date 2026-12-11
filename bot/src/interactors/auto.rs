@@ -18,7 +18,7 @@ use crate::{
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
             UncachedMedia,
         },
-        messenger::{MessengerPort, SentMessage},
+        messenger::{MessengerPort, SentMessage, UploadTarget},
         send_media,
     },
     utils::ErrorFormatter,
@@ -42,6 +42,19 @@ pub struct FulfillCtx<'a> {
     pub audio_language: &'a Language,
     pub overwrite_cache: bool,
     pub video_preferences: VideoPreferences,
+}
+
+impl FulfillCtx<'_> {
+    pub fn upload_target(&self, count: usize, receiver_chat_id: i64) -> UploadTarget {
+        if count == 1 {
+            UploadTarget::Reply {
+                chat_id: self.chat_id,
+                message_id: self.message_id,
+            }
+        } else {
+            UploadTarget::Staging { chat_id: receiver_chat_id }
+        }
+    }
 }
 
 // Silent audio download+send for an already-resolved result.
@@ -105,6 +118,7 @@ where
                 }
             }
             Playlist { cached, uncached } => {
+                let target = ctx.upload_target(cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
                 let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
                 downloaded_playlist.extend(cached);
                 for (media, formats) in uncached {
@@ -122,19 +136,19 @@ where
                             break;
                         }
                     };
-                    let file_id = match self
+                    let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendAudioInput {
-                            chat_id: self.cfg.chat.receiver_chat_id,
-                            reply_to_message_id: Some(ctx.message_id),
+                            target,
                             media_for_upload,
                             name: media.title.as_deref().unwrap_or(media.id.as_ref()),
                             title: media.title.as_deref(),
                             performer: media.uploader.as_deref(),
+                            caption: None,
                             duration,
-                            with_delete: true,
+                            description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: true,
+                            link_is_visible: ctx.link_is_visible,
                         })
                         .await
                     {
@@ -148,19 +162,12 @@ where
                         }
                     };
 
-                    downloaded_playlist.push(MediaInPlaylist {
-                        description: media.description.clone(),
-                        file_id: file_id.clone(),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url.clone()),
-                    });
-
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
-                            file_id,
-                            id: media.id.clone(),
-                            display_id: media.display_id.clone(),
+                            file_id: uploaded.file_id.clone(),
+                            id: media.id,
+                            display_id: media.display_id,
                             description: media.description.clone(),
                             media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -172,6 +179,16 @@ where
                     {
                         error!(%err, "Add error");
                     }
+
+                    if let Some(message) = uploaded.message {
+                        return Some(message);
+                    }
+                    downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description,
+                        file_id: uploaded.file_id,
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    });
                 }
 
                 downloaded_playlist.sort_by_key(|val| val.playlist_index);
@@ -255,6 +272,7 @@ where
                 }
             }
             Playlist { cached, uncached } => {
+                let target = ctx.upload_target(cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
                 let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
                 downloaded_playlist.extend(cached);
 
@@ -263,15 +281,14 @@ where
                         error!("Photo URL is missing in downloader response");
                         continue;
                     };
-                    let file_id = match self
+                    let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendPhotoUrlInput {
-                            chat_id: self.cfg.chat.receiver_chat_id,
-                            reply_to_message_id: Some(ctx.message_id),
+                            target,
                             photo_url,
-                            with_delete: true,
+                            description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: true,
+                            link_is_visible: ctx.link_is_visible,
                         })
                         .await
                     {
@@ -282,19 +299,12 @@ where
                         }
                     };
 
-                    downloaded_playlist.push(MediaInPlaylist {
-                        description: media.description.clone(),
-                        file_id: file_id.clone(),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url.clone()),
-                    });
-
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
-                            file_id,
-                            id: media.id.clone(),
-                            display_id: media.display_id.clone(),
+                            file_id: uploaded.file_id.clone(),
+                            id: media.id,
+                            display_id: media.display_id,
                             description: media.description.clone(),
                             media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -306,6 +316,16 @@ where
                     {
                         error!(%err, "Add error");
                     }
+
+                    if let Some(message) = uploaded.message {
+                        return Some(message);
+                    }
+                    downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description,
+                        file_id: uploaded.file_id,
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    });
                 }
 
                 downloaded_playlist.sort_by_key(|item| item.playlist_index);

@@ -22,7 +22,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{EditTarget, MessengerPort, SentMessage, TextFormat},
+        messenger::{EditTarget, MessengerPort, SentMessage, TextFormat, UploadTarget},
         send_media,
     },
     utils::ErrorFormatter,
@@ -231,6 +231,16 @@ where
             Ok(Playlist { cached, uncached }) => {
                 let mut failed_media = vec![];
                 let (cached_len, uncached_len) = (cached.len(), uncached.len());
+                let target = if cached_len + uncached_len == 1 {
+                    UploadTarget::Edit {
+                        chat_id: input.chat_id,
+                        message_id: progress_message_id,
+                    }
+                } else {
+                    UploadTarget::Staging {
+                        chat_id: self.cfg.chat.receiver_chat_id,
+                    }
+                };
                 let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
                 downloaded_playlist.extend(cached);
                 let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
@@ -297,18 +307,17 @@ where
                         break;
                     }
 
-                    let file_id = match progress::while_sending(
+                    let uploaded = match progress::while_sending(
                         self.upload_media.execute(send_media::upload::SendVideoInput {
-                            chat_id: self.cfg.chat.receiver_chat_id,
-                            reply_to_message_id: Some(input.message_id),
+                            target,
                             media_for_upload,
                             name: media.title.as_deref().unwrap_or(media.id.as_ref()),
                             width: format.width,
                             height: format.height,
                             duration,
-                            with_delete: true,
+                            description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: true,
+                            link_is_visible: input.link_is_visible,
                         }),
                         self.messenger.as_ref(),
                         EditTarget::ChatMessage {
@@ -335,33 +344,35 @@ where
                         }
                     };
 
-                    downloaded_playlist.push(MediaInPlaylist {
-                        description: media.description.clone(),
-                        file_id: file_id.clone(),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url.clone()),
-                    });
+                    if input.video_preferences.is_empty() || format.id.is_some() {
+                        if let Err(err) = self
+                            .add_downloaded_media
+                            .execute(downloaded_media::AddMediaInput {
+                                file_id: uploaded.file_id.clone(),
+                                id: media.id,
+                                display_id: media.display_id,
+                                description: media.description.clone(),
+                                media_format_id: format.id,
+                                domain: media.webpage_url.host_str().map(ToOwned::to_owned),
+                                audio_language: audio_language.clone(),
+                                sections: sections.clone(),
+                                overwrite_cache,
+                            })
+                            .await
+                        {
+                            error!(%err, "Add error");
+                        }
+                    }
 
-                    if !input.video_preferences.is_empty() && format.id.is_none() {
-                        continue;
+                    if let Some(message) = uploaded.message {
+                        return Ok(Some(message));
                     }
-                    if let Err(err) = self
-                        .add_downloaded_media
-                        .execute(downloaded_media::AddMediaInput {
-                            file_id,
-                            id: media.id.clone(),
-                            display_id: media.display_id.clone(),
-                            description: media.description.clone(),
-                            media_format_id: format.id,
-                            domain: media.webpage_url.host_str().map(ToOwned::to_owned),
-                            audio_language: audio_language.clone(),
-                            sections: sections.clone(),
-                            overwrite_cache,
-                        })
-                        .await
-                    {
-                        error!(%err, "Add error");
-                    }
+                    downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description,
+                        file_id: uploaded.file_id,
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    });
                 }
 
                 let media_to_send_count = downloaded_playlist.len();
@@ -595,6 +606,7 @@ where
                 }
             }
             Playlist { cached, uncached } => {
+                let target = ctx.upload_target(cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
                 let mut downloaded_playlist = Vec::with_capacity(cached.len() + uncached.len());
                 downloaded_playlist.extend(cached);
                 for (media, formats) in uncached {
@@ -613,19 +625,18 @@ where
                             break;
                         }
                     };
-                    let file_id = match self
+                    let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendVideoInput {
-                            chat_id: self.cfg.chat.receiver_chat_id,
-                            reply_to_message_id: Some(ctx.message_id),
+                            target,
                             media_for_upload,
                             name: media.title.as_deref().unwrap_or(media.id.as_ref()),
                             width: format.width,
                             height: format.height,
                             duration,
-                            with_delete: true,
+                            description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: true,
+                            link_is_visible: ctx.link_is_visible,
                         })
                         .await
                     {
@@ -639,33 +650,35 @@ where
                         }
                     };
 
-                    downloaded_playlist.push(MediaInPlaylist {
-                        description: media.description.clone(),
-                        file_id: file_id.clone(),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url.clone()),
-                    });
+                    if ctx.video_preferences.is_empty() || format.id.is_some() {
+                        if let Err(err) = self
+                            .add_downloaded_media
+                            .execute(downloaded_media::AddMediaInput {
+                                file_id: uploaded.file_id.clone(),
+                                id: media.id,
+                                display_id: media.display_id,
+                                description: media.description.clone(),
+                                media_format_id: format.id,
+                                domain: media.webpage_url.host_str().map(ToOwned::to_owned),
+                                audio_language: ctx.audio_language.clone(),
+                                sections: ctx.sections.cloned(),
+                                overwrite_cache: ctx.overwrite_cache,
+                            })
+                            .await
+                        {
+                            error!(%err, "Add error");
+                        }
+                    }
 
-                    if !ctx.video_preferences.is_empty() && format.id.is_none() {
-                        continue;
+                    if let Some(message) = uploaded.message {
+                        return Some(message);
                     }
-                    if let Err(err) = self
-                        .add_downloaded_media
-                        .execute(downloaded_media::AddMediaInput {
-                            file_id,
-                            id: media.id.clone(),
-                            display_id: media.display_id.clone(),
-                            description: media.description.clone(),
-                            media_format_id: format.id,
-                            domain: media.webpage_url.host_str().map(ToOwned::to_owned),
-                            audio_language: ctx.audio_language.clone(),
-                            sections: ctx.sections.cloned(),
-                            overwrite_cache: ctx.overwrite_cache,
-                        })
-                        .await
-                    {
-                        error!(%err, "Add error");
-                    }
+                    downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description,
+                        file_id: uploaded.file_id,
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    });
                 }
 
                 downloaded_playlist.sort_by_key(|val| val.playlist_index);

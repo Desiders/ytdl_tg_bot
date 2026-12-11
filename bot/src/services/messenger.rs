@@ -34,6 +34,7 @@ impl From<MessengerError> for HandlerError {
     }
 }
 
+#[derive(Debug)]
 pub struct SentMessage {
     pub message_id: i64,
 }
@@ -189,47 +190,58 @@ pub struct AnswerInlineQueryRequest<'a> {
     pub is_personal: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadTarget {
+    Staging { chat_id: i64 },
+    Reply { chat_id: i64, message_id: i64 },
+    Edit { chat_id: i64, message_id: i64 },
+}
+
+#[derive(Debug)]
+pub struct UploadedMedia {
+    pub file_id: String,
+    /// Only direct uploads retain a message for subsequent caption edits.
+    pub message: Option<SentMessage>,
+}
+
 pub struct UploadVideoRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration: Option<i64>,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadAudioRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
     pub title: Option<&'a str>,
     pub performer: Option<&'a str>,
+    pub caption: Option<&'a str>,
     pub duration: Option<i64>,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadPhotoRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
 
 pub struct UploadPhotoUrlRequest<'a> {
-    pub chat_id: i64,
-    pub reply_to_message_id: Option<i64>,
+    pub target: UploadTarget,
     pub photo_url: &'a Url,
-    pub with_delete: bool,
+    pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_is_visible: bool,
 }
@@ -298,13 +310,13 @@ pub trait MessengerPort: Send + Sync {
 
     fn answer_guest(&self, request: AnswerGuestRequest<'_>) -> impl Future<Output = Result<String, MessengerError>> + Send;
 
-    fn upload_video(&self, request: UploadVideoRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_video(&self, request: UploadVideoRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_audio(&self, request: UploadAudioRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_audio(&self, request: UploadAudioRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
-    fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> impl Future<Output = Result<Box<str>, MessengerError>> + Send;
+    fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> impl Future<Output = Result<UploadedMedia, MessengerError>> + Send;
 
     fn send_video_by_id(&self, request: SendMediaByIdRequest<'_>) -> impl Future<Output = Result<SentMessage, MessengerError>> + Send;
 

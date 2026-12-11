@@ -19,7 +19,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{MessengerPort, SentMessage, TextFormat},
+        messenger::{MessengerPort, SentMessage, TextFormat, UploadTarget},
         send_media,
     },
     utils::ErrorFormatter,
@@ -187,6 +187,16 @@ where
             Ok(Playlist { cached, uncached }) => {
                 let mut failed_media = vec![];
                 let (cached_len, uncached_len) = (cached.len(), uncached.len());
+                let target = if cached_len + uncached_len == 1 {
+                    UploadTarget::Edit {
+                        chat_id: input.chat_id,
+                        message_id: progress_message_id,
+                    }
+                } else {
+                    UploadTarget::Staging {
+                        chat_id: self.cfg.chat.receiver_chat_id,
+                    }
+                };
                 let mut downloaded_playlist = Vec::with_capacity(cached_len + uncached_len);
                 downloaded_playlist.extend(cached);
 
@@ -206,15 +216,14 @@ where
                         });
                         continue;
                     };
-                    let file_id = match self
+                    let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendPhotoUrlInput {
-                            chat_id: self.cfg.chat.receiver_chat_id,
-                            reply_to_message_id: Some(input.message_id),
+                            target,
                             photo_url,
-                            with_delete: true,
+                            description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: true,
+                            link_is_visible: input.link_is_visible,
                         })
                         .await
                     {
@@ -230,19 +239,12 @@ where
                         }
                     };
 
-                    downloaded_playlist.push(MediaInPlaylist {
-                        description: media.description.clone(),
-                        file_id: file_id.clone(),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url.clone()),
-                    });
-
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
-                            file_id,
-                            id: media.id.clone(),
-                            display_id: media.display_id.clone(),
+                            file_id: uploaded.file_id.clone(),
+                            id: media.id,
+                            display_id: media.display_id,
                             description: media.description.clone(),
                             media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -254,6 +256,16 @@ where
                     {
                         error!(%err, "Add error");
                     }
+
+                    if let Some(message) = uploaded.message {
+                        return Ok(Some(message));
+                    }
+                    downloaded_playlist.push(MediaInPlaylist {
+                        description: media.description,
+                        file_id: uploaded.file_id,
+                        playlist_index: media.playlist_index,
+                        webpage_url: Some(media.webpage_url),
+                    });
                 }
 
                 let media_to_send_count = downloaded_playlist.len();

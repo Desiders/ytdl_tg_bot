@@ -36,7 +36,7 @@ use crate::{
             DeleteMessageRequest, EditCaptionRequest, EditMediaByIdRequest, EditMenuRequest, EditRichMenuRequest, EditTextRequest,
             EphemeralMessage, Keyboard, MenuMessage, MessengerError, MessengerPort, RichBlock, SendMediaByIdRequest, SendMediaGroupRequest,
             SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, UploadAudioRequest, UploadPhotoRequest,
-            UploadPhotoUrlRequest, UploadVideoRequest,
+            UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
     },
@@ -156,16 +156,16 @@ impl MessengerPort for RecordingMessenger {
     async fn answer_inline_query(&self, _: AnswerInlineQueryRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn upload_video(&self, _: UploadVideoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_video(&self, _: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_audio(&self, _: UploadAudioRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_audio(&self, _: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
-    async fn upload_photo_url(&self, _: UploadPhotoUrlRequest<'_>) -> Result<Box<str>, MessengerError> {
+    async fn upload_photo_url(&self, _: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         unreachable!()
     }
     async fn send_video_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
