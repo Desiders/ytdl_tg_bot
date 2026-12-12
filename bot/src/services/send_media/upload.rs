@@ -1,7 +1,6 @@
 use crate::{
     entities::MediaForUpload,
     interactors::Interactor,
-    locale::Locale,
     services::messenger::{
         MessengerError, MessengerPort, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest,
         UploadedMedia,
@@ -40,7 +39,7 @@ pub struct SendVideoInput<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct SendAudio<Messenger> {
@@ -86,7 +85,7 @@ pub struct SendAudioInput<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct SendPhotoInput<'a> {
@@ -95,7 +94,7 @@ pub struct SendPhotoInput<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct SendPhotoUrlInput<'a> {
@@ -103,7 +102,7 @@ pub struct SendPhotoUrlInput<'a> {
     pub photo_url: &'a Url,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
 }
 
 impl<Messenger> Interactor<SendVideoInput<'_>> for &SendVideo<Messenger>
@@ -124,7 +123,7 @@ where
                 duration: input.duration,
                 description: input.description,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
             })
             .await
     }
@@ -149,7 +148,7 @@ where
                 duration: input.duration,
                 description: input.description,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
             })
             .await
     }
@@ -170,7 +169,7 @@ where
                 name: input.name,
                 description: input.description,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
             })
             .await
     }
@@ -190,7 +189,7 @@ where
                 photo_url: input.photo_url,
                 description: input.description,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
             })
             .await
     }

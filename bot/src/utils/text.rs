@@ -1,6 +1,7 @@
 use telers::utils::text::html_text_link;
 use url::Url;
 
+pub const BODY_UNITS: usize = 4_096;
 pub const CAPTION_UNITS: usize = 1_024;
 
 pub fn truncate_text(text: &str, limit: usize) -> String {

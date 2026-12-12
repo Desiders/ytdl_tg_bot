@@ -10,10 +10,13 @@ use std::{
 };
 
 use futures_util::{stream, StreamExt as _};
-use proto::downloader::{
-    download_chunk::Payload, downloader_server::Downloader, CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest, ExactFormat,
-    ListMediaFormatsRequest, MediaEntry, MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, OversizedMedia,
-    PostEntry, Section, VideoCodec, VideoContainer,
+use proto::{
+    downloader::{
+        download_chunk::Payload, downloader_server::Downloader, CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest,
+        ExactFormat, ListMediaFormatsRequest, MediaEntry, MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse,
+        OversizedMedia, PostEntry, Section, VideoCodec, VideoContainer,
+    },
+    DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -112,11 +115,11 @@ impl Downloader for DownloaderService {
             .try_into()
             .map_err(|_| Status::not_found("Expected formats for a single media item"))?;
         if formats.is_empty() {
-            return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+            return Err(Status::not_found(FORMAT_UNAVAILABLE));
         }
         formats.retain(|(format, _)| format.filesize_approx.is_none_or(|size| size <= max_file_size));
         if formats.is_empty() {
-            return Err(size_error(proto::NO_FORMATS_FIT, max_file_size));
+            return Err(size_error(NO_FORMATS_FIT, max_file_size));
         }
         Ok(Response::new(map_format_catalog(media, formats)?))
     }
@@ -293,9 +296,7 @@ impl DownloaderService {
         if snapsave_url.is_some() && playlist.inner.len() > 1 {
             for (index, (media, _)) in playlist.inner.iter_mut().enumerate() {
                 if let Ok(offset) = i16::try_from(index) {
-                    media.playlist_index = playlist_range
-                        .start
-                        .saturating_add(offset.saturating_mul(playlist_range.step.saturating_abs()));
+                    media.playlist_index = playlist_range.start.saturating_add(offset.saturating_mul(playlist_range.step));
                 }
             }
         }
@@ -377,7 +378,6 @@ impl DownloaderService {
         let cookies = self.cookies.clone();
 
         let (tx, rx) = mpsc::channel(STREAM_BUFFER_CHUNKS);
-        let limit = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
         let (terminal_tx, terminal_rx) = oneshot::channel();
         let error_tx = tx.clone();
         tokio::spawn(async move {
@@ -421,11 +421,6 @@ impl DownloaderService {
                         %status,
                         "Download stream failed"
                     );
-                    let status = if status.code() == Code::InvalidArgument && status.message() == proto::FILE_TOO_LARGE {
-                        size_error(proto::FILE_TOO_LARGE, limit)
-                    } else {
-                        status
-                    };
                     Err(terminal_status(status))
                 }
                 Ok(()) => {
@@ -469,7 +464,7 @@ async fn run_download(
         biased;
         () = tx.closed() => Err(Status::cancelled("Client disconnected")),
         result = time::timeout_at(deadline.into(), run) => {
-            result.unwrap_or_else(|_| Err(Status::internal(proto::DOWNLOAD_TIMEOUT)))
+            result.unwrap_or_else(|_| Err(Status::internal(DOWNLOAD_TIMEOUT)))
         }
     }
 }
@@ -526,7 +521,7 @@ async fn stream_download(
         let expected_host = url.host_str().map(|host| host.trim_start_matches("www."));
         let actual_host = media_with_format.webpage_url.host_str().map(|host| host.trim_start_matches("www."));
         if expected_host != actual_host {
-            return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+            return Err(Status::not_found(FORMAT_UNAVAILABLE));
         }
     }
     let media = Media::from(media_with_format.clone());
@@ -668,7 +663,7 @@ async fn stream_download(
                 send_chunk(&tx, DownloadChunk { payload: Some(Payload::Progress(progress)) }).await?;
             }
             res = &mut download_future => {
-                res.map_err(download_error_status)?;
+                res.map_err(|err| download_error_status(err, effective_max_file_size))?;
                 break;
             }
             () = tx.closed() => {
@@ -757,7 +752,7 @@ async fn resolve_exact_format(
     .await?;
     reject_active_livestreams(&playlist)?;
 
-    let unavailable = || Status::not_found(proto::FORMAT_UNAVAILABLE);
+    let unavailable = || Status::not_found(FORMAT_UNAVAILABLE);
     let [(media, formats)] = <[_; 1]>::try_from(playlist.inner).map_err(|_| unavailable())?;
     let [(format, raw_info_json)] = <[_; 1]>::try_from(formats).map_err(|_| unavailable())?;
     let actual = ExactFormat {
@@ -843,7 +838,7 @@ async fn stream_piped_download(
             biased;
             () = tx.closed() => return Err(Status::cancelled("Client disconnected")),
             res = &mut download_future, if !download_done => {
-                res.map_err(download_error_status)?;
+                res.map_err(|err| download_error_status(err, effective_max_file_size))?;
                 download_done = true;
                 if items_drained {
                     break;
@@ -863,7 +858,7 @@ async fn stream_piped_download(
                                 max_file_size = effective_max_file_size,
                                 "Streamed media exceeds max file size"
                             );
-                            return Err(Status::invalid_argument(proto::FILE_TOO_LARGE));
+                            return Err(size_error(FILE_TOO_LARGE, effective_max_file_size));
                         }
                         if !meta_sent {
                             let thumbnail_downloaded = match thumb_task.take() {
@@ -1114,7 +1109,7 @@ async fn validate_download_file(url: &Url, media_file_path: &std::path::Path, ef
             max_file_size = effective_max_file_size,
             "Downloaded file exceeds max file size"
         );
-        return Err(Status::invalid_argument(proto::FILE_TOO_LARGE));
+        return Err(size_error(FILE_TOO_LARGE, effective_max_file_size));
     }
     Ok(file_size)
 }
@@ -1158,7 +1153,7 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
                 "No media formats remained after filtering download candidates"
             );
             if !had_formats {
-                return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+                return Err(Status::not_found(FORMAT_UNAVAILABLE));
             }
             oversized.push(OversizedMedia {
                 playlist_index: i32::from(media.playlist_index),
@@ -1203,7 +1198,7 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
     }
 
     if entries.is_empty() && !oversized.is_empty() {
-        return Err(size_error(proto::NO_FORMATS_FIT, max_file_size));
+        return Err(size_error(NO_FORMATS_FIT, max_file_size));
     }
     Ok(MediaInfoResponse {
         entries,
@@ -1281,7 +1276,7 @@ fn map_format_catalog(media: Media, formats: Vec<(MediaFormat, String)>) -> Resu
 #[allow(clippy::result_large_err)]
 fn reject_active_livestreams(playlist: &Playlist) -> Result<(), Status> {
     if playlist.inner.iter().any(|(media, _)| media.is_active_livestream()) {
-        return Err(Status::invalid_argument(proto::LIVESTREAM_UNSUPPORTED));
+        return Err(Status::invalid_argument(LIVESTREAM_UNSUPPORTED));
     }
     Ok(())
 }
@@ -1464,10 +1459,10 @@ fn parse_section(section: Option<Section>) -> Option<Sections> {
     })
 }
 
-fn download_error_status(err: ytdl::DownloadErrorKind) -> Status {
+fn download_error_status(err: ytdl::DownloadErrorKind, max_file_size: u64) -> Status {
     match err {
         ytdl::DownloadErrorKind::Retryable(kind) => Status::aborted(kind.to_string()),
-        ytdl::DownloadErrorKind::FileTooLarge => Status::invalid_argument(err.to_string()),
+        ytdl::DownloadErrorKind::FileTooLarge => size_error(FILE_TOO_LARGE, max_file_size),
         err => Status::internal(err.to_string()),
     }
 }
@@ -1500,9 +1495,7 @@ fn parse_url(raw: &str) -> Result<Url, Status> {
 
 fn size_error(message: &'static str, limit: u64) -> Status {
     let mut status = Status::invalid_argument(message);
-    status
-        .metadata_mut()
-        .insert(proto::FILE_SIZE_LIMIT_HEADER, MetadataValue::from(limit));
+    status.metadata_mut().insert(FILE_SIZE_LIMIT_HEADER, MetadataValue::from(limit));
     status
 }
 

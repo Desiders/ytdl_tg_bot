@@ -16,10 +16,7 @@ use crate::{
     database::TxManager,
     entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
     errors::ErrorKind,
-    handlers_utils::{
-        failure::{info_reason, Failure},
-        progress,
-    },
+    handlers_utils::progress,
     interactors::{menu::Fsm, Interactor},
     locale::Locale,
     services::{
@@ -142,7 +139,7 @@ impl<Messenger> Open<Messenger> {
                 error!(%err, "Load format catalog from database error");
                 return title.into_owned();
             }
-            LoadMediaError::Node(err) => info_reason(err, self.node_router.max_file_size(), locale.as_str()),
+            LoadMediaError::Node(err) => progress::info_reason(err, self.node_router.max_file_size(), locale.as_str()),
             LoadMediaError::Timeout(_) => Some(t!("download.timeout", locale = locale.as_str()).into_owned()),
         };
         let details = match err {
@@ -150,7 +147,11 @@ impl<Messenger> Open<Messenger> {
             _ => err.to_string(),
         };
         error!(err = %details, "Get format options error");
-        Failure::new(reason.unwrap_or_else(|| title.into_owned()), details).render(Some(url), None)
+        progress::ErrorMessage {
+            reason: reason.unwrap_or_else(|| title.into_owned()),
+            details,
+        }
+        .render(Some(url), None)
     }
 }
 

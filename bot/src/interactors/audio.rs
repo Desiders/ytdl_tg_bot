@@ -9,11 +9,8 @@ use url::Url;
 
 use crate::{
     config::Config,
-    entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, ParseRangeError, Range, Sections},
-    handlers_utils::{
-        failure::{FailedMedia, Failure, PlaylistReport},
-        progress,
-    },
+    entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
+    handlers_utils::progress,
     interactors::Interactor,
     services::{
         download::media,
@@ -94,6 +91,9 @@ where
     async fn execute(self, input: DownloadInput<'_>) -> Result<Self::Output, Self::Err> {
         debug!("Got url");
         let locale = input.chat_cfg.locale();
+        let max_file_size = self.cfg.yt_dlp.max_file_size;
+        let link = t!("download.link", locale = locale.as_str());
+        let link_label = input.link_is_visible.then_some(link.as_ref());
         // The `/shazam` base text already ends with the source link, so errors prefixed with it skip a second copy.
         let link_unless_in_base = input.base_text.is_none().then_some(input.url);
 
@@ -127,12 +127,7 @@ where
                 Ok(val) => val,
                 Err(err) => {
                     error!(%err, "Parse range error");
-                    let key = if err == ParseRangeError::ZeroStep {
-                        "download.zero_step"
-                    } else {
-                        "download.error_parse_range"
-                    };
-                    let text = t!(key, locale = locale.as_str());
+                    let text = progress::range_error(&err, locale.as_str());
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
@@ -204,7 +199,7 @@ where
                         edit_message_id: Some(progress_message_id),
                         id: &file_id,
                         webpage_url: Some(input.url),
-                        link_locale: input.link_is_visible.then_some(locale),
+                        link_label,
                         caption: input.base_text,
                         description: description.as_deref(),
                     })
@@ -212,8 +207,8 @@ where
                     .map(|message| sent_message = Some(message))
                 {
                     error!(err = %self.error_formatter.format(&err), "Send error");
-                    let text =
-                        Failure::send(&err, locale.as_str(), &self.error_formatter, false).render(link_unless_in_base, input.base_text);
+                    let text = progress::send_error(&err, locale.as_str(), &self.error_formatter, false)
+                        .render(link_unless_in_base, input.base_text);
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
@@ -226,7 +221,7 @@ where
                 }
             }
             Ok(Playlist { cached, uncached, skipped }) => {
-                let mut failed_media = FailedMedia::skipped(skipped, self.cfg.yt_dlp.max_file_size, locale.as_str(), &self.error_formatter);
+                let mut failed_media = progress::skipped_media(skipped, max_file_size, locale.as_str(), &self.error_formatter);
                 let playlist_len = cached.len() + uncached.len() + failed_media.len();
                 let cached_len = cached.len();
                 let single = UploadTarget::Edit {
@@ -251,7 +246,7 @@ where
                                     playlist_len,
                                     webpage_url: &media.webpage_url,
                                 },
-                                input.chat_cfg.locale().as_str(),
+                                locale.as_str(),
                                 input.base_text,
                             )
                             .await
@@ -268,45 +263,34 @@ where
                     }
                     let (media_for_upload, format, duration) = match download_res {
                         Ok(Some(prepared)) => prepared,
-                        Ok(None) => {
-                            failed_media.push(FailedMedia::new(
-                                &media,
-                                Failure::download(
-                                    &candidate_errs,
-                                    None,
-                                    self.cfg.yt_dlp.max_file_size,
-                                    locale.as_str(),
-                                    &self.error_formatter,
-                                ),
-                            ));
-                            continue;
-                        }
                         Err(err @ media::DownloadMediaErrorKind::FormatUnavailable) if input.selected_media.is_some() => {
                             return Err(HandlerError::new(err))
                         }
-                        Err(err) => {
-                            error!(%err, "Download error");
-                            failed_media.push(FailedMedia::new(
-                                &media,
-                                Failure::download(
-                                    &candidate_errs,
-                                    Some(&err),
-                                    self.cfg.yt_dlp.max_file_size,
-                                    locale.as_str(),
-                                    &self.error_formatter,
-                                ),
-                            ));
-                            break;
+                        result => {
+                            let err = result.err();
+                            let message = progress::download_error(
+                                &candidate_errs,
+                                err.as_ref(),
+                                max_file_size,
+                                locale.as_str(),
+                                &self.error_formatter,
+                            );
+                            failed_media.push(progress::FailedMedia::new(media, message));
+                            if let Some(err) = err {
+                                error!(%err, "Download error");
+                                break;
+                            }
+                            continue;
                         }
                     };
 
                     if input.selected_media.is_some() && format.ext != media::AUDIO_EXT {
-                        failed_media.push(FailedMedia::new(
-                            &media,
-                            Failure::new(
-                                t!("format.selected_unavailable", locale = locale.as_str()).into_owned(),
-                                String::new(),
-                            ),
+                        failed_media.push(progress::FailedMedia::new(
+                            media,
+                            progress::ErrorMessage {
+                                reason: t!("format.selected_unavailable", locale = locale.as_str()).into_owned(),
+                                details: String::new(),
+                            },
                         ));
                         break;
                     }
@@ -322,14 +306,14 @@ where
                             duration,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_locale: input.link_is_visible.then_some(locale),
+                            link_label: target.link_label(input.link_is_visible, &link),
                         }),
                         self.messenger.as_ref(),
                         EditTarget::ChatMessage {
                             chat_id: input.chat_id,
                             message_id: progress_message_id,
                         },
-                        input.chat_cfg.locale().as_str(),
+                        locale.as_str(),
                         input.base_text,
                     )
                     .await
@@ -337,9 +321,9 @@ where
                         Ok(val) => val,
                         Err(err) => {
                             error!(err = %self.error_formatter.format(&err), "Send error");
-                            failed_media.push(FailedMedia::new(
-                                &media,
-                                Failure::send(&err, locale.as_str(), &self.error_formatter, playlist_len == 1),
+                            failed_media.push(progress::FailedMedia::new(
+                                media,
+                                progress::send_error(&err, locale.as_str(), &self.error_formatter, playlist_len == 1),
                             ));
                             if current_execution_outcome().is_some_and(|outcome| outcome.is_uncertain()) {
                                 break;
@@ -378,23 +362,29 @@ where
                 }
 
                 downloaded_playlist.sort_by_key(|item| item.playlist_index);
-                let report = PlaylistReport::new(failed_media, playlist_len, &downloaded_playlist);
                 let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: (playlist_len == 1).then_some(progress_message_id),
-                        playlist: downloaded_playlist,
-                        link_locale: input.link_is_visible.then_some(locale),
-                        caption: input.base_text.map(ToOwned::to_owned),
+                        playlist: &downloaded_playlist,
+                        link_label,
+                        caption: input.base_text,
                     })
                     .await;
                 if let Err(err) = &result {
                     error!(err = %self.error_formatter.format(err), "Send playlist error");
                 }
-                if let Some(failure) = report.finish(result.as_ref().err(), locale.as_str(), &self.error_formatter) {
-                    let text = failure.render(link_unless_in_base, input.base_text);
+                if let Some(message) = progress::playlist_error(
+                    failed_media,
+                    playlist_len,
+                    &downloaded_playlist,
+                    result.as_ref().err(),
+                    locale.as_str(),
+                    &self.error_formatter,
+                ) {
+                    let text = message.render(link_unless_in_base, input.base_text);
                     if let Err(err) = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
@@ -426,10 +416,10 @@ where
             }
             Err(err) => {
                 error!(err = %self.error_formatter.format(&err), "Get error");
-                let text = Failure::info(
+                let text = progress::info_error(
                     &err,
                     "download.error_get_info",
-                    self.cfg.yt_dlp.max_file_size,
+                    max_file_size,
                     locale.as_str(),
                     &self.error_formatter,
                 )
@@ -503,7 +493,7 @@ where
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: None,
-                        playlist: playlist
+                        playlist: &playlist
                             .into_iter()
                             .enumerate()
                             .map(|(index, media)| MediaInPlaylist {
@@ -512,8 +502,8 @@ where
                                 playlist_index: index.try_into().unwrap(),
                                 webpage_url: None,
                             })
-                            .collect(),
-                        link_locale: None,
+                            .collect::<Vec<_>>(),
+                        link_label: None,
                         caption: None,
                     })
                     .await

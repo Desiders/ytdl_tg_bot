@@ -390,14 +390,14 @@ impl MessengerPort for RecordingMessenger {
         self.0.event("final command send");
         Ok(SentMessage { message_id: 42 })
     }
-    async fn send_video_group(&self, request: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_video_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if request.items.is_empty() {
             return Ok(None);
         }
         self.0.event("final command send");
         Ok(Some(SentMessage { message_id: 42 }))
     }
-    async fn send_audio_group(&self, request: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_audio_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if request.items.is_empty() {
             return Ok(None);
         }
@@ -449,7 +449,7 @@ impl MessengerPort for RecordingMessenger {
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         self.edit_media("photo", &request.target, request.remote_id, request.caption, request.description)
     }
-    async fn send_photo_group(&self, request: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_photo_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if request.items.is_empty() {
             return Ok(None);
         }
@@ -711,7 +711,8 @@ impl Fixture {
             chat_id: 1,
             message_id: 1,
             url: &self.url,
-            link_locale: None,
+            link_is_visible: false,
+            link_label: "Link",
             sections: None,
             audio_language: &language,
             overwrite_cache: false,

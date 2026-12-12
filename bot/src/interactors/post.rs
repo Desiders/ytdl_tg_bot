@@ -11,16 +11,15 @@ use url::Url;
 
 use crate::{
     entities::{DownloadJob, JobTarget},
-    handlers_utils::{failure::Failure, progress},
+    handlers_utils::progress,
     interactors::Interactor,
     services::{
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, SentMessage, TextFormat},
         node_router::{get_media_info, NodeRouter},
     },
-    utils::{truncate_text, ErrorFormatter, CAPTION_UNITS},
+    utils::{truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
 };
 
-const BODY_UNITS: usize = 4_096;
 const POST_INFO_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Display<Messenger> {
@@ -149,10 +148,10 @@ where
             error!(err = %formatted, "Display post text error");
             if !input.has_media {
                 if !job.quiet {
-                    let text = Failure::new(
-                        t!("download.error_send_message", locale = job.chat_cfg.locale().as_str()).into_owned(),
-                        formatted.to_string(),
-                    )
+                    let text = progress::ErrorMessage {
+                        reason: t!("download.error_send_message", locale = job.chat_cfg.locale().as_str()).into_owned(),
+                        details: formatted.to_string(),
+                    }
                     .render(Some(url), None);
                     match &job.target {
                         JobTarget::Command { chat_id, message_id } => {

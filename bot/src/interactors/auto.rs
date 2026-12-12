@@ -10,7 +10,6 @@ use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range, Sections},
     interactors::Interactor,
-    locale::Locale,
     services::{
         download::media,
         downloaded_media,
@@ -38,7 +37,8 @@ pub struct FulfillCtx<'a> {
     pub chat_id: i64,
     pub message_id: i64,
     pub url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_is_visible: bool,
+    pub link_label: &'a str,
     pub sections: Option<&'a Sections>,
     pub audio_language: &'a Language,
     pub overwrite_cache: bool,
@@ -95,7 +95,7 @@ where
                         edit_message_id: None,
                         id: &file_id,
                         webpage_url: Some(ctx.url),
-                        link_locale: ctx.link_locale,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
                     })
@@ -139,7 +139,7 @@ where
                             duration,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_locale: ctx.link_locale,
+                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                         })
                         .await
                     {
@@ -189,8 +189,8 @@ where
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
-                        playlist: downloaded_playlist,
-                        link_locale: ctx.link_locale,
+                        playlist: &downloaded_playlist,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                     })
                     .await
@@ -252,7 +252,7 @@ where
                         edit_message_id: None,
                         id: &file_id,
                         webpage_url: Some(ctx.url),
-                        link_locale: ctx.link_locale,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
                     })
@@ -282,7 +282,7 @@ where
                             photo_url,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_locale: ctx.link_locale,
+                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                         })
                         .await
                     {
@@ -329,8 +329,8 @@ where
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
-                        playlist: downloaded_playlist,
-                        link_locale: ctx.link_locale,
+                        playlist: &downloaded_playlist,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                     })
                     .await
@@ -386,7 +386,8 @@ pub struct AutoQuietInput<'a> {
     pub chat_id: i64,
     pub params: &'a Params,
     pub url: &'a Url,
-    pub link_locale: Option<Locale>,
+    pub link_is_visible: bool,
+    pub link_label: &'a str,
     pub video_preferences: VideoPreferences,
 }
 
@@ -431,7 +432,8 @@ where
             chat_id: input.chat_id,
             message_id: input.message_id,
             url: input.url,
-            link_locale: input.link_locale,
+            link_is_visible: input.link_is_visible,
+            link_label: input.link_label,
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,

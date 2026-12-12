@@ -1,17 +1,30 @@
-use std::future::Future;
+use std::{fmt::Write as _, future::Future};
 
+use proto::{
+    AUTHENTICATION_REQUIRED, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
+    LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
+};
 use rust_i18n::t;
 use serde::Deserialize;
-use telers::utils::text::{html_quote, html_text_link};
+use telers::utils::text::{html_expandable_blockquote, html_quote, html_text_link};
+use tonic::{Code, Status};
 use url::Url;
 
 use crate::{
-    services::messenger::{
-        AnswerInlineErrorRequest, DeleteMessageRequest, EditTarget, EditTextRequest, MessengerError, MessengerPort, SendTextRequest,
-        SentMessage, TextFormat,
+    entities::{Media, MediaInPlaylist, ParseRangeError},
+    services::{
+        download::media::DownloadMediaErrorKind,
+        get_media::{GetInfoErrorKind, GetMediaByURLErrorKind, SkippedMedia},
+        messenger::{
+            AnswerInlineErrorRequest, DeleteMessageRequest, EditTarget, EditTextRequest, MessengerError, MessengerPort, SendTextRequest,
+            SentMessage, TextFormat,
+        },
+        node_router::{DownloadErrorKind, GetMediaInfoErrorKind},
     },
-    utils::prefixed,
+    utils::{prefixed, truncate_text, ErrorFormatter, BODY_UNITS},
 };
+
+const MAX_URL_UNITS: usize = 3_500;
 
 /// Optional edits cannot delay the operation or outlive its final result.
 pub async fn with_optional_updates<T>(operation: impl Future<Output = T>, updates: impl Future<Output = ()>) -> T {
@@ -103,6 +116,249 @@ pub async fn is_sending(
             clear_inline_keyboard: false,
         })
         .await
+}
+
+pub fn range_error(err: &ParseRangeError, locale: &str) -> String {
+    let key = match err {
+        ParseRangeError::ZeroStep => "download.zero_step",
+        ParseRangeError::InvalidNumber(_) | ParseRangeError::InvalidFormat => "download.error_parse_range",
+    };
+    t!(key, locale = locale).into_owned()
+}
+
+#[derive(Clone)]
+pub struct ErrorMessage {
+    pub reason: String,
+    pub details: String,
+}
+
+impl ErrorMessage {
+    /// Keep HTML intact by budgeting the visible text before escaping it.
+    pub fn render(&self, url: Option<&Url>, base: Option<&str>) -> String {
+        let reserved =
+            url.map_or(0, |url| url.as_str().len().min(MAX_URL_UNITS) + 2) + base.map_or(0, |text| text.encode_utf16().count() + 2);
+        let budget = BODY_UNITS.saturating_sub(reserved);
+        let reason = truncate_text(&self.reason, budget);
+        let remaining = budget.saturating_sub(reason.encode_utf16().count() + 1);
+        let mut text = html_quote(&reason);
+        if !self.details.is_empty() && remaining > 1 {
+            let details = truncate_text(&self.details, remaining);
+            text.push('\n');
+            text.push_str(&html_expandable_blockquote(html_quote(details)));
+        }
+        text
+    }
+}
+
+fn size_limit(bytes: u64, locale: &str) -> String {
+    t!("download.limit", locale = locale, limit = bytes.div_ceil(1_000_000)).into_owned()
+}
+
+fn rpc_reason(status: &Status, limit: u64, locale: &str) -> Option<String> {
+    let key = match (status.code(), status.message()) {
+        (Code::InvalidArgument, FILE_TOO_LARGE | NO_FORMATS_FIT) => {
+            let bytes = status
+                .metadata()
+                .get(FILE_SIZE_LIMIT_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(limit);
+            return Some(size_limit(bytes, locale));
+        }
+        (Code::Aborted, AUTHENTICATION_REQUIRED) => "download.auth",
+        (Code::Aborted, GEO_RESTRICTED) => "download.geo",
+        (Code::NotFound, FORMAT_UNAVAILABLE) => "format.unavailable",
+        (Code::InvalidArgument, LIVESTREAM_UNSUPPORTED) => "download.live",
+        (Code::DeadlineExceeded, _) | (Code::Internal, DOWNLOAD_TIMEOUT) => "download.timeout",
+        _ => return None,
+    };
+    Some(t!(key, locale = locale).into_owned())
+}
+
+pub fn info_reason(err: &GetMediaInfoErrorKind, limit: u64, locale: &str) -> Option<String> {
+    match err {
+        GetMediaInfoErrorKind::Rpc(status) => rpc_reason(status, limit, locale),
+        GetMediaInfoErrorKind::NodeUnavailable => Some(t!("download.busy", locale = locale).into_owned()),
+        GetMediaInfoErrorKind::Metadata(_) => None,
+    }
+}
+
+pub fn info_error(err: &GetMediaByURLErrorKind, fallback: &str, limit: u64, locale: &str, formatter: &ErrorFormatter) -> ErrorMessage {
+    let reason = match err {
+        GetMediaByURLErrorKind::TooLarge(bytes) => Some(size_limit(*bytes, locale)),
+        GetMediaByURLErrorKind::NodeUnavailable => Some(t!("download.busy", locale = locale).into_owned()),
+        GetMediaByURLErrorKind::GetInfo(GetInfoErrorKind::Client(err)) => info_reason(err, limit, locale),
+        GetMediaByURLErrorKind::Database(_) => {
+            return ErrorMessage {
+                reason: t!(fallback, locale = locale).into_owned(),
+                details: String::new(),
+            }
+        }
+        _ => None,
+    };
+    ErrorMessage {
+        reason: reason.unwrap_or_else(|| t!(fallback, locale = locale).into_owned()),
+        details: formatter.format(err).into_owned(),
+    }
+}
+
+pub fn download_error(
+    errors: &[DownloadErrorKind],
+    fatal: Option<&DownloadMediaErrorKind>,
+    limit: u64,
+    locale: &str,
+    formatter: &ErrorFormatter,
+) -> ErrorMessage {
+    let mut details = Vec::new();
+    let mut reasons = Vec::new();
+    let last = match fatal {
+        Some(DownloadMediaErrorKind::Download(err)) => Some(err),
+        _ => None,
+    };
+    for error in errors.iter().chain(last) {
+        let reason = match error {
+            DownloadErrorKind::Rpc(status) => rpc_reason(status, limit, locale),
+            DownloadErrorKind::NodeUnavailable => Some(t!("download.busy", locale = locale).into_owned()),
+            DownloadErrorKind::MediaTimeout => Some(t!("download.timeout", locale = locale).into_owned()),
+            DownloadErrorKind::InvalidStream | DownloadErrorKind::ExecutionUncertain => {
+                Some(t!("download.execution_unknown", locale = locale).into_owned())
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        let detail = formatter.format(error).into_owned();
+        if !details.contains(&detail) {
+            details.push(detail);
+        }
+    }
+    if let Some(error) = fatal.filter(|_| last.is_none()) {
+        details.push(formatter.format(error).into_owned());
+    }
+    if reasons.is_empty() {
+        reasons.push(t!("progress.error_downloading", locale = locale).into_owned());
+    }
+    if fatal.is_none() && errors.len() > 1 {
+        details.insert(0, t!("download.candidates", locale = locale, count = errors.len()).into_owned());
+    }
+    ErrorMessage {
+        reason: reasons.join(" "),
+        details: details.join("\n"),
+    }
+}
+
+pub fn send_error(err: &MessengerError, locale: &str, formatter: &ErrorFormatter, upload: bool) -> ErrorMessage {
+    let mut reason = match err {
+        MessengerError::RetryAfter(seconds) => t!("download.flood", locale = locale, seconds = seconds).into_owned(),
+        _ => t!("download.error_send_media", locale = locale).into_owned(),
+    };
+    if upload {
+        reason.push(' ');
+        reason.push_str(&t!("download.upload_failed_resend", locale = locale));
+    }
+    ErrorMessage {
+        reason,
+        details: formatter.format(err).into_owned(),
+    }
+}
+
+pub struct FailedMedia {
+    playlist_index: i16,
+    webpage_url: Option<Url>,
+    error: ErrorMessage,
+}
+
+impl FailedMedia {
+    pub fn new(media: Media, error: ErrorMessage) -> Self {
+        Self {
+            playlist_index: media.playlist_index,
+            webpage_url: Some(media.webpage_url),
+            error,
+        }
+    }
+}
+
+pub fn skipped_media(items: Vec<SkippedMedia>, limit: u64, locale: &str, formatter: &ErrorFormatter) -> Vec<FailedMedia> {
+    items
+        .into_iter()
+        .map(|item| FailedMedia {
+            playlist_index: item.playlist_index,
+            webpage_url: Some(item.webpage_url),
+            error: info_error(&item.error, "download.error_get_info", limit, locale, formatter),
+        })
+        .collect()
+}
+
+pub fn playlist_error(
+    mut failed: Vec<FailedMedia>,
+    total: usize,
+    playlist: &[MediaInPlaylist],
+    err: Option<&MessengerError>,
+    locale: &str,
+    formatter: &ErrorFormatter,
+) -> Option<ErrorMessage> {
+    let skipped = total.saturating_sub(playlist.len() + failed.len());
+    let mut add_failed = |items: &[MediaInPlaylist], err: &MessengerError| {
+        let message = send_error(err, locale, formatter, false);
+        failed.extend(items.iter().map(|item| FailedMedia {
+            playlist_index: item.playlist_index,
+            webpage_url: item.webpage_url.clone(),
+            error: message.clone(),
+        }));
+    };
+    let sent = match err {
+        Some(MessengerError::PartialGroup { sent, failures, .. }) => {
+            for (range, err) in failures {
+                add_failed(&playlist[range.clone()], err);
+            }
+            *sent
+        }
+        Some(err) => {
+            add_failed(playlist, err);
+            0
+        }
+        None => playlist.len(),
+    };
+    if failed.is_empty() {
+        return None;
+    }
+    if total == 1 {
+        return failed.pop().map(|item| item.error);
+    }
+    failed.sort_by_key(|item| item.playlist_index);
+    let mut summary = t!("download.delivered", locale = locale, sent = sent, total = total).into_owned();
+    let mut details = String::new();
+    let mut groups: Vec<(&str, Vec<String>)> = vec![];
+    let mut diagnostics = Vec::new();
+    for item in &failed {
+        let number = format!("#{}", item.playlist_index);
+        let reason = item.error.reason.as_str();
+        if let Some((_, indices)) = groups.iter_mut().find(|(text, _)| *text == reason) {
+            indices.push(number);
+        } else {
+            groups.push((reason, vec![number]));
+        }
+        if let Some(url) = &item.webpage_url {
+            let _ = writeln!(details, "{}. {url}", item.playlist_index);
+        }
+        if !item.error.details.is_empty() && !diagnostics.contains(&item.error.details.as_str()) {
+            diagnostics.push(item.error.details.as_str());
+        }
+    }
+    for (reason, indices) in groups {
+        let _ = write!(summary, "\n{} — {reason}", indices.join(", "));
+    }
+    if skipped > 0 {
+        let _ = write!(summary, "\n{}", t!("download.skipped", locale = locale, count = skipped));
+    }
+    details.push_str(&diagnostics.join("\n"));
+    Some(ErrorMessage {
+        reason: summary,
+        details: details.trim_end().to_owned(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -226,7 +482,9 @@ pub async fn is_downloading_with_progress_in_chosen_inline(
 
 fn link_text(url: &Url, format: Option<TextFormat>) -> String {
     match format {
-        Some(TextFormat::Html) if url.as_str().len() > 3500 => html_text_link(url.host_str().unwrap_or("…"), html_quote(url.as_str())),
+        Some(TextFormat::Html) if url.as_str().len() > MAX_URL_UNITS => {
+            html_text_link(url.host_str().unwrap_or("…"), html_quote(url.as_str()))
+        }
         Some(TextFormat::Html) => html_quote(url.as_str()),
         None => url.to_string(),
     }
@@ -305,5 +563,59 @@ mod tests {
         progress["total_bytes_estimate"] = serde_json::Value::Null;
         assert!(progress_line(&progress.to_string(), "en").starts_with("7.8 MB · 2.1 MB/s\n"));
         assert!(progress_line("42% at 2MiB/s", "ru").contains("42% at 2MiB/s"));
+    }
+    #[test]
+    fn album_maps_failed_batches_to_original_indices_and_bounds_escaped_details() {
+        let url = Url::parse("https://example.test/album").unwrap();
+        let ready = [1, 2, 4, 5, 6, 8, 9, 10].map(|playlist_index| MediaInPlaylist {
+            file_id: String::new(),
+            description: None,
+            playlist_index,
+            webpage_url: Some(url.clone()),
+        });
+        let failed = [3, 7]
+            .into_iter()
+            .map(|index| FailedMedia {
+                playlist_index: index,
+                webpage_url: Some(url.clone()),
+                error: ErrorMessage {
+                    reason: size_limit(50_000_000, "ru"),
+                    details: String::new(),
+                },
+            })
+            .collect();
+        let err = MessengerError::PartialGroup {
+            sent: 6,
+            total: 8,
+            failures: vec![(6..8, MessengerError::new("Synthetic <error> & 🤖".repeat(900)))],
+        };
+        let report = playlist_error(failed, 10, &ready, Some(&err), "ru", &ErrorFormatter::new("TOKEN")).unwrap();
+        let html = report.render(Some(&url), None);
+        assert!(html.contains(t!("download.delivered", locale = "ru", sent = 6, total = 10).as_ref()));
+        assert!(html.contains("#3, #7 — "));
+        assert!(html.contains("#9, #10 — "));
+        assert_eq!(html.matches("<blockquote expandable>").count(), 1);
+        assert!(html.contains("&lt;error&gt; &amp; 🤖"));
+        assert!(html.ends_with("…</blockquote>"));
+        let visible = html
+            .replace("<blockquote expandable>", "")
+            .replace("</blockquote>", "")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        assert!(visible.encode_utf16().count() + 2 + url.as_str().len() <= 4096);
+    }
+
+    #[test]
+    fn repeated_candidate_failures_use_the_node_limit_and_one_diagnostic() {
+        let mut status = Status::invalid_argument(FILE_TOO_LARGE);
+        status.metadata_mut().insert(FILE_SIZE_LIMIT_HEADER, "25000000".parse().unwrap());
+        let errors = [DownloadErrorKind::Rpc(status.clone()), DownloadErrorKind::Rpc(status)];
+        let failure = download_error(&errors, None, 50_000_000, "en", &ErrorFormatter::new("TOKEN"));
+        assert_eq!(failure.reason, size_limit(25_000_000, "en"));
+        assert_eq!(failure.details.matches(FILE_TOO_LARGE).count(), 1);
+        assert!(failure
+            .details
+            .contains(t!("download.candidates", locale = "en", count = 2).as_ref()));
     }
 }

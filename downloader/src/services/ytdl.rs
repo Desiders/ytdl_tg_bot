@@ -5,7 +5,7 @@ use crate::{
 };
 use proto::{
     downloader::{VideoCodec, VideoContainer, VideoPreferences},
-    FORMAT_UNAVAILABLE,
+    AUTHENTICATION_REQUIRED, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
 };
 
 use serde::de::DeserializeOwned;
@@ -113,7 +113,7 @@ pub enum DownloadErrorKind {
     Ndjson(#[from] ParseJsonErrorKind),
     #[error("Yt-dlp requires a different node context: {0}")]
     Retryable(RetryableYtdlpError),
-    #[error("{}", proto::FILE_TOO_LARGE)]
+    #[error("{FILE_TOO_LARGE}")]
     FileTooLarge,
     #[error("IO error: {0}")]
     Io(#[from] io::Error),
@@ -121,9 +121,9 @@ pub enum DownloadErrorKind {
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum RetryableYtdlpError {
-    #[error("{}", proto::AUTHENTICATION_REQUIRED)]
+    #[error("{AUTHENTICATION_REQUIRED}")]
     AuthenticationRequired,
-    #[error("{}", proto::GEO_RESTRICTED)]
+    #[error("{GEO_RESTRICTED}")]
     GeoRestricted,
 }
 

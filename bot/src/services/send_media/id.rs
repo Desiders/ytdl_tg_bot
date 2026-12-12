@@ -1,10 +1,9 @@
 use crate::{
     entities::MediaInPlaylist,
     interactors::Interactor,
-    locale::Locale,
     services::messenger::{
-        DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MediaGroupItem, MessengerError, MessengerPort, SendMediaByIdRequest,
-        SendMediaGroupRequest, SentMessage,
+        DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest,
+        SentMessage,
     },
 };
 
@@ -17,25 +16,25 @@ pub struct SendMediaInput<'a> {
     pub edit_message_id: Option<i64>,
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
     pub description: Option<&'a str>,
     pub caption: Option<&'a str>,
 }
 
-pub struct SendPlaylistInput {
+pub struct SendPlaylistInput<'a> {
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
     pub edit_message_id: Option<i64>,
-    pub playlist: Vec<MediaInPlaylist>,
-    pub link_locale: Option<Locale>,
-    pub caption: Option<String>,
+    pub playlist: &'a [MediaInPlaylist],
+    pub link_label: Option<&'a str>,
+    pub caption: Option<&'a str>,
 }
 
 pub struct EditMediaInput<'a> {
     pub inline_message_id: &'a str,
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_locale: Option<Locale>,
+    pub link_label: Option<&'a str>,
     pub description: Option<&'a str>,
 }
 
@@ -68,7 +67,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_locale: input.link_locale,
+                    link_label: input.link_label,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -86,7 +85,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: input.caption,
             })
@@ -144,7 +143,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_locale: input.link_locale,
+                    link_label: input.link_label,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -162,7 +161,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: input.caption,
             })
@@ -197,7 +196,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_locale: input.link_locale,
+                    link_label: input.link_label,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -210,7 +209,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: input.caption,
             })
@@ -244,7 +243,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: None,
             })
@@ -289,7 +288,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: None,
             })
@@ -312,7 +311,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_locale: input.link_locale,
+                link_label: input.link_label,
                 description: input.description,
                 caption: None,
             })
@@ -331,18 +330,18 @@ impl<Messenger> SendVideoPlaylist<Messenger> {
     }
 }
 
-impl<Messenger> Interactor<SendPlaylistInput> for &SendVideoPlaylist<Messenger>
+impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendVideoPlaylist<Messenger>
 where
     Messenger: MessengerPort,
 {
     type Output = Option<SentMessage>;
     type Err = MessengerError;
 
-    async fn execute(self, input: SendPlaylistInput) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: SendPlaylistInput<'_>) -> Result<Self::Output, Self::Err> {
         if input.playlist.is_empty() {
             return Ok(None);
         }
-        if let [item] = input.playlist.as_slice() {
+        if let [item] = input.playlist {
             if input.edit_message_id.is_some() {
                 return SendVideo::new(Arc::clone(&self.messenger))
                     .execute(SendMediaInput {
@@ -351,9 +350,9 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_locale: input.link_locale,
+                        link_label: input.link_label,
                         description: item.description.as_deref(),
-                        caption: input.caption.as_deref(),
+                        caption: input.caption,
                     })
                     .await
                     .map(Some);
@@ -363,16 +362,8 @@ where
             .send_video_group(SendMediaGroupRequest {
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
-                items: input
-                    .playlist
-                    .into_iter()
-                    .map(|item| MediaGroupItem {
-                        remote_id: item.file_id.into(),
-                        webpage_url: item.webpage_url,
-                        description: item.description,
-                    })
-                    .collect(),
-                link_locale: input.link_locale,
+                items: input.playlist,
+                link_label: input.link_label,
                 caption: input.caption,
             })
             .await
@@ -401,18 +392,18 @@ impl<Messenger> SendPhotoPlaylist<Messenger> {
     }
 }
 
-impl<Messenger> Interactor<SendPlaylistInput> for &SendAudioPlaylist<Messenger>
+impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendAudioPlaylist<Messenger>
 where
     Messenger: MessengerPort,
 {
     type Output = Option<SentMessage>;
     type Err = MessengerError;
 
-    async fn execute(self, input: SendPlaylistInput) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: SendPlaylistInput<'_>) -> Result<Self::Output, Self::Err> {
         if input.playlist.is_empty() {
             return Ok(None);
         }
-        if let [item] = input.playlist.as_slice() {
+        if let [item] = input.playlist {
             if input.edit_message_id.is_some() {
                 return SendAudio::new(Arc::clone(&self.messenger))
                     .execute(SendMediaInput {
@@ -421,9 +412,9 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_locale: input.link_locale,
+                        link_label: input.link_label,
                         description: item.description.as_deref(),
-                        caption: input.caption.as_deref(),
+                        caption: input.caption,
                     })
                     .await
                     .map(Some);
@@ -433,34 +424,26 @@ where
             .send_audio_group(SendMediaGroupRequest {
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
-                items: input
-                    .playlist
-                    .into_iter()
-                    .map(|item| MediaGroupItem {
-                        remote_id: item.file_id.into(),
-                        webpage_url: item.webpage_url,
-                        description: item.description,
-                    })
-                    .collect(),
-                link_locale: input.link_locale,
+                items: input.playlist,
+                link_label: input.link_label,
                 caption: input.caption,
             })
             .await
     }
 }
 
-impl<Messenger> Interactor<SendPlaylistInput> for &SendPhotoPlaylist<Messenger>
+impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendPhotoPlaylist<Messenger>
 where
     Messenger: MessengerPort,
 {
     type Output = Option<SentMessage>;
     type Err = MessengerError;
 
-    async fn execute(self, input: SendPlaylistInput) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: SendPlaylistInput<'_>) -> Result<Self::Output, Self::Err> {
         if input.playlist.is_empty() {
             return Ok(None);
         }
-        if let [item] = input.playlist.as_slice() {
+        if let [item] = input.playlist {
             if input.edit_message_id.is_some() {
                 return SendPhoto::new(Arc::clone(&self.messenger))
                     .execute(SendMediaInput {
@@ -469,9 +452,9 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_locale: input.link_locale,
+                        link_label: input.link_label,
                         description: item.description.as_deref(),
-                        caption: input.caption.as_deref(),
+                        caption: input.caption,
                     })
                     .await
                     .map(Some);
@@ -481,16 +464,8 @@ where
             .send_photo_group(SendMediaGroupRequest {
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
-                items: input
-                    .playlist
-                    .into_iter()
-                    .map(|item| MediaGroupItem {
-                        remote_id: item.file_id.into(),
-                        webpage_url: item.webpage_url,
-                        description: item.description,
-                    })
-                    .collect(),
-                link_locale: input.link_locale,
+                items: input.playlist,
+                link_label: input.link_label,
                 caption: input.caption,
             })
             .await
