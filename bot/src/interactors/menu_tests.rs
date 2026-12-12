@@ -1280,7 +1280,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
             .iter()
             .rfind(|event| event.starts_with("edit rich "))
             .unwrap(),
-        "edit rich Preparing download..."
+        "edit rich Preparing the file..."
     );
     let job = fixture
         .queue
@@ -1361,7 +1361,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .lock()
         .unwrap()
         .iter()
-        .any(|event| event == "edit rich Preparing download..."));
+        .any(|event| event == "edit rich Preparing the file..."));
     assert_eq!(last_event(), "ephemeral delete -7:1:2");
     let group_job = fixture
         .queue
