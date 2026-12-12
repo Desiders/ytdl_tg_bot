@@ -310,7 +310,7 @@ New messenger bots should be separate applications, not modes inside the Telegra
 - Every admitted downloader RPC has a hard 360-second total bound across external execution, postprocessing, and streaming. Progress and direct-download file growth are reported to the bot but never reset this bound. Process groups are terminated on timeout or cancellation. A playlist may exceed six minutes because each item has its own deadline.
 - Thumbnail embedding uses the existing Lofty blocking task. It cannot be cancelled once started, so it retains the semaphore permit until it exits, even after RPC cancellation. The remote process lifetime bound applies to external media processes, not a stuck blocking filesystem/tag rewrite.
 - Bot download progress ends when `Meta` makes the upload session available, not when all bytes have streamed. Inline uploads must be able to consume the bounded media channel before byte forwarding finishes. Thumbnail streams close before media-byte forwarding can block.
-- `DownloadRequest.structured_progress` opts into JSON progress fields for localization. Older requests use the human-readable template. Changes to speed or ETA alone do not count as progress.
+- `DownloadRequest.structured_progress` opts into JSON progress fields. Localize the download and playlist headings. Keep the numbers below them in one line with decimal points, MB, MB/s, and ETA in seconds for every language. Older requests use the human-readable template. Changes to speed or ETA alone do not count as progress.
 - Honors `max_file_size` from the request, capped by the node's own `[yt_dlp].max_file_size`. Mixed playlists include oversized items separately with the effective limit. Size errors carry that limit in gRPC metadata.
 
 ## Current Download Flow

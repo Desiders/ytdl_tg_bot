@@ -372,44 +372,34 @@ struct DownloadProgress {
     eta: Option<u64>,
 }
 
-fn megabytes(bytes: f64, locale: &str) -> String {
-    let value = format!("{:.1}", bytes / 1_000_000.0);
-    match locale {
-        "ru" | "uk" | "es" | "pt" | "id" | "vi" => value.replace('.', ","),
-        "ar" | "fa" => value.replace('.', "٫"),
-        _ => value,
-    }
+fn megabytes(bytes: f64) -> String {
+    format!("{:.1}", bytes / 1_000_000.0)
 }
 
-fn progress_line(progress: &str, locale: &str) -> String {
+fn progress_line(progress: &str) -> String {
     let Ok(data) = serde_json::from_str::<DownloadProgress>(progress) else {
         // Older nodes send a human-readable yt-dlp progress line.
-        return t!("progress.media_progress", locale = locale, progress = progress).into_owned();
+        return progress.to_owned();
     };
     let mut fields = vec![];
     if let Some(done) = data.downloaded_bytes {
-        let amount = megabytes(done, locale);
-        let unit = t!("units.mb", locale = locale);
+        let amount = megabytes(done);
         if let Some(total) = data.total_bytes.or(data.total_bytes_estimate).filter(|total| *total > 0.0) {
             let percent = (100.0 * done / total).clamp(0.0, 100.0);
             let approx = if data.total_bytes.is_some() { "" } else { "≈" };
             fields.push(format!("{percent:.0}%"));
-            fields.push(format!("{amount} / {approx}{} {unit}", megabytes(total, locale)));
+            fields.push(format!("{amount} / {approx}{} MB", megabytes(total)));
         } else {
-            fields.push(format!("{amount} {unit}"));
+            fields.push(format!("{amount} MB"));
         }
     }
     if let Some(speed) = data.speed.filter(|speed| *speed > 0.0) {
-        fields.push(t!("units.speed", locale = locale, value = megabytes(speed, locale)).into_owned());
+        fields.push(format!("{} MB/s", megabytes(speed)));
     }
-    let mut text = fields.join(" · ");
     if let Some(seconds) = data.eta.filter(|seconds| *seconds > 0) {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&t!("units.remaining", locale = locale, seconds = seconds));
+        fields.push(format!("ETA {seconds}s"));
     }
-    text
+    fields.join(" · ")
 }
 
 pub struct PlaylistItem<'a> {
@@ -446,7 +436,7 @@ pub async fn is_downloading_with_progress(
         t!("progress.downloading", locale = locale).into_owned()
     };
     // With a base text the message is HTML, so escape the dynamic progress value.
-    let progress = progress_line(&progress, locale);
+    let progress = progress_line(&progress);
     let progress_line = if base.is_some() { html_quote(&progress) } else { progress };
     let text = prefixed(base, &format!("{header}\n\n{progress_line}"));
     messenger
@@ -468,7 +458,7 @@ pub async fn is_downloading_with_progress_in_chosen_inline(
     locale: &str,
 ) -> Result<(), MessengerError> {
     let header = t!("progress.downloading", locale = locale);
-    let progress_line = progress_line(&progress, locale);
+    let progress_line = progress_line(&progress);
     let text = format!("{header}\n\n{progress_line}");
     messenger
         .edit_text(EditTextRequest {
@@ -557,15 +547,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_localizes_estimates_and_handles_unknown_totals_and_legacy_nodes() {
+    fn progress_shows_estimated_and_unknown_totals_and_preserves_legacy_lines() {
         let mut progress =
             serde_json::json!({"downloaded_bytes": 7_800_000, "total_bytes_estimate": 18_500_000, "speed": 2_100_000, "eta": 5});
-        let line = progress_line(&progress.to_string(), "ru");
-        assert!(line.starts_with("42% · 7,8 / ≈18,5 МБ · 2,1 МБ/с\n"));
+        assert_eq!(progress_line(&progress.to_string()), "42% · 7.8 / ≈18.5 MB · 2.1 MB/s · ETA 5s");
         progress["total_bytes_estimate"] = serde_json::Value::Null;
-        assert!(progress_line(&progress.to_string(), "en").starts_with("7.8 MB · 2.1 MB/s\n"));
-        assert!(progress_line("42% at 2MiB/s", "ru").contains("42% at 2MiB/s"));
+        assert_eq!(progress_line(&progress.to_string()), "7.8 MB · 2.1 MB/s · ETA 5s");
+        assert_eq!(progress_line("42% at 2MiB/s"), "42% at 2MiB/s");
     }
+
     #[test]
     fn album_maps_failed_batches_to_original_indices_and_bounds_escaped_details() {
         let url = Url::parse("https://example.test/album").unwrap();
