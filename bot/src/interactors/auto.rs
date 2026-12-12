@@ -532,6 +532,7 @@ async fn probe_video(
             audio_language,
             sections,
             overwrite_cache,
+            skip_slideshow: false,
             selected_media: None,
             video_preferences,
         })
@@ -563,6 +564,7 @@ async fn probe_audio(
             audio_language,
             sections,
             overwrite_cache,
+            skip_slideshow: true,
             selected_media: None,
             video_preferences: VideoPreferences::default(),
         })
@@ -590,6 +592,7 @@ async fn probe_photo(
             audio_language: &Language::default(),
             sections: None,
             overwrite_cache,
+            skip_slideshow: true,
             selected_media: None,
             video_preferences: VideoPreferences::default(),
         })
@@ -771,6 +774,7 @@ where
                         chat_cfg: input.chat_cfg,
                         link_is_visible: input.link_is_visible,
                         prefetched,
+                        skip_slideshow: false,
                         selected_media: None,
                         progress_message_id: None,
                         video_preferences: input.video_preferences,

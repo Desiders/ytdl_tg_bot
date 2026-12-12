@@ -214,6 +214,10 @@ fn parse_gallery_dl_posts(input: &[u8], request_url: &Url) -> Result<Vec<Gallery
     let Value::Array(events) = serde_json::from_slice(input)? else {
         return Err(ParseJsonErrorKind::UnexpectedRoot);
     };
+    posts_from_events(events, request_url)
+}
+
+fn posts_from_events(events: Vec<Value>, request_url: &Url) -> Result<Vec<GalleryDlPost>, ParseJsonErrorKind> {
     let mut posts: Vec<GalleryDlPost> = vec![];
     let mut current_metadata = None;
     for event in events {
@@ -359,22 +363,6 @@ fn is_selected_by_range(index: i16, range: &Range) -> bool {
     index >= range.start && index <= range.count && (index - range.start) % range.step.abs() == 0
 }
 
-// Only single posts whose extractors can supply a soundtrack warrant a gallery-dl fallback.
-pub fn supports_slideshow(url: &Url) -> bool {
-    let Some(host) = url.domain() else { return false };
-    let path = url.path();
-    if host == "tiktok.com" || host.ends_with(".tiktok.com") {
-        return matches!(host, "vm.tiktok.com" | "vt.tiktok.com")
-            || path.starts_with("/t/")
-            || path.contains("/photo/")
-            || path.contains("/video/");
-    }
-    if host == "instagram.com" || host.ends_with(".instagram.com") {
-        return path.contains("/p/") || path.starts_with("/share/");
-    }
-    host == "pin.it" || (host.starts_with("pinterest.") || host.contains(".pinterest.")) && path.starts_with("/pin/")
-}
-
 // A photo post is one video candidate. The photo playlist range must not truncate its slides.
 #[instrument(skip_all)]
 pub async fn get_slideshow(
@@ -384,78 +372,40 @@ pub async fn get_slideshow(
     cookie_path: Option<&Path>,
     video_height: Option<i64>,
 ) -> Result<Option<MediaWithFormat>, GetInfoErrorKind> {
+    // Request a second post to distinguish a collection from a single post, including short links.
     // Instagram omits audio by default. "merged" requests a direct URL even when DASH is available.
-    let options = ["--post-range", "1", "-o", "extractor.instagram.audio=merged"];
-    let output = run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
-    let Some(stdout) = output.stdout else {
-        return output
-            .logged_error
-            .map_or(Ok(None), |message| Err(GetInfoErrorKind::Extraction(message)));
-    };
-    let Ok([post]): Result<[_; 1], _> = parse_gallery_dl_posts(&stdout, url)?.try_into() else {
-        return Ok(None);
-    };
-    Ok(slideshow_media(url, post, video_height))
+    let options = [
+        "--post-range",
+        "1-2",
+        "--child-range",
+        "1-2",
+        "-o",
+        "extractor.instagram.audio=merged",
+    ];
+    let GalleryDlOutput { stdout, logged_error } =
+        run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
+    if let Some(message) = logged_error {
+        return Err(GetInfoErrorKind::Extraction(message));
+    }
+    let Some(stdout) = stdout else { return Ok(None) };
+    Ok(slideshow_media(url, serde_json::from_slice(&stdout)?, video_height))
 }
 
-fn slideshow_media(url: &Url, post: GalleryDlPost, video_height: Option<i64>) -> Option<MediaWithFormat> {
+fn slideshow_media(url: &Url, events: Value, video_height: Option<i64>) -> Option<MediaWithFormat> {
+    let Value::Array(events) = events else { return None };
+    // Reject collections, unresolved children and partial results, even after valid files.
+    let (directory, files) = events.split_first()?;
+    if directory[0] != 2 || files.iter().any(|file| file[0] != 3) {
+        return None;
+    }
+    let file_count = files.len();
+    let [post]: [_; 1] = posts_from_events(events, url).ok()?.try_into().ok()?;
+    if post.media.len() != file_count {
+        return None;
+    }
     let id = post.id?;
-    let first = post.media.first()?.metadata.as_ref()?;
-    let category = first["category"].as_str()?;
-    if first["count"].as_u64().is_some_and(|count| count != post.media.len() as u64) {
-        return None;
-    }
-
-    let mut images = vec![];
-    let mut audio = None;
-    for entry in &post.media {
-        let metadata = entry.metadata.as_ref()?;
-        if metadata["category"] != category {
-            return None;
-        }
-        // Pinterest merges the audio block into the pin, overwriting id and retaining audio_url on later photos.
-        if category == "pinterest" {
-            if metadata["story_id"].is_null() || metadata["story_id"] != first["story_id"] {
-                return None;
-            }
-            if entry.file_url.scheme() == "text" {
-                continue;
-            }
-        } else if entry.extract_post_id().as_ref() != Some(&id) {
-            return None;
-        }
-        if !matches!(entry.file_url.scheme(), "http" | "https") {
-            return None;
-        }
-        let is_audio = match category {
-            "tiktok" if metadata["post_type"] == "image" => match metadata["type"].as_str()? {
-                "image" => false,
-                "audio" => true,
-                _ => return None,
-            },
-            "instagram" if metadata["type"] != "post" || !metadata["video_url"].is_null() => return None,
-            "instagram" | "pinterest" if metadata["audio_url"] == entry.file_url.as_str() => true,
-            "instagram" if metadata["display_url"] == entry.file_url.as_str() => false,
-            "pinterest" if is_photo_extension(metadata["extension"].as_str()?) => false,
-            _ => return None,
-        };
-        if !is_audio {
-            images.push(entry.file_url.clone());
-        } else if audio.replace(entry).is_some() {
-            return None;
-        }
-    }
-
-    let audio = audio?;
+    let (images, audio) = slideshow_files(&id, &post.media)?;
     let metadata = audio.metadata.as_ref()?;
-    if images.is_empty()
-        || first
-            .pointer("/imagePost/images")
-            .and_then(Value::as_array)
-            .is_some_and(|all| all.len() != images.len())
-    {
-        return None;
-    }
     let duration = [
         metadata.pointer("/music/preciseDuration/preciseDuration"),
         metadata.get("audio_duration"),
@@ -493,6 +443,65 @@ fn slideshow_media(url: &Url, post: GalleryDlPost, video_height: Option<i64>) ->
         media.vcodec = Some("none".to_owned());
     }
     Some(media)
+}
+
+fn slideshow_files<'a>(id: &str, files: &'a [GalleryDlEntry]) -> Option<(Vec<Url>, &'a GalleryDlEntry)> {
+    let first = files.first()?.metadata.as_ref()?;
+    if first["count"].as_u64().is_some_and(|count| count != files.len() as u64) {
+        return None;
+    }
+
+    let mut images = vec![];
+    let mut audio = None;
+    for entry in files {
+        let metadata = entry.metadata.as_ref()?;
+        // File ids can change within one post, in particular when the extractor reaches its soundtrack.
+        if ["category", "story_id", "post_id"].iter().any(|key| metadata[*key] != first[*key]) {
+            return None;
+        }
+        if metadata["story_id"].is_null() && metadata["post_id"].is_null() && entry.extract_post_id().as_deref() != Some(id) {
+            return None;
+        }
+        if entry.file_url.scheme() == "text" {
+            continue;
+        }
+        if !matches!(entry.file_url.scheme(), "http" | "https")
+            || !metadata["video_url"].is_null()
+            || matches!(metadata["type"].as_str(), Some("video" | "cover" | "thumbnail"))
+            || metadata["post_type"] == "video"
+        {
+            return None;
+        }
+        // A track can have a cover, and subsequent images can inherit the track's type and URL.
+        let ext = entry.extract_extension();
+        let is_audio = if let Some(audio_url) = metadata["audio_url"].as_str() {
+            audio_url == entry.file_url.as_str()
+        } else {
+            metadata["type"] == "audio" || matches!(ext.as_deref(), Some("mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "wav"))
+        };
+        if is_audio {
+            if audio.replace(entry).is_some() {
+                return None;
+            }
+        } else if matches!(metadata["type"].as_str(), Some("image" | "photo"))
+            || metadata["display_url"] == entry.file_url.as_str()
+            || ext.as_deref().is_some_and(is_photo_extension)
+        {
+            images.push(entry.file_url.clone());
+        } else {
+            return None;
+        }
+    }
+
+    if images.is_empty()
+        || first
+            .pointer("/imagePost/images")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.len() != images.len())
+    {
+        return None;
+    }
+    Some((images, audio?))
 }
 
 #[instrument(skip_all)]
@@ -669,25 +678,54 @@ mod tests {
     use url::Url;
 
     #[test]
+    fn distinguishes_the_soundtrack_from_its_cover_and_later_photos() {
+        use serde_json::json;
+
+        let url = Url::parse("https://example.test/entry").unwrap();
+        let first = "https://cdn.example.test/b.jpg";
+        let second = "https://cdn.example.test/a.jpg";
+        let track = "https://cdn.example.test/track.mp3";
+        let instagram = json!([
+            [2, {"category":"instagram", "type":"post", "post_id":"post", "description":"Caption", "audio_duration":9}],
+            [3, first, {"display_url":first}],
+            [3, second, {"display_url":second}],
+            [3, track, {"audio_url":track, "display_url":"https://cdn.example.test/cover.jpg"}],
+        ]);
+        let pin = json!([
+            [2, {"category":"pinterest", "id":"post", "description":"Caption"}],
+            [3, first, {"story_id":"story", "extension":"jpg"}],
+            [3, track, {"story_id":"story", "id":"track", "audio_url":track, "duration":9}],
+            [3, second, {"story_id":"story", "id":"track", "type":"audio", "audio_url":track, "extension":"jpg"}],
+        ]);
+        for events in [instagram, pin] {
+            let media = super::slideshow_media(&url, events, Some(720)).unwrap();
+            assert_eq!(media.id, "post");
+            assert_eq!(media.direct_url.unwrap().as_str(), track);
+            assert_eq!(media.slideshow_images, [Url::parse(first).unwrap(), Url::parse(second).unwrap()]);
+        }
+    }
+
+    #[test]
     fn does_not_combine_mixed_or_incomplete_carousels_into_a_slideshow() {
         use serde_json::json;
 
         let url = Url::parse("https://example.test/p/post").unwrap();
-        let image = json!([3, "https://cdn.example.test/photo.jpg", {"display_url":"https://cdn.example.test/photo.jpg"}]);
-        let audio = json!([3, "https://cdn.example.test/track.mp3", {"audio_url":"https://cdn.example.test/track.mp3"}]);
-        let video = json!([3, "https://cdn.example.test/clip.mp4", {"video_url":"https://cdn.example.test/clip.mp4"}]);
-        let post = json!([2, {"category":"instagram", "post_id":"post", "type":"post", "audio_duration":6}]);
+        let image = json!([3, "https://cdn.example.test/photo.jpg", {}]);
+        let audio = json!([3, "https://cdn.example.test/track.mp3", {}]);
+        let video = json!([3, "https://cdn.example.test/clip.mp4", {}]);
+        let post = json!([2, {"post_id":"post"}]);
         for events in [
             json!([post, image]),
             json!([post, image, video, audio]),
             json!([post, image, audio, audio]),
-            json!([post, image, [3, audio[1], {"post_id":"other","audio_url":audio[1]}]]),
+            json!([post, [3, image[1], {"type":"cover"}], audio]),
+            json!([post, image, [3, audio[1], {"post_id":"other"}]]),
             json!([post, image, [3, "invalid", {}], audio]),
+            json!([post, image, audio, [-1, {"error":"Incomplete"}]]),
+            json!([post, image, audio, post, image]),
+            json!([[2, {"post_id":"post", "count":3}], image, audio]),
         ] {
-            let mut events = events;
-            events[0][1]["count"] = json!(events.as_array().unwrap().len() - 1);
-            let mut posts = super::parse_gallery_dl_posts(&serde_json::to_vec(&events).unwrap(), &url).unwrap();
-            assert!(super::slideshow_media(&url, posts.remove(0), Some(720)).is_none());
+            assert!(super::slideshow_media(&url, events, Some(720)).is_none());
         }
     }
 

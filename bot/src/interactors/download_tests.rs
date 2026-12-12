@@ -615,6 +615,7 @@ impl Fixture {
                     chat_cfg: &chat,
                     link_is_visible: false,
                     prefetched: Some(prefetched),
+                    skip_slideshow: false,
                     selected_media: None,
                     video_preferences: self.video_preferences,
                     progress_message_id: progress.map(|(message_id, _)| message_id),
@@ -663,6 +664,7 @@ impl Fixture {
             inline_message_id: "synthetic-inline",
             result_id: "synthetic-result",
             prefetched: Some(playlist(1)),
+            skip_slideshow: false,
             video_preferences: VideoPreferences::default(),
         };
         if audio {
@@ -1645,6 +1647,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         audio_language: &audio_language,
         sections: None,
         overwrite_cache: false,
+        skip_slideshow: false,
         selected_media: None,
         video_preferences,
     };

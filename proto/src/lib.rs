@@ -12,6 +12,8 @@ pub const SLIDESHOW_FORMAT_PREFIX: &str = "slideshow-";
 /// A selected native format disappeared before execution started.
 pub const FORMAT_UNAVAILABLE: &str = "Requested format is unavailable";
 pub const DOWNLOAD_TIMEOUT: &str = "Download exceeded emergency execution limit";
+pub const VIDEO_NOT_FOUND: &str = "No video stream found";
+pub const AUDIO_NOT_FOUND: &str = "No audio stream found";
 pub const LIVESTREAM_UNSUPPORTED: &str = "Livestream downloads are not supported";
 pub const FILE_SIZE_LIMIT_HEADER: &str = "x-file-size-limit";
 pub const FILE_TOO_LARGE: &str = "File exceeds max file size";

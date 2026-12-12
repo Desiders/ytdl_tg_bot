@@ -21,6 +21,8 @@ message MediaInfoRequest {
   string media_type = 4;
   uint64 max_file_size = 5;
   VideoPreferences video_preferences = 6;
+  // Auto already checked for a slideshow during its video probe.
+  bool skip_slideshow = 7;
 }
 
 message VideoPreferences {

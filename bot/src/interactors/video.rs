@@ -75,6 +75,7 @@ pub struct DownloadInput<'a> {
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
     pub prefetched: Option<GetMediaByURLKind>,
+    pub skip_slideshow: bool,
     pub selected_media: Option<&'a SelectedMedia>,
     pub progress_message_id: Option<i64>,
     pub video_preferences: VideoPreferences,
@@ -178,6 +179,7 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
+                        skip_slideshow: input.skip_slideshow,
                         selected_media: input.selected_media,
                         video_preferences: input.video_preferences,
                     })
@@ -546,6 +548,7 @@ where
                 audio_language: &audio_language,
                 sections: sections.as_ref(),
                 overwrite_cache,
+                skip_slideshow: false,
                 selected_media: None,
                 video_preferences: input.video_preferences,
             })

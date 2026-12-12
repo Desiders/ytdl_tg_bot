@@ -138,6 +138,7 @@ where
                         audio_language: &Language::default(),
                         sections: None,
                         overwrite_cache,
+                        skip_slideshow: true,
                         selected_media: None,
                         video_preferences: VideoPreferences::default(),
                     })

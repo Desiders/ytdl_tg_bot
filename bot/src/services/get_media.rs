@@ -66,6 +66,7 @@ pub struct GetMediaByURLInput<'a> {
     pub audio_language: &'a Language,
     pub sections: Option<&'a Sections>,
     pub overwrite_cache: bool,
+    pub skip_slideshow: bool,
     pub selected_media: Option<&'a SelectedMedia>,
     pub video_preferences: VideoPreferences,
 }
@@ -261,6 +262,7 @@ async fn get_media_by_url(
         audio_language,
         sections,
         overwrite_cache,
+        skip_slideshow,
         selected_media,
         video_preferences,
     }: GetMediaByURLInput<'_>,
@@ -412,6 +414,7 @@ async fn get_media_by_url(
                         media_type: media_type_str.to_owned(),
                         max_file_size: router.max_file_size(),
                         video_preferences: None,
+                        skip_slideshow: true,
                     },
                 )
                 .await;
@@ -450,6 +453,7 @@ async fn get_media_by_url(
                 media_type: media_type_str.to_owned(),
                 max_file_size: router.max_file_size(),
                 video_preferences,
+                skip_slideshow: skip_slideshow || single_resolved.is_some(),
             },
         )
         .await

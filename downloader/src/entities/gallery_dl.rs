@@ -157,15 +157,7 @@ impl GalleryDlEntry {
 
     pub fn into_raw_photo_info(self, request_url: &Url) -> Result<RawPhotoInfo, DroppedNonPhotoEntry> {
         let direct_url = self.file_url.clone();
-        let ext = self
-            .extract_extension()
-            .or_else(|| {
-                Path::new(direct_url.path())
-                    .extension()
-                    .and_then(OsStr::to_str)
-                    .map(ToOwned::to_owned)
-            })
-            .map_or_else(|| "jpg".to_owned(), |ext| ext.to_ascii_lowercase());
+        let ext = self.extract_extension().unwrap_or_else(|| "jpg".to_owned());
         if !is_photo_extension(&ext) {
             return Err(DroppedNonPhotoEntry { url: direct_url, ext });
         }
@@ -210,8 +202,15 @@ impl GalleryDlEntry {
         self.extract_string(&["display_id", "filename", "name", "slug"])
     }
 
-    fn extract_extension(&self) -> Option<String> {
+    pub fn extract_extension(&self) -> Option<String> {
         self.extract_string(&["extension", "ext"])
+            .or_else(|| {
+                Path::new(self.file_url.path())
+                    .extension()
+                    .and_then(OsStr::to_str)
+                    .map(ToOwned::to_owned)
+            })
+            .map(|ext| ext.to_ascii_lowercase())
     }
 
     fn extract_title(&self) -> Option<String> {

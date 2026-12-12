@@ -182,6 +182,7 @@ where
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
                         overwrite_cache,
+                        skip_slideshow: false,
                         selected_media: input.selected_media,
                         video_preferences: VideoPreferences::default(),
                     })
