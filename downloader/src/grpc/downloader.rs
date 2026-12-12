@@ -36,7 +36,10 @@ use url::Url;
 
 use crate::{
     config::{GalleryDlConfig, YtDlpConfig, YtPotProviderConfig},
-    entities::{is_photo_extension, Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo, Sections},
+    entities::{
+        is_audio_extension, is_photo_extension, Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo,
+        Sections,
+    },
     grpc::active_downloads,
     services::{
         domain_replacer::{DomainReplacer, MediaKind},
@@ -628,13 +631,14 @@ async fn stream_download(
     let strategy = parse_format_strategy(&request.media_type, &request.audio_ext)?;
     let loop_video = media_with_format.loop_video && matches!(strategy, FormatStrategy::VideoAndAudio);
     let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| !loop_video && *duration > 0);
-    let output_height_limit = max_height.filter(|_| request.media_type == "video" && media_with_format.height.is_none());
+    let probe_dimensions = request.media_type == "video"
+        && (media_with_format.height.is_none() || request.exact_format.is_some() && media_with_format.width.is_none());
     // Only a single pre-muxed HTTP(S) format is streamable: it's already a faststart MP4, so it
     // plays and seeks on the client. HLS/DASH and merges can't be piped as a seekable file, so they
-    // take the download path (which produces a seekable faststart MP4). Missing duration also
+    // take the download path (which produces a seekable faststart MP4). Missing metadata also
     // requires a finished file so it can be probed before upload.
     let can_stream = matches!(strategy, FormatStrategy::VideoAndAudio)
-        && output_height_limit.is_none()
+        && !probe_dimensions
         && section.is_none()
         && duration.is_some()
         && media_with_format.is_progressive_streamable()
@@ -747,7 +751,7 @@ async fn stream_download(
     let file_size = validate_download_file(&url, &media_file_path, effective_max_file_size).await?;
     let mut width = format.width;
     let mut height = format.height;
-    if duration.is_none() || output_height_limit.is_some() {
+    if duration.is_none() || probe_dimensions {
         let probed = probe_video(&media_file_path, FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
         let measured = if loop_video {
             probed.duration.map(f32::round)
@@ -755,13 +759,15 @@ async fn stream_download(
             probed.duration
         };
         duration = duration.or_else(|| resolve_download_duration(measured, None));
-        if let Some(max_height) = output_height_limit {
-            let output_height = probed
-                .height
-                .ok_or_else(|| Status::failed_precondition("Could not determine video resolution"))?;
-            check_video_height(Some(output_height), max_height)?;
+        if probe_dimensions {
             width = probed.width.or(width);
-            height = Some(output_height);
+            height = probed.height.or(height);
+            if height.is_none() {
+                return Err(Status::failed_precondition("Could not determine video resolution"));
+            }
+            if let Some(max_height) = max_height {
+                check_video_height(height, max_height)?;
+            }
         }
     }
 
@@ -1290,6 +1296,9 @@ fn map_format_catalog(media: Media, formats: Vec<(MediaFormat, String)>) -> Resu
     let mut audio = Vec::new();
     let mut muxed_audio = Vec::new();
     for (format, raw) in formats {
+        if is_photo_extension(&format.ext) || format.ext == "mhtml" {
+            continue;
+        }
         let mut format = CatalogFormatEntry {
             format_id: format.format_id,
             ext: format.ext,
@@ -1301,7 +1310,7 @@ fn map_format_catalog(media: Media, formats: Vec<(MediaFormat, String)>) -> Resu
             acodec: format.acodec,
             abr: format.abr,
         };
-        let is_audio_only = format.vcodec.as_deref() == Some("none");
+        let is_audio_only = format.vcodec.as_deref() == Some("none") || format.vcodec.is_none() && is_audio_extension(&format.ext);
         let is_merged = format.format_id.contains('+');
         if is_merged && format.filesize_approx.is_some() {
             let raw: serde_json::Value = serde_json::from_str(&raw).map_err(|err| Status::internal(format!("Info JSON error: {err}")))?;
@@ -1323,7 +1332,7 @@ fn map_format_catalog(media: Media, formats: Vec<(MediaFormat, String)>) -> Resu
             }
         }
 
-        if !is_audio_only && format.width.is_some_and(|width| width > 0) && format.height.is_some_and(|height| height > 0) {
+        if !is_audio_only && format.width.is_none_or(|width| width > 0) && format.height.is_none_or(|height| height > 0) {
             video.push(format.clone());
         }
         if !is_merged && format.acodec.as_deref() != Some("none") {
@@ -2303,6 +2312,26 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             .to_string(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn catalog_keeps_video_without_dimensions_or_a_codec_name() {
+        let (media, mut formats) = playlist_with_two_formats().inner.pop().unwrap();
+        formats[0].0.format_id = "video+audio".into();
+        formats[0].0.acodec = Some("aac".into());
+        formats[1].0.vcodec = Some("none".into());
+        for ext in ["mp3", "jpg", "mhtml"] {
+            let mut format = formats[0].0.clone();
+            format.format_id = ext.into();
+            format.ext = ext.into();
+            formats.push((format, String::new()));
+        }
+        let catalog = super::map_format_catalog(media, formats).unwrap();
+        let [video] = catalog.video_formats.as_slice() else {
+            panic!("Expected only the merged video");
+        };
+        assert_eq!(video.format_id, "video+audio");
+        assert_eq!(catalog.audio_formats.len(), 2);
     }
 
     #[tokio::test]

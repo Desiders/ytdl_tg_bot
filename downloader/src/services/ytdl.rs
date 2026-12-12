@@ -326,7 +326,8 @@ fn format_id_selector(format_id: &str) -> String {
 }
 
 fn catalog_format_selector(audio_language: &Language) -> String {
-    const VIDEO: &str = "all[vcodec!=none]";
+    // Extractors can omit the codec name even for separate video tracks.
+    const VIDEO: &str = "all[vcodec!=?none]";
     const AUDIO: &str = "all[vcodec=none][acodec!=?none]/all[vcodec!=?none][acodec!=?none]";
     let preferred_audio = audio_language
         .language

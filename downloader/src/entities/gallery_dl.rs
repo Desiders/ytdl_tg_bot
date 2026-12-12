@@ -237,6 +237,10 @@ pub(crate) fn is_photo_extension(ext: &str) -> bool {
     )
 }
 
+pub(crate) fn is_audio_extension(ext: &str) -> bool {
+    matches!(ext, "mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "wav")
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("Non-photo extension `{ext}`: {url}")]
 pub struct DroppedNonPhotoEntry {

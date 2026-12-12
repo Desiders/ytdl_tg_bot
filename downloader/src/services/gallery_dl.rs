@@ -1,6 +1,6 @@
 use crate::{
     config::GalleryDlConfig,
-    entities::{is_photo_extension, GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
+    entities::{is_audio_extension, is_photo_extension, GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
     utils::{process_exit_error, ProcessGroup},
 };
 
@@ -477,7 +477,7 @@ fn slideshow_files<'a>(id: &str, files: &'a [GalleryDlEntry]) -> Option<(Vec<Url
         let is_audio = if let Some(audio_url) = metadata["audio_url"].as_str() {
             audio_url == entry.file_url.as_str()
         } else {
-            metadata["type"] == "audio" || matches!(ext.as_deref(), Some("mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "wav"))
+            metadata["type"] == "audio" || ext.as_deref().is_some_and(is_audio_extension)
         };
         if is_audio {
             if audio.replace(entry).is_some() {

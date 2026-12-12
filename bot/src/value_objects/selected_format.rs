@@ -29,7 +29,11 @@ pub struct SelectedFormat {
 impl SelectedFormat {
     pub fn new(format: &MediaFormat, media_type: MediaType) -> Option<Self> {
         let valid = match media_type {
-            MediaType::Video => matches!((format.width, format.height), (Some(width), Some(height)) if width > 0 && height > 0),
+            MediaType::Video => {
+                format.vcodec.as_deref() != Some("none")
+                    && format.width.is_none_or(|width| width > 0)
+                    && format.height.is_none_or(|height| height > 0)
+            }
             MediaType::Audio => format.acodec.as_deref() != Some("none"),
             MediaType::Photo => false,
         };
@@ -40,7 +44,9 @@ impl SelectedFormat {
     }
 
     pub fn matches_video_output(&self, format: &MediaFormat) -> bool {
-        self.ext == format.ext && self.width == format.width && self.height == format.height
+        self.ext == format.ext
+            && self.width.is_none_or(|width| format.width == Some(width))
+            && self.height.is_none_or(|height| format.height == Some(height))
     }
 }
 
