@@ -142,7 +142,9 @@ pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, target:
             ..
         } => {
             blocks.push(choice(best, Choice::BestVideo, selected));
-            blocks.push(RichBlock::Buttons(resolution_buttons(&page.resolutions, resolution, view)));
+            if page.resolutions.len() > 1 || resolution != (0, 0) {
+                blocks.push(RichBlock::Buttons(resolution_buttons(&page.resolutions, resolution, view)));
+            }
         }
         View::Audio { .. } if page.has_audio => {
             blocks.push(RichBlock::Paragraph(t!("format.audio_output", locale = locale).into_owned()));
@@ -259,7 +261,8 @@ fn video_resolution(entry: &CachedMediaFormat) -> Option<Resolution> {
     if entry.media_type != MediaType::Video {
         return None;
     }
-    entry.format.width.zip(entry.format.height)
+    // Keep streams with missing dimensions together in the chooser, after known resolutions.
+    Some((entry.format.width.unwrap_or_default(), entry.format.height.unwrap_or_default()))
 }
 
 fn resolution_buttons(resolutions: &[Resolution], selected: Resolution, view: View) -> Vec<Button> {
@@ -302,11 +305,16 @@ fn resolution_buttons(resolutions: &[Resolution], selected: Resolution, view: Vi
         buttons.push(button("‹".to_owned(), Action::Browse(target(resolutions[start - 1]))));
     }
     for &resolution in &resolutions[start..end] {
-        let (width, height) = resolution;
+        let label = match resolution {
+            (0, 0) => "?".to_owned(),
+            (width, 0) => format!("{width}×?"),
+            (0, height) => format!("?×{height}"),
+            (width, height) => format!("{width}×{height}"),
+        };
         if resolution == selected {
-            buttons.push(button(format!("{active_marker} {width}×{height}"), Action::Browse(toggle)));
+            buttons.push(button(format!("{active_marker} {label}"), Action::Browse(toggle)));
         } else {
-            buttons.push(button(format!("{width}×{height}"), Action::Browse(target(resolution))));
+            buttons.push(button(label, Action::Browse(target(resolution))));
         }
     }
     if end < resolutions.len() {
@@ -391,9 +399,9 @@ fn format_label(entry: &CachedMediaFormat, locale: &str) -> String {
         MediaType::Video => {
             if let Some(codec) = &format.vcodec {
                 let _ = write!(label, " · {codec}");
-            }
-            if let Some(codec) = format.acodec.as_deref().filter(|codec| *codec != "none") {
-                let _ = write!(label, " + {codec}");
+                if let Some(codec) = format.acodec.as_deref().filter(|codec| *codec != "none") {
+                    let _ = write!(label, " + {codec}");
+                }
             }
             if let Some(fps) = format.fps {
                 let _ = write!(label, " · {fps} {}", t!("units.fps", locale = locale));

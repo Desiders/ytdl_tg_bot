@@ -1457,7 +1457,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
 
     previous.formats.retain(|entry| entry.format.format_id != "video4+audio1");
     let tx = db.tx_manager.begin().await.unwrap();
-    tx.media_repo().replace(previous).await.unwrap();
+    let mut previous = tx.media_repo().replace(previous).await.unwrap();
     tx.commit().await.unwrap();
     opener.execute(open_input()).await.unwrap();
     let menu = last_event();
@@ -1468,6 +1468,35 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(menu.contains(&format!("[▸ 1276×718 {video_tab}]")) && !menu.contains(labels[0]));
     interactor.execute(input(&browse_video)).await.unwrap();
     assert!(last_event().contains(labels[0]));
+
+    // Some extractors report dimensions only after download.
+    for entry in &mut previous.formats {
+        if entry.media_type == MediaType::Video {
+            entry.format.width = None;
+            entry.format.height = None;
+            entry.format.vcodec = None;
+        }
+    }
+    let tx = db.tx_manager.begin().await.unwrap();
+    let media = tx.media_repo().replace(previous).await.unwrap();
+    tx.commit().await.unwrap();
+    opener.execute(open_input()).await.unwrap();
+    let menu = last_event();
+    assert!(menu.contains("[▸ Video ") && menu.contains("[Audio ") && !menu.contains("0×0"));
+    let entry = &media.formats[0];
+    let choice = Choice::Format(entry.id);
+    interactor
+        .execute(input(&SelectFormat {
+            action: Action::Choose(choice),
+        }))
+        .await
+        .unwrap();
+    assert!(last_event().contains("[Download "));
+    let selected = SelectedFormat::new(&entry.format, entry.media_type).unwrap();
+    let mut output = entry.format.clone();
+    output.height = Some(480);
+    output.width = Some(640);
+    assert!(selected.matches_video_output(&output));
 }
 
 #[tokio::test]
