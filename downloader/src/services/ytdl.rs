@@ -87,6 +87,8 @@ pub enum ParseJsonErrorKind {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GetInfoErrorKind {
+    #[error("IO error: {0}")]
+    NoMedia(io::Error),
     #[error("Requested format is unavailable")]
     FormatUnavailable,
     #[error(transparent)]
@@ -499,13 +501,18 @@ pub async fn get_media_info(
     let stderr = String::from_utf8_lossy(&stderr);
     if !status.success() {
         error!("{stderr}");
-        if matches!(selection, FormatSelection::List | FormatSelection::Exact(_)) && stderr.contains("Requested format is not available") {
+        let unavailable = stderr.contains("Requested format is not available");
+        if unavailable && matches!(selection, FormatSelection::List | FormatSelection::Exact(_)) {
             return Err(GetInfoErrorKind::FormatUnavailable);
         }
         if let Some(kind) = classify_retryable_error(&stderr) {
             return Err(GetInfoErrorKind::Retryable(kind));
         }
-        return Err(process_exit_error("Ytdlp", status, &stderr).into());
+        let error = process_exit_error("Ytdlp", status, &stderr);
+        if unavailable || stderr.contains("Unsupported URL") || stderr.contains("No video formats found") {
+            return Err(GetInfoErrorKind::NoMedia(error));
+        }
+        return Err(error.into());
     }
     if !stderr.is_empty() {
         warn!(%stderr);

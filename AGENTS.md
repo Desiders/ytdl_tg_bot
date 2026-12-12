@@ -296,6 +296,7 @@ New messenger bots should be separate applications, not modes inside the Telegra
 - never pulls cookies on its own
 - media sources by type:
   - video and audio: `yt-dlp`, with `[yt_dlp].extractor_args` and the `yt-pot-provider` sidecar for YouTube; do not add `player_skip=configs`, it breaks adaptive YouTube formats
+  - TikTok photo posts: keep `yt-dlp` first for video and audio. If the requested stream is missing, use a single `gallery-dl --resolve-json` pass to get the ordered photos, soundtrack and caption. Render one MP4 in `DownloadMedia` with FFmpeg. The photo playlist limit does not apply to slides inside a video. Skip post enrichment after successful TikTok media delivery.
   - photo: `gallery-dl` metadata only (`GetMediaInfo`); the bot sends the returned `direct_url` to Telegram, which fetches the image itself, so `DownloadMedia` serves video and audio only
   - Instagram/Facebook without a cookie: snapsave (`[snapsave].enabled`), which yields direct CDN URLs downloaded through `ffmpeg` remux (video), audio extraction (audio), or the CDN URL as the photo `direct_url`; failed resolution falls back to native `yt-dlp` (video/audio) or `gallery-dl` (photo) on the original URL, bypassing domain replacements. A disabled snapsave still uses the domain-replace rule. A successful resolution without the requested media type remains `NOT_FOUND`
   - Spotify: `spotdl` (`[spotdl].enabled`) resolves a track, album, or playlist to YouTube URLs; the bot then downloads those

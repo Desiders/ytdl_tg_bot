@@ -1,6 +1,10 @@
-use crate::utils::ProcessGroup;
+use crate::{
+    entities::{MediaWithFormat, Sections},
+    utils::ProcessGroup,
+};
 use serde::Deserialize;
 use std::{
+    fmt::Write as _,
     io,
     path::Path,
     process::{Output, Stdio},
@@ -8,6 +12,7 @@ use std::{
 };
 use tokio::{process::Command, time};
 use tracing::instrument;
+use url::Url;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConvertErrorKind {
@@ -112,40 +117,114 @@ pub async fn remux_copy(url: &str, output_file_path: &Path, executable_path: &st
 }
 
 #[instrument(skip_all)]
-pub async fn extract_audio(url: &str, output_file_path: &Path, executable_path: &str, timeout: u64) -> Result<(), ConvertErrorKind> {
-    let output_file_path = output_file_path.to_string_lossy();
-    let copy_args = [
+pub async fn render_slideshow(
+    format: &MediaWithFormat,
+    audio: &Url,
+    section: Option<&Sections>,
+    output_file_path: &Path,
+    executable_path: &str,
+    timeout: u64,
+) -> Result<(), ConvertErrorKind> {
+    let images = &format.slideshow_images;
+    let count = images.len();
+    let (Some(width), Some(height), Some(duration)) = (format.width, format.height, format.duration) else {
+        return Err(io::Error::other("Missing slideshow dimensions or duration").into());
+    };
+    if width <= 0 || height <= 0 || !duration.is_finite() || duration <= 0.0 {
+        return Err(io::Error::other("Invalid slideshow dimensions or duration").into());
+    }
+    let mut args = vec![
         "-y",
         "-hide_banner",
         "-loglevel",
         "error",
-        "-i",
-        url,
-        "-vn",
-        "-c:a",
-        "copy",
-        "-movflags",
-        "+faststart",
-        &output_file_path,
+        "-xerror",
+        "-filter_complex_threads",
+        "2",
     ];
+    for url in images.iter().chain([audio]) {
+        args.extend([
+            "-protocol_whitelist",
+            "http,https,tcp,tls,httpproxy",
+            "-threads",
+            "1",
+            "-i",
+            url.as_str(),
+        ]);
+    }
+
+    // Scale and blur each still once, before duplicating frames for playback.
+    let mut filters = String::new();
+    for i in 0..count {
+        let _ = write!(
+            filters,
+            "[{i}:v:0]trim=end_frame=1,split[a{i}][b{i}];\
+             [a{i}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=15,\
+             eq=brightness=-0.16:saturation=0.75,scale={width}:{height}:out_range=tv,setsar=1[bg{i}];\
+             [b{i}]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_range=tv,\
+             setsar=1[fg{i}];\
+             [bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,format=yuv420p[s{i}];"
+        );
+    }
+    for i in 0..count {
+        let _ = write!(filters, "[s{i}]");
+    }
+    // An extra timestamp at the end of the soundtrack holds the last slide for its full interval.
+    let _ = write!(
+        filters,
+        "concat=n={count}:v=1:a=0,tpad=stop_mode=clone:stop=1,settb=AVTB,\
+         setpts=N*{duration}/({count}*TB),fps='max(30,ceil({count}/{duration}))'[v]"
+    );
+
+    let audio_stream = format!("{count}:a:0");
+    let start = section.and_then(|section| section.start).unwrap_or_default().to_string();
+    let end = section
+        .and_then(|section| section.end)
+        .map_or(f64::from(duration), |end| f64::from(end).min(f64::from(duration)))
+        .to_string();
+    let output_file_path = output_file_path.to_string_lossy();
+    args.extend([
+        "-filter_complex",
+        &filters,
+        "-map",
+        "[v]",
+        "-map",
+        &audio_stream,
+        "-ss",
+        &start,
+        "-to",
+        &end,
+    ]);
+    args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "4", "-g", "60"]);
+    args.extend(["-c:a", "aac", "-movflags", "+faststart", "-f", "mp4", &output_file_path]);
+    run_ffmpeg(&args, executable_path, timeout).await
+}
+
+#[instrument(skip_all)]
+pub async fn extract_audio(
+    url: &str,
+    section: Option<&Sections>,
+    output_file_path: &Path,
+    executable_path: &str,
+    timeout: u64,
+) -> Result<(), ConvertErrorKind> {
+    let output_file_path = output_file_path.to_string_lossy();
+    let mut args = vec!["-y", "-hide_banner", "-loglevel", "error", "-i", url, "-vn"];
+    let start = section.and_then(|section| section.start).map(|start| start.to_string());
+    let end = section.and_then(|section| section.end).map(|end| end.to_string());
+    if let Some(start) = start.as_deref() {
+        args.extend(["-ss", start]);
+    }
+    if let Some(end) = end.as_deref() {
+        args.extend(["-to", end]);
+    }
+    let mut copy_args = args.clone();
+    copy_args.extend(["-c:a", "copy", "-movflags", "+faststart", &output_file_path]);
     if run_ffmpeg(&copy_args, executable_path, timeout).await.is_ok() {
         return Ok(());
     }
-    let aac_args = [
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        url,
-        "-vn",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        &output_file_path,
-    ];
-    run_ffmpeg(&aac_args, executable_path, timeout).await
+    args.extend(["-c:a", "aac", "-movflags", "+faststart", &output_file_path]);
+    run_ffmpeg(&args, executable_path, timeout).await
 }
 
 async fn run_ffmpeg(args: &[&str], executable_path: &str, timeout: u64) -> Result<(), ConvertErrorKind> {

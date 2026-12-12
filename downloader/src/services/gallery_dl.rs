@@ -1,6 +1,6 @@
 use crate::{
     config::GalleryDlConfig,
-    entities::{GalleryDlEntry, Playlist, Range, RawPhotoInfo},
+    entities::{GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
     utils::{process_exit_error, ProcessGroup},
 };
 
@@ -356,6 +356,89 @@ fn merge_metadata(base: Option<&Value>, item: Value) -> Option<Value> {
 
 fn is_selected_by_range(index: i16, range: &Range) -> bool {
     index >= range.start && index <= range.count && (index - range.start) % range.step.abs() == 0
+}
+
+// A TikTok photo post is one video candidate. The photo playlist range must not truncate its slides.
+#[instrument(skip_all)]
+pub async fn get_slideshow(
+    url: &Url,
+    gallery_dl_cfg: &GalleryDlConfig,
+    timeout: u64,
+    cookie_path: Option<&Path>,
+    video_height: Option<i64>,
+) -> Result<Option<Playlist>, GetInfoErrorKind> {
+    // Resolve short links in the same process, without a preliminary --dump-json pass.
+    let output = run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &["--post-range", "1"]).await?;
+    let Some(stdout) = output.stdout else {
+        return output
+            .logged_error
+            .map_or(Ok(None), |message| Err(GetInfoErrorKind::Extraction(message)));
+    };
+    let entries = parse_gallery_dl_json(&stdout)?;
+    slideshow_media(url, entries, video_height)
+        .map(MediaWithFormat::into_playlist)
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn slideshow_media(url: &Url, entries: Vec<GalleryDlEntry>, video_height: Option<i64>) -> Option<MediaWithFormat> {
+    let mut images = vec![];
+    let mut audio = None;
+    let id = entries.first()?.extract_id()?;
+    for entry in entries {
+        let metadata = entry.metadata.as_ref()?;
+        if metadata["category"] != "tiktok"
+            || metadata["post_type"] != "image"
+            || entry.extract_id().as_ref() != Some(&id)
+            || !matches!(entry.file_url.scheme(), "http" | "https")
+        {
+            return None;
+        }
+        match metadata["type"].as_str()? {
+            "image" => images.push(entry.file_url),
+            "audio" => audio = Some(entry),
+            _ => {}
+        }
+    }
+
+    let audio = audio?;
+    let metadata = audio.metadata?;
+    if images.is_empty()
+        || metadata
+            .pointer("/imagePost/images")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.len() != images.len())
+    {
+        return None;
+    }
+    let duration = [
+        metadata.pointer("/music/preciseDuration/preciseDuration"),
+        metadata.get("duration"),
+        metadata.pointer("/music/duration"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|value| serde_json::from_value::<f32>(value.clone()).ok())
+    .find(|duration| duration.is_finite() && *duration > 0.0);
+    let ext = if video_height.is_some() { "mp4" } else { "m4a" };
+    let mut media = MediaWithFormat::direct(id, url, audio.file_url, ext);
+    media.description = metadata["desc"].as_str().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned);
+    media.title = metadata["title"].as_str().map(ToOwned::to_owned);
+    media.uploader = metadata["user"].as_str().map(ToOwned::to_owned);
+    if let Some(height) = video_height {
+        media.duration = Some(duration?);
+        media.format_id = format!("slideshow-{height}");
+        media.vcodec = Some("h264".to_owned());
+        media.acodec = Some("aac".to_owned());
+        media.height = Some(height);
+        // Round the 9:16 canvas width to an even number of pixels for yuv420p.
+        media.width = Some((height * 9 + 16) / 32 * 2);
+        media.slideshow_images = images;
+    } else {
+        media.duration = duration;
+        media.vcodec = Some("none".to_owned());
+    }
+    Some(media)
 }
 
 #[instrument(skip_all)]

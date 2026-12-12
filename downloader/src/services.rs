@@ -9,7 +9,7 @@ pub mod user_agent;
 pub mod ytdl;
 
 pub use domain_replacer::DomainReplacer;
-pub use ffmpeg::{download_and_convert, extract_audio, probe_video, remux_copy};
+pub use ffmpeg::{download_and_convert, extract_audio, probe_video, remux_copy, render_slideshow};
 pub use snapsave::SnapsaveResolver;
 pub use songrec::SongRecognizer;
 pub use spotdl::SpotdlResolver;

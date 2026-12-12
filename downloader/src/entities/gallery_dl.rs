@@ -58,6 +58,7 @@ impl From<RawPhotoInfo> for MediaWithFormat {
             acodec: None,
             abr: None,
             direct_fetch: false,
+            slideshow_images: vec![],
         }
     }
 }
