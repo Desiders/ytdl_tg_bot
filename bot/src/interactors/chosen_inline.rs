@@ -224,6 +224,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
                     cache_search: url.as_str(),
@@ -506,6 +507,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
                     cache_search: url.as_str(),
@@ -762,6 +764,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
                     cache_search: url.as_str(),
@@ -1034,6 +1037,7 @@ where
             overwrite_cache,
             input.video_preferences,
             auto::is_audio_first(&self.audio_first, &url),
+            false,
         )
         .await;
 

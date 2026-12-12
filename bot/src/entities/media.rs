@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::utils::{AspectKind, UrlCleaner};
+use crate::value_objects::MediaType;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ShortMedia {
@@ -114,6 +115,13 @@ pub struct Media {
 }
 
 impl Media {
+    pub fn photo_url<T>(&self, formats: &[(MediaFormat, T)]) -> Option<&Url> {
+        match formats {
+            [(format, _)] if format.format_id == proto::PHOTO_FORMAT_ID => self.direct_url.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn clean_webpage_url(&mut self, cleaner: &UrlCleaner) {
         if let Some(cleaned) = cleaner.clean(&self.webpage_url) {
             self.webpage_url = cleaned;
@@ -282,6 +290,7 @@ impl Playlist {
 
 #[derive(Debug)]
 pub struct MediaInPlaylist {
+    pub media_type: MediaType,
     pub file_id: String,
     pub description: Option<String>,
     pub playlist_index: i16,

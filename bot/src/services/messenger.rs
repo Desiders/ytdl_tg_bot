@@ -290,6 +290,7 @@ pub struct EditMediaByIdRequest<'a> {
 }
 
 pub struct SendMediaGroupRequest<'a> {
+    pub shared_caption: bool,
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
     pub items: &'a [MediaInPlaylist],
@@ -355,17 +356,7 @@ pub trait MessengerPort: Send + Sync {
 
     fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
-    fn send_video_group(
-        &self,
-        request: SendMediaGroupRequest<'_>,
-    ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
-
-    fn send_audio_group(
-        &self,
-        request: SendMediaGroupRequest<'_>,
-    ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
-
-    fn send_photo_group(
+    fn send_media_group(
         &self,
         request: SendMediaGroupRequest<'_>,
     ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;

@@ -7,6 +7,7 @@ use crate::{
 use proto::SLIDESHOW_FORMAT_PREFIX;
 use serde_json::{Map, Value};
 use std::{
+    collections::HashSet,
     io,
     path::Path,
     process::{Output, Stdio},
@@ -365,16 +366,17 @@ fn is_selected_by_range(index: i16, range: &Range) -> bool {
 
 // A photo post is one video candidate. The photo playlist range must not truncate its slides.
 #[instrument(skip_all)]
-pub async fn get_slideshow(
+pub async fn get_fallback(
     url: &Url,
     gallery_dl_cfg: &GalleryDlConfig,
     timeout: u64,
     cookie_path: Option<&Path>,
     video_height: Option<i64>,
-) -> Result<Option<MediaWithFormat>, GetInfoErrorKind> {
+    allow_mixed_album: bool,
+) -> Result<Option<Vec<MediaWithFormat>>, GetInfoErrorKind> {
     // Request a second post to distinguish a collection from a single post, including short links.
     // Instagram omits audio by default. "merged" requests a direct URL even when DASH is available.
-    let options = [
+    let mut options = vec![
         "--post-range",
         "1-2",
         "--child-range",
@@ -382,16 +384,27 @@ pub async fn get_slideshow(
         "-o",
         "extractor.instagram.audio=merged",
     ];
+    if allow_mixed_album {
+        options.extend(["-o", "extractor.instagram.videos=merged"]);
+    }
     let GalleryDlOutput { stdout, logged_error } =
         run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
     if let Some(message) = logged_error {
         return Err(GetInfoErrorKind::Extraction(message));
     }
     let Some(stdout) = stdout else { return Ok(None) };
-    Ok(slideshow_media(url, serde_json::from_slice(&stdout)?, video_height))
+    let Some(post) = single_post(url, serde_json::from_slice(&stdout)?) else {
+        return Ok(None);
+    };
+    if allow_mixed_album {
+        if let Some(items) = mixed_album(url, &post) {
+            return Ok(Some(items));
+        }
+    }
+    Ok(slideshow_media(url, post, video_height).map(|media| vec![media]))
 }
 
-fn slideshow_media(url: &Url, events: Value, video_height: Option<i64>) -> Option<MediaWithFormat> {
+fn single_post(url: &Url, events: Value) -> Option<GalleryDlPost> {
     let Value::Array(events) = events else { return None };
     // Reject collections, unresolved children and partial results, even after valid files.
     let (directory, files) = events.split_first()?;
@@ -399,10 +412,82 @@ fn slideshow_media(url: &Url, events: Value, video_height: Option<i64>) -> Optio
         return None;
     }
     let file_count = files.len();
+    let metadata = &directory[1];
+    if metadata["count"].as_u64().is_some_and(|count| count != file_count as u64)
+        || ["post_id", "story_id", "tweet_id"].iter().any(|key| {
+            !metadata[*key].is_null()
+                && files
+                    .iter()
+                    .any(|file| file[2].get(*key).is_some_and(|value| *value != metadata[*key]))
+        })
+    {
+        return None;
+    }
     let [post]: [_; 1] = posts_from_events(events, url).ok()?.try_into().ok()?;
     if post.media.len() != file_count {
         return None;
     }
+    Some(post)
+}
+
+fn mixed_album(url: &Url, post: &GalleryDlPost) -> Option<Vec<MediaWithFormat>> {
+    let count = post.media.len();
+    if !(2..=proto::MAX_MEDIA_GROUP).contains(&count) {
+        return None;
+    }
+    let id = post.id.as_deref()?;
+    let first = post.media.first()?.metadata.as_ref()?;
+    let mut items = Vec::with_capacity(count);
+    let mut urls = HashSet::new();
+    let mut media_ids = HashSet::new();
+    let mut photos = 0;
+    for (offset, entry) in post.media.iter().enumerate() {
+        let index = i16::try_from(offset + 1).ok()?;
+        let meta = entry.metadata.as_ref()?;
+        if ["category", "story_id", "post_id", "tweet_id"]
+            .iter()
+            .any(|key| meta[*key] != first[*key])
+            || (meta["story_id"].is_null() && meta["post_id"].is_null() && entry.extract_post_id().as_deref() != Some(id))
+            || (!meta["count"].is_null() && meta["count"].as_u64() != Some(count as u64))
+            || (!meta["num"].is_null() && meta["num"].as_i64() != Some(i64::from(index)))
+            || meta["num"].is_null() != first["num"].is_null()
+            || !matches!(entry.file_url.scheme(), "http" | "https")
+            || !urls.insert(&entry.file_url)
+            || (!meta["media_id"].is_null() && !media_ids.insert(&meta["media_id"]))
+            || matches!(meta["type"].as_str(), Some("cover" | "thumbnail" | "preview" | "audio"))
+        {
+            return None;
+        }
+        let name = format!("{id}_album_{index}");
+        let ext = entry.extract_extension()?;
+        let mut item = if is_photo_extension(&ext) {
+            if !meta["video_url"].is_null() || meta["type"] == "video" || meta["post_type"] == "video" {
+                return None;
+            }
+            photos += 1;
+            let mut raw = entry.to_raw_photo_info(url).ok()?;
+            raw.id = name;
+            raw.display_id = None;
+            raw.playlist_index = index;
+            raw.webpage_url = url.clone();
+            MediaWithFormat::from(raw)
+        } else if matches!(ext.as_str(), "mp4" | "mov" | "webm" | "m4v") {
+            if !meta["video_url"].is_null() && meta["video_url"] != entry.file_url.as_str() {
+                return None;
+            }
+            let mut video = MediaWithFormat::direct(name, url, entry.file_url.clone(), &ext);
+            video.playlist_index = Some(index);
+            video
+        } else {
+            return None;
+        };
+        item.description = (!post.text.trim().is_empty()).then(|| post.text.clone());
+        items.push(item);
+    }
+    (photos > 0 && photos < count).then_some(items)
+}
+
+fn slideshow_media(url: &Url, post: GalleryDlPost, video_height: Option<i64>) -> Option<MediaWithFormat> {
     let id = post.id?;
     let (images, audio) = slideshow_files(&id, &post.media)?;
     let metadata = audio.metadata.as_ref()?;
@@ -511,14 +596,14 @@ pub async fn get_media_info(
     playlist_range: &Range,
     timeout: u64,
     cookie_path: Option<&Path>,
+    allow_mixed_album: bool,
 ) -> Result<Playlist, GetInfoErrorKind> {
     let request_url = Url::parse(search).map_err(io::Error::other)?;
 
-    let mut entries = vec![];
     for resolve_urls in [false, true] {
-        entries = get_playlist_entries(
-            search,
+        let playlist = get_playlist_entries(
             &request_url,
+            allow_mixed_album,
             gallery_dl_cfg,
             playlist_range,
             timeout,
@@ -526,39 +611,44 @@ pub async fn get_media_info(
             resolve_urls,
         )
         .await?;
-        if !entries.is_empty() {
-            break;
+        if !playlist.inner.is_empty() {
+            return Ok(playlist);
         }
         debug!(url = %search, resolve_urls, "Gallery-dl produced no photo entries");
     }
 
-    if entries.is_empty() {
-        return Err(GetInfoErrorKind::EmptyEntries);
-    }
-
-    debug!(entries = entries.len(), "Parsed gallery-dl media info");
-    Ok(Playlist::new(entries))
+    Err(GetInfoErrorKind::EmptyEntries)
 }
 
 async fn get_playlist_entries(
-    search: &str,
     request_url: &Url,
+    allow_mixed_album: bool,
     gallery_dl_cfg: &GalleryDlConfig,
     playlist_range: &Range,
     timeout: u64,
     cookie_path: Option<&Path>,
     resolve_urls: bool,
-) -> Result<Vec<(crate::entities::MediaWithFormat, String)>, GetInfoErrorKind> {
+) -> Result<Playlist, GetInfoErrorKind> {
+    let options: &[&str] = if allow_mixed_album {
+        &["-o", "extractor.instagram.videos=merged"]
+    } else {
+        &[]
+    };
     let GalleryDlOutput { stdout, logged_error } =
-        run_gallery_dl_json(search, gallery_dl_cfg, timeout, cookie_path, resolve_urls, &[]).await?;
+        run_gallery_dl_json(request_url.as_str(), gallery_dl_cfg, timeout, cookie_path, resolve_urls, options).await?;
     let Some(stdout) = stdout else {
         // No output at all: surface a logged error if gallery-dl reported one.
-        return logged_error.map_or(Ok(vec![]), |message| Err(GetInfoErrorKind::Extraction(message)));
+        return logged_error.map_or(Ok(Playlist::new(vec![])), |message| Err(GetInfoErrorKind::Extraction(message)));
     };
 
+    if allow_mixed_album && logged_error.is_none() {
+        if let Some(items) = single_post(request_url, serde_json::from_slice(&stdout)?).and_then(|post| mixed_album(request_url, &post)) {
+            return Ok(Playlist::try_from(items)?);
+        }
+    }
     let entries = parse_gallery_dl_json(&stdout)?
         .into_iter()
-        .filter_map(|entry| match entry.into_raw_photo_info(request_url) {
+        .filter_map(|entry| match entry.to_raw_photo_info(request_url) {
             Ok(raw) => Some(raw),
             Err(reason) => {
                 debug!(%reason, "Dropping gallery-dl entry");
@@ -589,7 +679,7 @@ async fn get_playlist_entries(
         }
     }
 
-    Ok(entries)
+    Ok(Playlist::new(entries))
 }
 
 /// Output of a gallery-dl run: the raw JSON (`None` when empty) plus any error gallery-dl logged to
@@ -678,6 +768,36 @@ mod tests {
     use url::Url;
 
     #[test]
+    fn mixed_album_requires_one_complete_ordered_post() {
+        use serde_json::json;
+        let url = Url::parse("https://example.test/entry").unwrap();
+        let post = json!([2, {"post_id":"entry", "count":2, "description":"Caption"}]);
+        let video = json!([3,"https://cdn.example.test/video.mp4",{"num":1,"id":"clip"}]);
+        let photo = json!([3,"https://cdn.example.test/photo.jpg",{"num":2,"id":"photo"}]);
+        let extract = |events| super::single_post(&url, events).and_then(|post| super::mixed_album(&url, &post));
+        let items = extract(json!([post, video, photo])).unwrap();
+        assert_eq!(items[0].id, "entry_album_1");
+        assert!(items[0].direct_fetch);
+        assert_eq!(items[1].format_id, proto::PHOTO_FORMAT_ID);
+        assert_eq!(items[1].playlist_index, Some(2));
+        for events in [
+            json!([post, photo, video]),
+            json!([post,[3,video[1],{"media_id":1}],[3,photo[1],{"media_id":1}]]),
+            json!([post,[3,video[1],{"post_id":"other"}],[3,photo[1],{"post_id":"other"}]]),
+            json!([post, video, photo, post]),
+            json!([post, video, photo, [6, "child"]]),
+            json!([[2,{"post_id":"entry","count":3}],video,photo]),
+            json!([post,video,[3,photo[1],{"num":2,"post_id":"other"}]]),
+            json!([post,video,[3,photo[1],{"num":2,"video_url":video[1]}]]),
+            json!([post,video,[3,photo[1],{"num":2,"type":"preview"}]]),
+            json!([post,video,[3,photo[1],{"num":1}]]),
+            json!([post,video,[3,"text:photo.jpg",{"num":2}]]),
+        ] {
+            assert!(extract(events.clone()).is_none(), "{events}");
+        }
+    }
+
+    #[test]
     fn distinguishes_the_soundtrack_from_its_cover_and_later_photos() {
         use serde_json::json;
 
@@ -698,7 +818,9 @@ mod tests {
             [3, second, {"story_id":"story", "id":"track", "type":"audio", "audio_url":track, "extension":"jpg"}],
         ]);
         for events in [instagram, pin] {
-            let media = super::slideshow_media(&url, events, Some(720)).unwrap();
+            let media = super::single_post(&url, events)
+                .and_then(|post| super::slideshow_media(&url, post, Some(720)))
+                .unwrap();
             assert_eq!(media.id, "post");
             assert_eq!(media.direct_url.unwrap().as_str(), track);
             assert_eq!(media.slideshow_images, [Url::parse(first).unwrap(), Url::parse(second).unwrap()]);
@@ -725,7 +847,9 @@ mod tests {
             json!([post, image, audio, post, image]),
             json!([[2, {"post_id":"post", "count":3}], image, audio]),
         ] {
-            assert!(super::slideshow_media(&url, events, Some(720)).is_none());
+            assert!(super::single_post(&url, events)
+                .and_then(|post| super::slideshow_media(&url, post, Some(720)))
+                .is_none());
         }
     }
 
@@ -946,7 +1070,7 @@ mod tests {
         let photos: Vec<_> = parse_gallery_dl_json(input)
             .unwrap()
             .into_iter()
-            .filter_map(|entry| entry.into_raw_photo_info(&request_url).ok())
+            .filter_map(|entry| entry.to_raw_photo_info(&request_url).ok())
             .collect();
 
         assert!(photos.is_empty());
@@ -964,7 +1088,7 @@ mod tests {
             .into_iter()
             .next()
             .unwrap()
-            .into_raw_photo_info(&request_url)
+            .to_raw_photo_info(&request_url)
             .unwrap();
 
         assert_eq!(raw.ext, "jpg");
@@ -982,7 +1106,7 @@ mod tests {
                 .into_iter()
                 .next()
                 .unwrap()
-                .into_raw_photo_info(&request_url)
+                .to_raw_photo_info(&request_url)
                 .unwrap();
 
             assert_eq!(raw.ext, ext);
@@ -1006,7 +1130,7 @@ mod tests {
         let request_url = Url::parse("https://vk.com/wall90880680_218483").unwrap();
 
         let entries = parse_gallery_dl_json(input).unwrap();
-        let raw = entries.into_iter().next().unwrap().into_raw_photo_info(&request_url).unwrap();
+        let raw = entries.into_iter().next().unwrap().to_raw_photo_info(&request_url).unwrap();
 
         assert_eq!(raw.id, "457284331");
         assert_eq!(raw.display_id.as_deref(), Some("image"));

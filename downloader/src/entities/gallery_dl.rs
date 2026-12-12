@@ -1,3 +1,4 @@
+use proto::PHOTO_FORMAT_ID;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{ffi::OsStr, path::Path};
@@ -43,8 +44,8 @@ impl From<RawPhotoInfo> for MediaWithFormat {
             thumbnails: vec![],
             live_status: None,
             is_live: false,
-            format_id: "photo".to_owned(),
-            format_note: Some("photo".to_owned()),
+            format_id: PHOTO_FORMAT_ID.to_owned(),
+            format_note: Some(PHOTO_FORMAT_ID.to_owned()),
             ext: raw_info.ext,
             width: raw_info.width,
             height: raw_info.height,
@@ -156,7 +157,7 @@ impl GalleryDlEntry {
         Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
     }
 
-    pub fn into_raw_photo_info(self, request_url: &Url) -> Result<RawPhotoInfo, DroppedNonPhotoEntry> {
+    pub fn to_raw_photo_info(&self, request_url: &Url) -> Result<RawPhotoInfo, DroppedNonPhotoEntry> {
         let direct_url = self.file_url.clone();
         let ext = self.extract_extension().unwrap_or_else(|| "jpg".to_owned());
         if !is_photo_extension(&ext) {

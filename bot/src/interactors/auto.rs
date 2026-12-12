@@ -10,7 +10,7 @@ use url::Url;
 use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range, Sections},
-    interactors::Interactor,
+    interactors::{photo, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -54,7 +54,7 @@ pub struct AudioFulfiller<Messenger> {
     media_downloader: Arc<media::DownloadAudio>,
     upload_media: Arc<send_media::upload::SendAudio<Messenger>>,
     send_media_by_id: Arc<send_media::id::SendAudio<Messenger>>,
-    send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+    send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
     add_downloaded_media: Arc<downloaded_media::AddAudio>,
 }
 
@@ -66,7 +66,7 @@ impl<Messenger> AudioFulfiller<Messenger> {
         media_downloader: Arc<media::DownloadAudio>,
         upload_media: Arc<send_media::upload::SendAudio<Messenger>>,
         send_media_by_id: Arc<send_media::id::SendAudio<Messenger>>,
-        send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+        send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
         add_downloaded_media: Arc<downloaded_media::AddAudio>,
     ) -> Self {
         Self {
@@ -177,6 +177,7 @@ where
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        media_type: MediaType::Audio,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -188,6 +189,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        shared_caption: false,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
@@ -213,7 +215,7 @@ pub struct PhotoFulfiller<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     upload_media: Arc<send_media::upload::SendPhotoUrl<Messenger>>,
     send_media_by_id: Arc<send_media::id::SendPhoto<Messenger>>,
-    send_playlist: Arc<send_media::id::SendPhotoPlaylist<Messenger>>,
+    send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
     add_downloaded_media: Arc<downloaded_media::AddPhoto>,
 }
 
@@ -224,7 +226,7 @@ impl<Messenger> PhotoFulfiller<Messenger> {
         error_formatter: Arc<ErrorFormatter>,
         upload_media: Arc<send_media::upload::SendPhotoUrl<Messenger>>,
         send_media_by_id: Arc<send_media::id::SendPhoto<Messenger>>,
-        send_playlist: Arc<send_media::id::SendPhotoPlaylist<Messenger>>,
+        send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
         add_downloaded_media: Arc<downloaded_media::AddPhoto>,
     ) -> Self {
         Self {
@@ -277,16 +279,16 @@ where
                         error!("Photo URL is missing in downloader response");
                         continue;
                     };
-                    let uploaded = match self
-                        .upload_media
-                        .execute(send_media::upload::SendPhotoUrlInput {
-                            target,
-                            photo_url,
-                            description: media.description.as_deref(),
-                            webpage_url: &media.webpage_url,
-                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
-                        })
-                        .await
+                    let uploaded = match photo::upload(
+                        &self.upload_media,
+                        &self.add_downloaded_media,
+                        &media,
+                        target,
+                        photo_url,
+                        target.link_label(ctx.link_is_visible, ctx.link_label),
+                        ctx.overwrite_cache,
+                    )
+                    .await
                     {
                         Ok(val) => val,
                         Err(err) => {
@@ -295,28 +297,11 @@ where
                         }
                     };
 
-                    if let Err(err) = self
-                        .add_downloaded_media
-                        .execute(downloaded_media::AddMediaInput {
-                            file_id: uploaded.remote_id.to_string(),
-                            id: media.id,
-                            display_id: media.display_id,
-                            description: media.description.clone(),
-                            media_format_id: None,
-                            domain: media.webpage_url.host_str().map(ToOwned::to_owned),
-                            audio_language: Language::default(),
-                            sections: None,
-                            overwrite_cache: ctx.overwrite_cache,
-                        })
-                        .await
-                    {
-                        error!(%err, "Add error");
-                    }
-
                     if let Some(message) = uploaded.message {
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        media_type: MediaType::Photo,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -328,6 +313,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        shared_caption: false,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
@@ -454,6 +440,7 @@ where
             overwrite_cache,
             input.video_preferences,
             is_audio_first(&self.audio_first, input.url),
+            !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
         )
         .await;
 
@@ -488,32 +475,49 @@ pub(crate) async fn classify(
     overwrite_cache: bool,
     video_preferences: VideoPreferences,
     audio_first: bool,
+    allow_mixed_album: bool,
 ) -> (MediaType, Option<GetMediaByURLKind>) {
     if audio_first {
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
             return (media_type, Some(result));
         }
-        if let Some((media_type, result)) =
-            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
-        {
-            return (media_type, Some(result));
-        }
-    } else {
-        if let Some((media_type, result)) =
-            probe_video(get_video, url, range, sections, audio_language, overwrite_cache, video_preferences).await
-        {
-            return (media_type, Some(result));
-        }
+    }
+    if let Some((media_type, result)) = probe_video(
+        get_video,
+        url,
+        range,
+        sections,
+        audio_language,
+        overwrite_cache,
+        video_preferences,
+        allow_mixed_album,
+    )
+    .await
+    {
+        return (media_type, Some(result));
+    }
+    if !audio_first {
         if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
             return (media_type, Some(result));
         }
     }
-    if let Some((media_type, result)) = probe_photo(get_photo, url, range, overwrite_cache).await {
+    if let Some((media_type, result)) = probe_photo(
+        get_photo,
+        url,
+        range,
+        overwrite_cache,
+        allow_mixed_album,
+        audio_language,
+        video_preferences,
+    )
+    .await
+    {
         return (media_type, Some(result));
     }
     (MediaType::Video, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn probe_video(
     get_video: &get_media::GetVideoByURL,
     url: &Url,
@@ -522,9 +526,11 @@ async fn probe_video(
     audio_language: &Language,
     overwrite_cache: bool,
     video_preferences: VideoPreferences,
+    allow_mixed_album: bool,
 ) -> Option<(MediaType, GetMediaByURLKind)> {
     match get_video
         .execute(get_media::GetMediaByURLInput {
+            allow_mixed_album,
             url,
             playlist_range: range,
             cache_search: url.as_str(),
@@ -557,6 +563,7 @@ async fn probe_audio(
 ) -> Option<(MediaType, GetMediaByURLKind)> {
     match get_audio
         .execute(get_media::GetMediaByURLInput {
+            allow_mixed_album: false,
             url,
             playlist_range: range,
             cache_search: url.as_str(),
@@ -582,23 +589,31 @@ async fn probe_photo(
     url: &Url,
     range: &Range,
     overwrite_cache: bool,
+    allow_mixed_album: bool,
+    audio_language: &Language,
+    video_preferences: VideoPreferences,
 ) -> Option<(MediaType, GetMediaByURLKind)> {
     let result = get_photo
         .execute(get_media::GetMediaByURLInput {
+            allow_mixed_album,
             url,
             playlist_range: range,
             cache_search: url.as_str(),
             domain: url.domain(),
-            audio_language: &Language::default(),
+            audio_language,
             sections: None,
             overwrite_cache,
             skip_slideshow: true,
             selected_media: None,
-            video_preferences: VideoPreferences::default(),
+            video_preferences,
         })
         .await
         .ok()?;
-    (!matches!(result, Empty)).then_some((MediaType::Photo, result))
+    match &result {
+        Empty => None,
+        Playlist { cached, uncached, .. } if allow_mixed_album && has_video_stream(cached, uncached) => Some((MediaType::Video, result)),
+        _ => Some((MediaType::Photo, result)),
+    }
 }
 
 pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
@@ -616,17 +631,14 @@ pub(super) fn is_slideshow(result: &GetMediaByURLKind) -> bool {
             .any(|(format, _)| format.format_id.starts_with(SLIDESHOW_FORMAT_PREFIX))
 }
 
-// Video when any uncached format has dimensions or a video container ext (generic/snapsave often
-//  omits width), or when every entry was already cached as video.
 fn has_video_stream(cached: &[MediaInPlaylist], uncached: &[UncachedMedia]) -> bool {
-    if uncached.iter().any(|(_, formats)| {
-        formats
-            .iter()
-            .any(|(format, _)| format.width.is_some() || is_video_ext(&format.ext))
-    }) {
-        return true;
-    }
-    uncached.is_empty() && !cached.is_empty()
+    cached.iter().any(|item| item.media_type == MediaType::Video)
+        || uncached.iter().any(|(media, formats)| {
+            media.photo_url(formats).is_none()
+                && formats.iter().any(|(format, _)| {
+                    format.width.is_some() || is_video_ext(&format.ext) || (media.direct_url.is_some() && format.format_id == "direct")
+                })
+        })
 }
 
 // `yt-dlp` returns a non-HTML link served without an audio or video `Content-Type` as one direct
@@ -691,6 +703,7 @@ impl<Messenger> Auto<Messenger> {
         overwrite_cache: bool,
         video_preferences: VideoPreferences,
         audio_first: bool,
+        allow_mixed_album: bool,
     ) -> (MediaType, Option<GetMediaByURLKind>) {
         classify(
             self.get_video.as_ref(),
@@ -703,6 +716,7 @@ impl<Messenger> Auto<Messenger> {
             overwrite_cache,
             video_preferences,
             audio_first,
+            allow_mixed_album,
         )
         .await
     }
@@ -754,6 +768,7 @@ where
                 overwrite_cache,
                 input.video_preferences,
                 is_audio_first(&self.audio_first, input.url),
+                !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
             )
             .await;
 
@@ -762,55 +777,53 @@ where
         };
         let slideshow = is_slideshow(result);
 
+        // Keep the large download futures off the worker stack in unoptimized builds.
         let sent_message = match media_type {
             MediaType::Video => {
-                self.video
-                    .execute(super::video::DownloadInput {
-                        current_message: input.current_message,
-                        message_id: input.message_id,
-                        chat_id: input.chat_id,
-                        params: input.params,
-                        url: input.url,
-                        chat_cfg: input.chat_cfg,
-                        link_is_visible: input.link_is_visible,
-                        prefetched,
-                        skip_slideshow: false,
-                        selected_media: None,
-                        progress_message_id: None,
-                        video_preferences: input.video_preferences,
-                    })
-                    .await
+                Box::pin(self.video.execute(super::video::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    prefetched,
+                    skip_slideshow: false,
+                    selected_media: None,
+                    progress_message_id: None,
+                    video_preferences: input.video_preferences,
+                }))
+                .await
             }
             MediaType::Audio => {
-                self.audio
-                    .execute(super::audio::DownloadInput {
-                        current_message: input.current_message,
-                        message_id: input.message_id,
-                        chat_id: input.chat_id,
-                        params: input.params,
-                        url: input.url,
-                        chat_cfg: input.chat_cfg,
-                        link_is_visible: input.link_is_visible,
-                        progress_message_id: None,
-                        base_text: None,
-                        prefetched,
-                        selected_media: None,
-                    })
-                    .await
+                Box::pin(self.audio.execute(super::audio::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    progress_message_id: None,
+                    base_text: None,
+                    prefetched,
+                    selected_media: None,
+                }))
+                .await
             }
             MediaType::Photo => {
-                self.photo
-                    .execute(super::photo::DownloadInput {
-                        current_message: input.current_message,
-                        message_id: input.message_id,
-                        chat_id: input.chat_id,
-                        params: input.params,
-                        url: input.url,
-                        chat_cfg: input.chat_cfg,
-                        link_is_visible: input.link_is_visible,
-                        prefetched,
-                    })
-                    .await
+                Box::pin(self.photo.execute(super::photo::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    prefetched,
+                }))
+                .await
             }
         }?;
         Ok(match sent_message {
@@ -842,7 +855,7 @@ fn is_image_ext(ext: &str) -> bool {
 mod tests {
     use url::Url;
 
-    use super::{has_audio_stream, UncachedMedia};
+    use super::{has_audio_stream, has_video_stream, UncachedMedia};
     use crate::entities::{Media, MediaFormat};
 
     fn entry(ext: &str) -> UncachedMedia {
@@ -875,6 +888,19 @@ mod tests {
             filesize_approx: None,
         };
         (media, vec![(format, Some(serde_json::json!({}).to_string()))])
+    }
+
+    #[test]
+    fn direct_video_without_dimensions_and_sized_photo_are_distinct() {
+        let mut photo = entry("jpg");
+        photo.0.direct_url = Some(photo.0.webpage_url.clone());
+        photo.1[0].0.format_id = proto::PHOTO_FORMAT_ID.into();
+        photo.1[0].0.width = Some(900);
+        assert!(!has_video_stream(&[], &[photo]));
+        let mut video = entry("webm");
+        video.0.direct_url = Some(video.0.webpage_url.clone());
+        video.1[0].0.format_id = "direct".into();
+        assert!(has_video_stream(&[], &[video]));
     }
 
     #[test]

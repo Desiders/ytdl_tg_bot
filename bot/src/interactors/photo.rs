@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::{
     config::Config,
-    entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range},
+    entities::{language::Language, ChatConfig, Media, MediaInPlaylist, Params, Range},
     handlers_utils::progress,
     interactors::Interactor,
     services::{
@@ -16,11 +16,11 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{MessengerPort, SentMessage, TextFormat, UploadTarget},
+        messenger::{MessengerError, MessengerPort, SentMessage, TextFormat, UploadTarget, UploadedMedia},
         send_media,
     },
     utils::ErrorFormatter,
-    value_objects::video_preferences::VideoPreferences,
+    value_objects::{video_preferences::VideoPreferences, MediaType},
 };
 
 pub struct Download<Messenger> {
@@ -30,7 +30,7 @@ pub struct Download<Messenger> {
     get_media: Arc<get_media::GetPhotoByURL>,
     upload_media: Arc<send_media::upload::SendPhotoUrl<Messenger>>,
     send_media_by_id: Arc<send_media::id::SendPhoto<Messenger>>,
-    send_playlist: Arc<send_media::id::SendPhotoPlaylist<Messenger>>,
+    send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
     add_downloaded_media: Arc<downloaded_media::AddPhoto>,
 }
 
@@ -44,7 +44,7 @@ impl<Messenger> Download<Messenger> {
         get_media: Arc<get_media::GetPhotoByURL>,
         upload_media: Arc<send_media::upload::SendPhotoUrl<Messenger>>,
         send_media_by_id: Arc<send_media::id::SendPhoto<Messenger>>,
-        send_playlist: Arc<send_media::id::SendPhotoPlaylist<Messenger>>,
+        send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
         add_downloaded_media: Arc<downloaded_media::AddPhoto>,
     ) -> Self {
         Self {
@@ -131,6 +131,7 @@ where
             None => {
                 self.get_media
                     .execute(get_media::GetMediaByURLInput {
+                        allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
                         cache_search: input.url.as_str(),
@@ -198,16 +199,16 @@ where
                         ));
                         continue;
                     };
-                    let uploaded = match self
-                        .upload_media
-                        .execute(send_media::upload::SendPhotoUrlInput {
-                            target,
-                            photo_url,
-                            description: media.description.as_deref(),
-                            webpage_url: &media.webpage_url,
-                            link_label: target.link_label(input.link_is_visible, &link),
-                        })
-                        .await
+                    let uploaded = match upload(
+                        &self.upload_media,
+                        &self.add_downloaded_media,
+                        &media,
+                        target,
+                        photo_url,
+                        target.link_label(input.link_is_visible, &link),
+                        overwrite_cache,
+                    )
+                    .await
                     {
                         Ok(val) => val,
                         Err(err) => {
@@ -220,28 +221,11 @@ where
                         }
                     };
 
-                    if let Err(err) = self
-                        .add_downloaded_media
-                        .execute(downloaded_media::AddMediaInput {
-                            file_id: uploaded.remote_id.to_string(),
-                            id: media.id,
-                            display_id: media.display_id,
-                            description: media.description.clone(),
-                            media_format_id: None,
-                            domain: media.webpage_url.host_str().map(ToOwned::to_owned),
-                            audio_language: Language::default(),
-                            sections: None,
-                            overwrite_cache,
-                        })
-                        .await
-                    {
-                        error!(%err, "Add error");
-                    }
-
                     if let Some(message) = uploaded.message {
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        media_type: MediaType::Photo,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -253,6 +237,7 @@ where
                 let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        shared_caption: false,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: (playlist_len == 1).then_some(progress_message_id),
@@ -326,4 +311,41 @@ where
 
         Ok(sent_message)
     }
+}
+
+pub(super) async fn upload<Messenger: MessengerPort>(
+    sender: &send_media::upload::SendPhotoUrl<Messenger>,
+    cache: &downloaded_media::AddPhoto,
+    media: &Media,
+    target: UploadTarget,
+    photo_url: &Url,
+    link_label: Option<&str>,
+    overwrite_cache: bool,
+) -> Result<UploadedMedia, MessengerError> {
+    let uploaded = sender
+        .execute(send_media::upload::SendPhotoUrlInput {
+            target,
+            photo_url,
+            description: media.description.as_deref(),
+            webpage_url: &media.webpage_url,
+            link_label,
+        })
+        .await?;
+    if let Err(err) = cache
+        .execute(downloaded_media::AddMediaInput {
+            file_id: uploaded.remote_id.to_string(),
+            id: media.id.clone(),
+            display_id: media.display_id.clone(),
+            description: media.description.clone(),
+            media_format_id: None,
+            domain: media.webpage_url.host_str().map(ToOwned::to_owned),
+            audio_language: Language::default(),
+            sections: None,
+            overwrite_cache,
+        })
+        .await
+    {
+        error!(%err, "Add error");
+    }
+    Ok(uploaded)
 }

@@ -5,6 +5,9 @@
     clippy::too_many_lines
 )]
 
+pub const MAX_MEDIA_GROUP: usize = 10;
+pub const PHOTO_FORMAT_ID: &str = "photo";
+
 /// Hard total budget for one admitted media execution, including streaming.
 pub const MEDIA_EXECUTION_LIMIT_SECS: u64 = 360;
 /// Generated slideshows already carry the post text from the photo extractor.

@@ -5,6 +5,7 @@ use crate::{
         DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest,
         SentMessage,
     },
+    value_objects::MediaType,
 };
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub struct SendMediaInput<'a> {
 }
 
 pub struct SendPlaylistInput<'a> {
+    pub shared_caption: bool,
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
     pub edit_message_id: Option<i64>,
@@ -319,18 +321,18 @@ where
     }
 }
 
-pub struct SendVideoPlaylist<Messenger> {
+pub struct SendPlaylist<Messenger> {
     messenger: Arc<Messenger>,
 }
 
-impl<Messenger> SendVideoPlaylist<Messenger> {
+impl<Messenger> SendPlaylist<Messenger> {
     #[must_use]
     pub const fn new(messenger: Arc<Messenger>) -> Self {
         Self { messenger }
     }
 }
 
-impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendVideoPlaylist<Messenger>
+impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendPlaylist<Messenger>
 where
     Messenger: MessengerPort,
 {
@@ -343,125 +345,28 @@ where
         }
         if let [item] = input.playlist {
             if input.edit_message_id.is_some() {
-                return SendVideo::new(Arc::clone(&self.messenger))
-                    .execute(SendMediaInput {
-                        chat_id: input.chat_id,
-                        reply_to_message_id: input.reply_to_message_id,
-                        edit_message_id: input.edit_message_id,
-                        id: &item.file_id,
-                        webpage_url: item.webpage_url.as_ref(),
-                        link_label: input.link_label,
-                        description: item.description.as_deref(),
-                        caption: input.caption,
-                    })
-                    .await
-                    .map(Some);
+                let input = SendMediaInput {
+                    chat_id: input.chat_id,
+                    reply_to_message_id: input.reply_to_message_id,
+                    edit_message_id: input.edit_message_id,
+                    id: &item.file_id,
+                    webpage_url: item.webpage_url.as_ref(),
+                    link_label: input.link_label,
+                    description: item.description.as_deref(),
+                    caption: input.caption,
+                };
+                let messenger = Arc::clone(&self.messenger);
+                return match item.media_type {
+                    MediaType::Video => SendVideo::new(messenger).execute(input).await,
+                    MediaType::Audio => SendAudio::new(messenger).execute(input).await,
+                    MediaType::Photo => SendPhoto::new(messenger).execute(input).await,
+                }
+                .map(Some);
             }
         }
         self.messenger
-            .send_video_group(SendMediaGroupRequest {
-                chat_id: input.chat_id,
-                reply_to_message_id: input.reply_to_message_id,
-                items: input.playlist,
-                link_label: input.link_label,
-                caption: input.caption,
-            })
-            .await
-    }
-}
-
-pub struct SendAudioPlaylist<Messenger> {
-    messenger: Arc<Messenger>,
-}
-
-impl<Messenger> SendAudioPlaylist<Messenger> {
-    #[must_use]
-    pub const fn new(messenger: Arc<Messenger>) -> Self {
-        Self { messenger }
-    }
-}
-
-pub struct SendPhotoPlaylist<Messenger> {
-    messenger: Arc<Messenger>,
-}
-
-impl<Messenger> SendPhotoPlaylist<Messenger> {
-    #[must_use]
-    pub const fn new(messenger: Arc<Messenger>) -> Self {
-        Self { messenger }
-    }
-}
-
-impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendAudioPlaylist<Messenger>
-where
-    Messenger: MessengerPort,
-{
-    type Output = Option<SentMessage>;
-    type Err = MessengerError;
-
-    async fn execute(self, input: SendPlaylistInput<'_>) -> Result<Self::Output, Self::Err> {
-        if input.playlist.is_empty() {
-            return Ok(None);
-        }
-        if let [item] = input.playlist {
-            if input.edit_message_id.is_some() {
-                return SendAudio::new(Arc::clone(&self.messenger))
-                    .execute(SendMediaInput {
-                        chat_id: input.chat_id,
-                        reply_to_message_id: input.reply_to_message_id,
-                        edit_message_id: input.edit_message_id,
-                        id: &item.file_id,
-                        webpage_url: item.webpage_url.as_ref(),
-                        link_label: input.link_label,
-                        description: item.description.as_deref(),
-                        caption: input.caption,
-                    })
-                    .await
-                    .map(Some);
-            }
-        }
-        self.messenger
-            .send_audio_group(SendMediaGroupRequest {
-                chat_id: input.chat_id,
-                reply_to_message_id: input.reply_to_message_id,
-                items: input.playlist,
-                link_label: input.link_label,
-                caption: input.caption,
-            })
-            .await
-    }
-}
-
-impl<Messenger> Interactor<SendPlaylistInput<'_>> for &SendPhotoPlaylist<Messenger>
-where
-    Messenger: MessengerPort,
-{
-    type Output = Option<SentMessage>;
-    type Err = MessengerError;
-
-    async fn execute(self, input: SendPlaylistInput<'_>) -> Result<Self::Output, Self::Err> {
-        if input.playlist.is_empty() {
-            return Ok(None);
-        }
-        if let [item] = input.playlist {
-            if input.edit_message_id.is_some() {
-                return SendPhoto::new(Arc::clone(&self.messenger))
-                    .execute(SendMediaInput {
-                        chat_id: input.chat_id,
-                        reply_to_message_id: input.reply_to_message_id,
-                        edit_message_id: input.edit_message_id,
-                        id: &item.file_id,
-                        webpage_url: item.webpage_url.as_ref(),
-                        link_label: input.link_label,
-                        description: item.description.as_deref(),
-                        caption: input.caption,
-                    })
-                    .await
-                    .map(Some);
-            }
-        }
-        self.messenger
-            .send_photo_group(SendMediaGroupRequest {
+            .send_media_group(SendMediaGroupRequest {
+                shared_caption: input.shared_caption,
                 chat_id: input.chat_id,
                 reply_to_message_id: input.reply_to_message_id,
                 items: input.playlist,

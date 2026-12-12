@@ -23,7 +23,7 @@ use crate::{
         send_media,
     },
     utils::{prefixed, ErrorFormatter},
-    value_objects::{video_preferences::VideoPreferences, SelectedMedia},
+    value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
 };
 
 pub struct Download<Messenger> {
@@ -34,7 +34,7 @@ pub struct Download<Messenger> {
     media_downloader: Arc<media::DownloadAudio>,
     upload_media: Arc<send_media::upload::SendAudio<Messenger>>,
     send_media_by_id: Arc<send_media::id::SendAudio<Messenger>>,
-    send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+    send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
     add_downloaded_media: Arc<downloaded_media::AddAudio>,
 }
 
@@ -49,7 +49,7 @@ impl<Messenger> Download<Messenger> {
         media_downloader: Arc<media::DownloadAudio>,
         upload_media: Arc<send_media::upload::SendAudio<Messenger>>,
         send_media_by_id: Arc<send_media::id::SendAudio<Messenger>>,
-        send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+        send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
         add_downloaded_media: Arc<downloaded_media::AddAudio>,
     ) -> Self {
         Self {
@@ -175,6 +175,7 @@ where
             None => {
                 self.get_media
                     .execute(get_media::GetMediaByURLInput {
+                        allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
                         cache_search: input.url.as_str(),
@@ -355,6 +356,7 @@ where
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        media_type: MediaType::Audio,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -366,6 +368,7 @@ where
                 let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        shared_caption: false,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: (playlist_len == 1).then_some(progress_message_id),
@@ -444,7 +447,7 @@ where
 pub struct Random<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     get_media: Arc<downloaded_media::GetRandomAudio>,
-    send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+    send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
 }
 
 impl<Messenger> Random<Messenger> {
@@ -452,7 +455,7 @@ impl<Messenger> Random<Messenger> {
     pub const fn new(
         error_formatter: Arc<ErrorFormatter>,
         get_media: Arc<downloaded_media::GetRandomAudio>,
-        send_playlist: Arc<send_media::id::SendAudioPlaylist<Messenger>>,
+        send_playlist: Arc<send_media::id::SendPlaylist<Messenger>>,
     ) -> Self {
         Self {
             error_formatter,
@@ -491,6 +494,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        shared_caption: false,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: None,
@@ -498,6 +502,7 @@ where
                             .into_iter()
                             .enumerate()
                             .map(|(index, media)| MediaInPlaylist {
+                                media_type: MediaType::Audio,
                                 description: media.description,
                                 file_id: media.file_id,
                                 playlist_index: index.try_into().unwrap(),
