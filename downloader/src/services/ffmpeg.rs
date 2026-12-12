@@ -195,7 +195,8 @@ pub async fn render_slideshow(
         "-to",
         &end,
     ]);
-    args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "4", "-g", "60"]);
+    // Let x264 place keyframes at slide changes without forcing one every two seconds.
+    args.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "4", "-g", "300"]);
     args.extend(["-c:a", "aac", "-movflags", "+faststart", "-f", "mp4", &output_file_path]);
     run_ffmpeg(&args, executable_path, timeout).await
 }
