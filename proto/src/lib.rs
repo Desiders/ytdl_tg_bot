@@ -9,6 +9,13 @@
 pub const MEDIA_EXECUTION_LIMIT_SECS: u64 = 360;
 /// A selected native format disappeared before execution started.
 pub const FORMAT_UNAVAILABLE: &str = "Requested format is unavailable";
+pub const DOWNLOAD_TIMEOUT: &str = "Download exceeded emergency execution limit";
+pub const LIVESTREAM_UNSUPPORTED: &str = "Livestream downloads are not supported";
+pub const FILE_SIZE_LIMIT_HEADER: &str = "x-file-size-limit";
+pub const FILE_TOO_LARGE: &str = "File exceeds max file size";
+pub const NO_FORMATS_FIT: &str = "No downloadable formats fit max file size";
+pub const AUTHENTICATION_REQUIRED: &str = "Authentication required";
+pub const GEO_RESTRICTED: &str = "Geo restricted";
 /// Set only on a downloader stream error after its execution future has ended.
 pub const TERMINAL_DOWNLOAD_STATUS_HEADER: &str = "x-download-terminal";
 /// The only pre-admission `RESOURCE_EXHAUSTED` response that permits node failover.

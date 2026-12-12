@@ -1,9 +1,6 @@
 use rust_i18n::t;
 use std::sync::Arc;
-use telers::{
-    errors::HandlerError,
-    utils::text::{html_expandable_blockquote, html_quote},
-};
+use telers::errors::HandlerError;
 use tokio::sync::watch;
 use tracing::{debug, error, instrument, warn};
 use url::Url;
@@ -85,6 +82,9 @@ where
     async fn execute(self, input: DownloadInput<'_>) -> Result<Self::Output, Self::Err> {
         debug!("Got url");
         let locale = input.chat_cfg.locale();
+        let max_file_size = self.cfg.yt_dlp.max_file_size;
+        let link = t!("download.link", locale = locale.as_str());
+        let link_label = input.link_is_visible.then_some(link.as_ref());
 
         let progress_message = match progress::new(
             self.messenger.as_ref(),
@@ -109,11 +109,7 @@ where
                 Ok(value) => value,
                 Err(err) => {
                     error!(%err, "Parse range error");
-                    let text = format!(
-                        "{}\n{}",
-                        t!("download.error_parse_range", locale = locale.as_str()),
-                        html_expandable_blockquote(html_quote(self.error_formatter.format(&err).as_ref()))
-                    );
+                    let text = progress::range_error(&err, locale.as_str());
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
@@ -159,20 +155,15 @@ where
                         edit_message_id: Some(progress_message_id),
                         id: &file_id,
                         webpage_url: Some(input.url),
-                        link_is_visible: input.link_is_visible,
+                        link_label,
                         caption: None,
                         description: description.as_deref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
                 {
-                    let err = self.error_formatter.format(&err);
-                    error!(%err, "Send error");
-                    let text = format!(
-                        "{}\n{}",
-                        t!("download.error_send_media", locale = locale.as_str()),
-                        html_expandable_blockquote(html_quote(err.as_ref()))
-                    );
+                    error!(err = %self.error_formatter.format(&err), "Send error");
+                    let text = progress::send_error(&err, locale.as_str(), &self.error_formatter, false).render(Some(input.url), None);
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
@@ -184,29 +175,26 @@ where
                     .await;
                 }
             }
-            Ok(Playlist { cached, uncached }) => {
-                let mut failed_media = vec![];
+            Ok(Playlist { cached, uncached, skipped }) => {
+                let mut failed_media = progress::skipped_media(skipped, max_file_size, locale.as_str(), &self.error_formatter);
+                let playlist_len = cached.len() + uncached.len() + failed_media.len();
                 let single = UploadTarget::Edit {
                     chat_id: input.chat_id,
                     message_id: progress_message_id,
                 };
-                let target = send_media::upload::target(single, cached.len() + uncached.len(), self.cfg.chat.receiver_chat_id);
+                let target = send_media::upload::target(single, playlist_len, self.cfg.chat.receiver_chat_id);
                 let mut downloaded_playlist = cached;
 
-                let _ = progress::is_sending(
-                    self.messenger.as_ref(),
-                    input.chat_id,
-                    progress_message_id,
-                    input.chat_cfg.locale().as_str(),
-                    None,
-                )
-                .await;
+                let _ = progress::is_sending(self.messenger.as_ref(), input.chat_id, progress_message_id, locale.as_str(), None).await;
                 for (media, _formats) in uncached {
                     let Some(photo_url) = media.direct_url.as_ref() else {
-                        failed_media.push(progress::FailedMedia {
-                            webpage_url: media.webpage_url.clone(),
-                            errs: vec![html_quote("Photo URL is missing in downloader response")],
-                        });
+                        failed_media.push(progress::FailedMedia::new(
+                            media,
+                            progress::ErrorMessage {
+                                reason: t!("download.photo_missing", locale = locale.as_str()).into_owned(),
+                                details: String::new(),
+                            },
+                        ));
                         continue;
                     };
                     let uploaded = match self
@@ -216,18 +204,17 @@ where
                             photo_url,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: input.link_is_visible,
+                            link_label: target.link_label(input.link_is_visible, &link),
                         })
                         .await
                     {
                         Ok(val) => val,
                         Err(err) => {
-                            let err = self.error_formatter.format(&err);
-                            error!(%err, "Send error");
-                            failed_media.push(progress::FailedMedia {
-                                webpage_url: media.webpage_url.clone(),
-                                errs: vec![progress::upload_error(err.as_ref(), input.chat_cfg.locale().as_str())],
-                            });
+                            error!(err = %self.error_formatter.format(&err), "Send error");
+                            failed_media.push(progress::FailedMedia::new(
+                                media,
+                                progress::send_error(&err, locale.as_str(), &self.error_formatter, playlist_len == 1),
+                            ));
                             continue;
                         }
                     };
@@ -261,41 +248,31 @@ where
                     });
                 }
 
-                let media_to_send_count = downloaded_playlist.len();
-                let _ = progress::is_errors_if_exist(
-                    self.messenger.as_ref(),
-                    input.chat_id,
-                    progress_message_id,
-                    &failed_media,
-                    Some(input.url),
-                    media_to_send_count,
-                    input.chat_cfg.locale().as_str(),
-                    None,
-                )
-                .await;
-
                 downloaded_playlist.sort_by_key(|item| item.playlist_index);
-                if let Err(err) = self
+                let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
-                        edit_message_id: failed_media.is_empty().then_some(progress_message_id),
-                        playlist: downloaded_playlist,
-                        link_is_visible: input.link_is_visible,
+                        edit_message_id: (playlist_len == 1).then_some(progress_message_id),
+                        playlist: &downloaded_playlist,
+                        link_label,
                         caption: None,
                     })
-                    .await
-                    .map(|message| sent_message = message)
-                {
-                    let err = self.error_formatter.format(&err);
-                    error!(%err, "Send playlist error");
-                    let text = format!(
-                        "{}\n{}",
-                        t!("download.error_send_playlist", locale = locale.as_str()),
-                        html_expandable_blockquote(html_quote(err.as_ref()))
-                    );
-                    let _ = progress::is_error_in_progress(
+                    .await;
+                if let Err(err) = &result {
+                    error!(err = %self.error_formatter.format(err), "Send playlist error");
+                }
+                if let Some(message) = progress::playlist_error(
+                    failed_media,
+                    playlist_len,
+                    &downloaded_playlist,
+                    result.as_ref().err(),
+                    locale.as_str(),
+                    &self.error_formatter,
+                ) {
+                    let text = message.render(Some(input.url), None);
+                    if let Err(err) = progress::is_error_in_progress(
                         self.messenger.as_ref(),
                         input.chat_id,
                         progress_message_id,
@@ -303,13 +280,14 @@ where
                         Some(input.url),
                         Some(TextFormat::Html),
                     )
-                    .await;
-                } else if media_to_send_count != 1 && failed_media.is_empty() {
-                    // Keep the progress message when there were per-photo errors: sending an empty
-                    // playlist "succeeds" as a no-op, and deleting here would wipe the error we just
-                    // showed via `is_errors_if_exist`.
+                    .await
+                    {
+                        error!(err = %self.error_formatter.format(&err), "Report playlist failure");
+                    }
+                } else if playlist_len > 1 {
                     let _ = progress::delete(self.messenger.as_ref(), input.chat_id, progress_message_id).await;
                 }
+                sent_message = result.ok().flatten();
             }
             Ok(Empty) => {
                 warn!("No media");
@@ -324,13 +302,15 @@ where
                 .await;
             }
             Err(err) => {
-                let err = self.error_formatter.format(&err);
-                error!(%err, "Get media error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_get_media", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %self.error_formatter.format(&err), "Get media error");
+                let text = progress::info_error(
+                    &err,
+                    "download.error_get_media",
+                    max_file_size,
+                    locale.as_str(),
+                    &self.error_formatter,
+                )
+                .render(Some(input.url), None);
                 let _ = progress::is_error_in_progress(
                     self.messenger.as_ref(),
                     input.chat_id,

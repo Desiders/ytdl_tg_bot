@@ -17,10 +17,9 @@ use crate::{
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, SentMessage, TextFormat},
         node_router::{get_media_info, NodeRouter},
     },
-    utils::{truncate_text, ErrorFormatter, CAPTION_UNITS},
+    utils::{truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
 };
 
-const BODY_UNITS: usize = 4_096;
 const POST_INFO_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Display<Messenger> {
@@ -86,7 +85,10 @@ where
             Ok(Ok(_)) => None,
         };
         let Some(posts) = posts else { return Ok(false) };
-        let text = render(&posts, url, input.has_media, job.link_is_visible);
+        let link = job
+            .link_is_visible
+            .then(|| t!("download.link", locale = job.chat_cfg.locale().as_str()));
+        let text = render(&posts, url, input.has_media, link.as_deref());
         let delivered = match &job.target {
             JobTarget::Command { chat_id, message_id } => {
                 if input.has_media {
@@ -146,11 +148,11 @@ where
             error!(err = %formatted, "Display post text error");
             if !input.has_media {
                 if !job.quiet {
-                    let text = format!(
-                        "{}\n{}",
-                        t!("download.error_send_message", locale = job.chat_cfg.locale().as_str()),
-                        html_expandable_blockquote(html_quote(formatted.as_ref()))
-                    );
+                    let text = progress::ErrorMessage {
+                        reason: t!("download.error_send_message", locale = job.chat_cfg.locale().as_str()).into_owned(),
+                        details: formatted.to_string(),
+                    }
+                    .render(Some(url), None);
                     match &job.target {
                         JobTarget::Command { chat_id, message_id } => {
                             let text = progress::with_link(&text, url, Some(TextFormat::Html));
@@ -196,14 +198,19 @@ fn source_url(post: &PostEntry, fallback: &Url) -> Url {
         .unwrap_or_else(|| fallback.clone())
 }
 
-fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible: bool) -> String {
+fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&str>) -> String {
     let limit = if has_media { CAPTION_UNITS } else { BODY_UNITS };
-    let footer = if link_is_visible {
-        html_text_link("Link", html_quote(source_url(&posts[0], fallback).as_str()))
+    let footer = if let Some(link) = link {
+        html_text_link(link, html_quote(source_url(&posts[0], fallback).as_str()))
     } else {
         String::new()
     };
-    let body_limit = limit - if link_is_visible { "Link".len() + 2 } else { 0 };
+    let body_limit = limit
+        - if let Some(link) = link {
+            link.encode_utf16().count() + 2
+        } else {
+            0
+        };
     let mut context = posts.iter().skip(1).filter(|post| !post.text.trim().is_empty()).peekable();
     let main_author = if context.peek().is_some() {
         author_label(&posts[0])
@@ -215,9 +222,11 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
     let mut parts = Vec::new();
     for post in context {
         let separator = if main.is_empty() && parts.is_empty() { 0 } else { 2 };
-        let url = link_is_visible.then(|| source_url(post, fallback)).filter(|url| url != fallback);
+        let url = link
+            .map(|link| (link, source_url(post, fallback)))
+            .filter(|(_, url)| url != fallback);
         let author = author_label(post);
-        let Some((html, units)) = render_entry(post, &author, remaining.saturating_sub(separator), url.as_ref()) else {
+        let Some((html, units)) = render_entry(post, &author, remaining.saturating_sub(separator), url) else {
             break;
         };
         remaining -= units + separator;
@@ -232,7 +241,7 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link_is_visible:
     parts.join("\n\n")
 }
 
-fn render_entry(post: &PostEntry, label: &str, limit: usize, url: Option<&Url>) -> Option<(String, usize)> {
+fn render_entry(post: &PostEntry, label: &str, limit: usize, link: Option<(&str, Url)>) -> Option<(String, usize)> {
     if post.text.trim().is_empty() {
         return None;
     }
@@ -241,13 +250,13 @@ fn render_entry(post: &PostEntry, label: &str, limit: usize, url: Option<&Url>) 
     } else {
         format!("<b>{}</b>\n", html_quote(label))
     };
-    let footer = if let Some(url) = url {
-        format!("\n{}", html_text_link("Link", html_quote(url.as_str())))
+    let footer = if let Some((link, url)) = &link {
+        format!("\n{}", html_text_link(link, html_quote(url.as_str())))
     } else {
         String::new()
     };
-    let overhead =
-        if header.is_empty() { 0 } else { label.encode_utf16().count() + 1 } + if footer.is_empty() { 0 } else { "\nLink".len() };
+    let overhead = if header.is_empty() { 0 } else { label.encode_utf16().count() + 1 }
+        + link.map_or(0, |(label, _)| label.encode_utf16().count() + 1);
     if overhead >= limit {
         return None;
     }
@@ -288,13 +297,13 @@ mod tests {
         let main = "<blockquote expandable><b>@main_handle</b>\nMain reply</blockquote>";
         for has_media in [true, false] {
             assert_eq!(
-                render(&posts, &url, has_media, true),
+                render(&posts, &url, has_media, Some("Link")),
                 format!(
                     "{first}\n<a href=\"https://example.test/chain/first\">Link</a></blockquote>\n\n{second}\n\n{main}\n\n<a href=\"{url}\">Link</a>"
                 )
             );
             assert_eq!(
-                render(&posts, &url, has_media, false),
+                render(&posts, &url, has_media, None),
                 format!("{first}</blockquote>\n\n{second}\n\n{main}")
             );
         }
@@ -310,7 +319,7 @@ mod tests {
         };
         let link = "<a href=\"https://source.example.invalid/post?one=1&amp;two=2\">Link</a>";
         let footer = format!("\n\n{link}");
-        let text = render(std::slice::from_ref(&main), &url, true, true);
+        let text = render(std::slice::from_ref(&main), &url, true, Some("Link"));
         let short = "<blockquote expandable>Hello &lt;world&gt; &amp; friends</blockquote>";
         assert_eq!(text, format!("{short}{footer}"));
         let short_with_author = "<blockquote expandable><b>Author</b>\nHello &lt;world&gt; &amp; friends</blockquote>";
@@ -321,18 +330,18 @@ mod tests {
             author_handle: Some("quoted_handle".into()),
             webpage_url: "https://source.example.invalid/context?one=1&two=2".into(),
         };
-        let text = render(&[main.clone(), quote.clone()], &url, true, true);
+        let text = render(&[main.clone(), quote.clone()], &url, true, Some("Link"));
         assert!(text.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
         assert!(text.contains("…\n<a href=\"https://source.example.invalid/context?one=1&amp;two=2\">Link</a></blockquote>"));
         assert!(text.ends_with(&format!("{short_with_author}{footer}")));
-        let hidden = render(&[main.clone(), quote], &url, true, false);
+        let hidden = render(&[main.clone(), quote], &url, true, None);
         assert!(!hidden.contains("<a "));
         assert!(hidden.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
         assert!(hidden.ends_with(short_with_author));
 
         let mut long = main;
         long.text = "😀<&>".repeat(2_000);
-        let text = render(std::slice::from_ref(&long), &url, true, true);
+        let text = render(std::slice::from_ref(&long), &url, true, Some("Link"));
         assert_eq!(
             text,
             format!(
@@ -341,21 +350,21 @@ mod tests {
             )
         );
         long.text = "😀".repeat(3_000);
-        let text = render(std::slice::from_ref(&long), &url, false, true);
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
         assert_eq!(
             text,
             format!("{}{footer}", html_expandable_blockquote(format!("{}…", "😀".repeat(2_044))))
         );
 
         long.text = "Long text ".repeat(150);
-        let text = render(std::slice::from_ref(&long), &url, false, true);
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
         assert_eq!(text, format!("{}{footer}", html_expandable_blockquote(&long.text)));
 
         long.author = None;
-        let text = render(std::slice::from_ref(&long), &url, false, true);
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
         assert_eq!(text, format!("{}\n\n{link}", html_expandable_blockquote(&long.text)));
         assert_eq!(
-            render(std::slice::from_ref(&long), &url, false, false),
+            render(std::slice::from_ref(&long), &url, false, None),
             html_expandable_blockquote(&long.text)
         );
     }

@@ -1,10 +1,10 @@
 pub mod format;
 pub mod telegram;
 
-use crate::entities::MediaForUpload;
+use crate::entities::{MediaForUpload, MediaInPlaylist};
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
+use std::{future::Future, ops::Range};
 use telers::errors::HandlerError;
 use url::Url;
 
@@ -19,6 +19,14 @@ pub enum MessengerError {
     AdministratorRequired(Box<str>),
     #[error("Messenger error: {0}")]
     EditTargetUnavailable(Box<str>),
+    #[error("Telegram requested a wait of {0} seconds")]
+    RetryAfter(u64),
+    #[error("Sent {sent} of {total} media items: {failures:?}")]
+    PartialGroup {
+        sent: usize,
+        total: usize,
+        failures: Vec<(Range<usize>, MessengerError)>,
+    },
     #[error("Messenger error: {0}")]
     Other(Box<str>),
 }
@@ -199,6 +207,12 @@ pub enum UploadTarget {
 }
 
 impl UploadTarget {
+    /// Staging uploads always include the source, even when it is hidden in the destination chat.
+    #[must_use]
+    pub fn link_label(self, visible: bool, label: &str) -> Option<&str> {
+        (visible || matches!(self, Self::Staging { .. })).then_some(label)
+    }
+
     #[must_use]
     pub const fn chat_id(self) -> i64 {
         match self {
@@ -223,7 +237,7 @@ pub struct UploadVideoRequest<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct UploadAudioRequest<'a> {
@@ -236,7 +250,7 @@ pub struct UploadAudioRequest<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct UploadPhotoRequest<'a> {
@@ -245,7 +259,7 @@ pub struct UploadPhotoRequest<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct UploadPhotoUrlRequest<'a> {
@@ -253,7 +267,7 @@ pub struct UploadPhotoUrlRequest<'a> {
     pub photo_url: &'a Url,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
 }
 
 pub struct SendMediaByIdRequest<'a> {
@@ -261,7 +275,7 @@ pub struct SendMediaByIdRequest<'a> {
     pub reply_to_message_id: Option<i64>,
     pub remote_id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
     pub description: Option<&'a str>,
 }
@@ -270,23 +284,17 @@ pub struct EditMediaByIdRequest<'a> {
     pub target: EditTarget<'a>,
     pub remote_id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
     pub description: Option<&'a str>,
 }
 
-pub struct MediaGroupItem {
-    pub remote_id: Box<str>,
-    pub webpage_url: Option<Url>,
-    pub description: Option<String>,
-}
-
-pub struct SendMediaGroupRequest {
+pub struct SendMediaGroupRequest<'a> {
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
-    pub items: Vec<MediaGroupItem>,
-    pub link_is_visible: bool,
-    pub caption: Option<String>,
+    pub items: &'a [MediaInPlaylist],
+    pub link_label: Option<&'a str>,
+    pub caption: Option<&'a str>,
 }
 
 pub trait MessengerPort: Send + Sync {
@@ -347,9 +355,18 @@ pub trait MessengerPort: Send + Sync {
 
     fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
-    fn send_video_group(&self, request: SendMediaGroupRequest) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
+    fn send_video_group(
+        &self,
+        request: SendMediaGroupRequest<'_>,
+    ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
 
-    fn send_audio_group(&self, request: SendMediaGroupRequest) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
+    fn send_audio_group(
+        &self,
+        request: SendMediaGroupRequest<'_>,
+    ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
 
-    fn send_photo_group(&self, request: SendMediaGroupRequest) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
+    fn send_photo_group(
+        &self,
+        request: SendMediaGroupRequest<'_>,
+    ) -> impl Future<Output = Result<Option<SentMessage>, MessengerError>> + Send;
 }

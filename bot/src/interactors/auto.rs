@@ -38,6 +38,7 @@ pub struct FulfillCtx<'a> {
     pub message_id: i64,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub link_label: &'a str,
     pub sections: Option<&'a Sections>,
     pub audio_language: &'a Language,
     pub overwrite_cache: bool,
@@ -94,7 +95,7 @@ where
                         edit_message_id: None,
                         id: &file_id,
                         webpage_url: Some(ctx.url),
-                        link_is_visible: ctx.link_is_visible,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
                     })
@@ -104,7 +105,7 @@ where
                     error!(err = %self.error_formatter.format(&err), "Send error");
                 }
             }
-            Playlist { cached, uncached } => {
+            Playlist { cached, uncached, .. } => {
                 let single = UploadTarget::Reply {
                     chat_id: ctx.chat_id,
                     message_id: ctx.message_id,
@@ -138,7 +139,7 @@ where
                             duration,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: ctx.link_is_visible,
+                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                         })
                         .await
                     {
@@ -188,8 +189,8 @@ where
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
-                        playlist: downloaded_playlist,
-                        link_is_visible: ctx.link_is_visible,
+                        playlist: &downloaded_playlist,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                     })
                     .await
@@ -251,7 +252,7 @@ where
                         edit_message_id: None,
                         id: &file_id,
                         webpage_url: Some(ctx.url),
-                        link_is_visible: ctx.link_is_visible,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
                     })
@@ -261,7 +262,7 @@ where
                     error!(err = %self.error_formatter.format(&err), "Send error");
                 }
             }
-            Playlist { cached, uncached } => {
+            Playlist { cached, uncached, .. } => {
                 let single = UploadTarget::Reply {
                     chat_id: ctx.chat_id,
                     message_id: ctx.message_id,
@@ -281,7 +282,7 @@ where
                             photo_url,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
-                            link_is_visible: ctx.link_is_visible,
+                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                         })
                         .await
                     {
@@ -328,8 +329,8 @@ where
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
-                        playlist: downloaded_playlist,
-                        link_is_visible: ctx.link_is_visible,
+                        playlist: &downloaded_playlist,
+                        link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                     })
                     .await
@@ -386,6 +387,7 @@ pub struct AutoQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub link_label: &'a str,
     pub video_preferences: VideoPreferences,
 }
 
@@ -431,6 +433,7 @@ where
             message_id: input.message_id,
             url: input.url,
             link_is_visible: input.link_is_visible,
+            link_label: input.link_label,
             sections: sections.as_ref(),
             audio_language: &audio_language,
             overwrite_cache,
@@ -529,7 +532,9 @@ async fn probe_video(
         .ok()?
     {
         SingleCached(file_id, description) => Some((MediaType::Video, SingleCached(file_id, description))),
-        Playlist { cached, uncached } if has_video_stream(&cached, &uncached) => Some((MediaType::Video, Playlist { cached, uncached })),
+        Playlist { cached, uncached, skipped } if has_video_stream(&cached, &uncached) => {
+            Some((MediaType::Video, Playlist { cached, uncached, skipped }))
+        }
         _ => None,
     }
 }

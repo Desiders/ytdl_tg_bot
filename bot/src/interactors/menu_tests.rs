@@ -219,13 +219,13 @@ impl MessengerPort for RecordingMessenger {
     async fn edit_photo_by_id(&self, _: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn send_video_group(&self, _: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_video_group(&self, _: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         unreachable!()
     }
-    async fn send_audio_group(&self, _: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_audio_group(&self, _: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         unreachable!()
     }
-    async fn send_photo_group(&self, _: SendMediaGroupRequest) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_photo_group(&self, _: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         unreachable!()
     }
 }

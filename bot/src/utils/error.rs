@@ -80,20 +80,20 @@ impl FormatErrorToMessage for SessionErrorKind {
 }
 
 impl FormatErrorToMessage for media::DownloadMediaErrorKind {
-    fn format(&self, _token: &str) -> Cow<'static, str> {
-        Cow::Owned(self.to_string())
+    fn format(&self, token: &str) -> Cow<'static, str> {
+        Cow::Owned(redact_token(self.to_string(), token))
     }
 }
 
 impl FormatErrorToMessage for node_router::DownloadErrorKind {
-    fn format(&self, _token: &str) -> Cow<'static, str> {
-        Cow::Owned(self.to_string())
+    fn format(&self, token: &str) -> Cow<'static, str> {
+        Cow::Owned(redact_token(self.to_string(), token))
     }
 }
 
 impl FormatErrorToMessage for get_media::GetInfoErrorKind {
-    fn format(&self, _token: &str) -> Cow<'static, str> {
-        Cow::Owned(self.to_string())
+    fn format(&self, token: &str) -> Cow<'static, str> {
+        Cow::Owned(redact_token(self.to_string(), token))
     }
 }
 
@@ -110,14 +110,14 @@ impl FormatErrorToMessage for yt_toolkit::SearchVideoErrorKind {
 }
 
 impl FormatErrorToMessage for ParseRangeError {
-    fn format(&self, _token: &str) -> Cow<'static, str> {
-        Cow::Owned(self.to_string())
+    fn format(&self, token: &str) -> Cow<'static, str> {
+        Cow::Owned(redact_token(self.to_string(), token))
     }
 }
 
 impl FormatErrorToMessage for ParseSectionError {
-    fn format(&self, _token: &str) -> Cow<'static, str> {
-        Cow::Owned(self.to_string())
+    fn format(&self, token: &str) -> Cow<'static, str> {
+        Cow::Owned(redact_token(self.to_string(), token))
     }
 }
 
@@ -126,7 +126,9 @@ impl FormatErrorToMessage for get_media::GetMediaByURLErrorKind {
         match self {
             get_media::GetMediaByURLErrorKind::GetInfo(err) => err.format(token),
             get_media::GetMediaByURLErrorKind::Database(err) => err.format(token),
-            get_media::GetMediaByURLErrorKind::NodeUnavailable => Cow::Owned(self.to_string()),
+            get_media::GetMediaByURLErrorKind::TooLarge(_) | get_media::GetMediaByURLErrorKind::NodeUnavailable => {
+                Cow::Owned(self.to_string())
+            }
             get_media::GetMediaByURLErrorKind::Resolve(_) => Cow::Owned(redact_token(self.to_string(), token)),
         }
     }

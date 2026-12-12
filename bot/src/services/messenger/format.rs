@@ -150,7 +150,7 @@ pub fn render(media: &CachedMedia, view: View, selected: Option<Choice>, target:
         }
         _ => {}
     }
-    blocks.extend(format_choices(page.formats.iter().copied(), selected));
+    blocks.extend(format_choices(page.formats.iter().copied(), selected, locale));
     blocks.extend(controls(page.view, page.last_page, selected, locale));
     blocks
 }
@@ -359,8 +359,8 @@ fn controls(view: View, last_page: u16, selected: Option<Choice>, locale: &str) 
     blocks
 }
 
-fn format_choices<'a>(entries: impl Iterator<Item = &'a CachedMediaFormat>, selected: Option<Choice>) -> Vec<RichBlock> {
-    let labels = entries.map(|entry| (entry, format_label(entry))).collect::<Vec<_>>();
+fn format_choices<'a>(entries: impl Iterator<Item = &'a CachedMediaFormat>, selected: Option<Choice>, locale: &str) -> Vec<RichBlock> {
+    let labels = entries.map(|entry| (entry, format_label(entry, locale))).collect::<Vec<_>>();
     labels
         .iter()
         .map(|(entry, label)| {
@@ -384,7 +384,7 @@ fn format_choices<'a>(entries: impl Iterator<Item = &'a CachedMediaFormat>, sele
         .collect()
 }
 
-fn format_label(entry: &CachedMediaFormat) -> String {
+fn format_label(entry: &CachedMediaFormat, locale: &str) -> String {
     let format = &entry.format;
     let mut label = format.ext.to_uppercase();
     match entry.media_type {
@@ -396,7 +396,7 @@ fn format_label(entry: &CachedMediaFormat) -> String {
                 let _ = write!(label, " + {codec}");
             }
             if let Some(fps) = format.fps {
-                let _ = write!(label, " · {fps} fps");
+                let _ = write!(label, " · {fps} {}", t!("units.fps", locale = locale));
             }
         }
         MediaType::Audio => {
@@ -404,13 +404,13 @@ fn format_label(entry: &CachedMediaFormat) -> String {
                 let _ = write!(label, " · {codec}");
             }
             if let Some(abr) = format.abr {
-                let _ = write!(label, " · {abr:.0} kbps");
+                let _ = write!(label, " · {abr:.0} {}", t!("units.kbps", locale = locale));
             }
         }
         MediaType::Photo => {}
     }
     if let Some(size) = format.filesize_approx {
-        let _ = write!(label, " · ≈{} MB", size.div_ceil(1024 * 1024));
+        let _ = write!(label, " · ≈{} {}", size.div_ceil(1_000_000), t!("units.mb", locale = locale));
     }
     label.chars().take(FORMAT_LABEL_LEN).collect()
 }

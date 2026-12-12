@@ -5,7 +5,7 @@ use crate::{
 };
 use proto::{
     downloader::{VideoCodec, VideoContainer, VideoPreferences},
-    FORMAT_UNAVAILABLE,
+    AUTHENTICATION_REQUIRED, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
 };
 
 use serde::de::DeserializeOwned;
@@ -113,7 +113,7 @@ pub enum DownloadErrorKind {
     Ndjson(#[from] ParseJsonErrorKind),
     #[error("Yt-dlp requires a different node context: {0}")]
     Retryable(RetryableYtdlpError),
-    #[error("File exceeds max file size")]
+    #[error("{FILE_TOO_LARGE}")]
     FileTooLarge,
     #[error("IO error: {0}")]
     Io(#[from] io::Error),
@@ -121,9 +121,9 @@ pub enum DownloadErrorKind {
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum RetryableYtdlpError {
-    #[error("Authentication required")]
+    #[error("{AUTHENTICATION_REQUIRED}")]
     AuthenticationRequired,
-    #[error("Geo restricted")]
+    #[error("{GEO_RESTRICTED}")]
     GeoRestricted,
 }
 
@@ -531,6 +531,7 @@ pub async fn download_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
+    structured_progress: bool,
     progress_sender: Option<&mpsc::UnboundedSender<String>>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::BufReader;
@@ -560,7 +561,7 @@ pub async fn download_media(
         "4",
         "--newline",
         "--progress-template",
-        "download-progress:%(progress._default_template)s",
+        progress_template(structured_progress),
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -676,6 +677,7 @@ pub async fn stream_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
+    structured_progress: bool,
     item_sender: mpsc::Sender<StreamItem>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::{AsyncReadExt as _, BufReader};
@@ -696,7 +698,7 @@ pub async fn stream_media(
         "0",
         "--newline",
         "--progress-template",
-        "download-progress:%(progress._default_template)s",
+        progress_template(structured_progress),
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -794,11 +796,20 @@ pub async fn stream_media(
     }
 }
 
+fn progress_template(structured: bool) -> &'static str {
+    if structured {
+        "download-progress:%(progress.downloaded_bytes)s/%(progress.fragment_index)s|%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j"
+    } else {
+        "download-progress:%(progress._default_template)s"
+    }
+}
+
 fn advanced_progress<'a>(line: &'a str, last_position: &mut Option<String>) -> Option<&'a str> {
     let text = line.strip_prefix("download-progress:")?;
-    // The default template puts position before speed/ETA. Their changes alone
-    // do not indicate that another byte or fragment was downloaded.
-    let position = text.split_once(" at ").map_or(text, |(position, _)| position).trim();
+    // Speed and ETA changes alone must not extend queue liveness.
+    let (position, text) = text
+        .split_once('|')
+        .unwrap_or_else(|| (text.split_once(" at ").map_or(text, |(position, _)| position).trim(), text));
     if last_position.as_deref() == Some(position) {
         return None;
     }
@@ -877,6 +888,15 @@ mod tests {
             None
         );
         assert!(advanced_progress("download-progress:20% of 1MiB at 2MiB/s ETA 00:20", &mut last).is_some());
+
+        let data = serde_json::json!({"downloaded_bytes": 100, "eta": 10}).to_string();
+        assert_eq!(
+            advanced_progress(&format!("download-progress:100/1|{data}"), &mut last),
+            Some(data.as_str())
+        );
+        let update = serde_json::json!({"downloaded_bytes": 100, "eta": 5});
+        assert_eq!(advanced_progress(&format!("download-progress:100/1|{update}"), &mut last), None);
+        assert!(advanced_progress(&format!("download-progress:100/2|{update}"), &mut last).is_some());
     }
 
     fn fake_config(script: &str) -> YtDlpConfig {
@@ -891,7 +911,18 @@ mod tests {
         let config = fake_config("for i in 1 2 3 4 5 6 7 8; do printf x; sleep 0.2; done");
         let (sender, mut receiver) = mpsc::channel(4);
         let started = Instant::now();
-        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
+        let run = stream_media(
+            "synthetic",
+            1024,
+            Path::new("unused"),
+            &config,
+            "unused",
+            1,
+            None,
+            None,
+            false,
+            sender,
+        );
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();
@@ -914,7 +945,18 @@ mod tests {
     async fn hard_limit_terminates_the_process_leader_and_descendant() {
         let config = fake_config("sleep 60 & echo $$ $!; wait");
         let (sender, mut receiver) = mpsc::channel(4);
-        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
+        let run = stream_media(
+            "synthetic",
+            1024,
+            Path::new("unused"),
+            &config,
+            "unused",
+            1,
+            None,
+            None,
+            false,
+            sender,
+        );
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();

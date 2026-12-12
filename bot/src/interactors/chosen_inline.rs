@@ -1,10 +1,7 @@
 use std::{str::FromStr as _, sync::Arc};
 
 use rust_i18n::t;
-use telers::{
-    errors::HandlerError,
-    utils::text::{html_expandable_blockquote, html_quote},
-};
+use telers::errors::HandlerError;
 use tracing::{debug, error, instrument, warn};
 use url::Url;
 
@@ -191,6 +188,8 @@ where
     let url = resolve_url(input.url, input.result_id);
     debug!("Got url");
     let locale = input.chat_cfg.locale();
+    let link = t!("download.link", locale = locale.as_str());
+    let link_label = input.link_is_visible.then_some(link.as_ref());
 
     let playlist_range = Range::default();
     let sections = match input.params.0.get("crop") {
@@ -198,11 +197,7 @@ where
             Ok(val) => val,
             Err(err) => {
                 error!(%err, "Parse sections error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_parse_sections", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(interactor.error_formatter.format(&err).as_ref()))
-                );
+                let text = t!("download.error_parse_sections", locale = locale.as_str());
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -249,18 +244,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -283,18 +273,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -321,7 +306,7 @@ where
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
                         progress_str,
-                        input.chat_cfg.locale().as_str(),
+                        locale.as_str(),
                     )
                     .await
                     .is_err()
@@ -332,29 +317,23 @@ where
             })
             .await;
             while let Some(err) = err_receiver.recv().await {
-                errs.push(html_quote(interactor.error_formatter.format(&err).as_ref()));
+                errs.push(err);
             }
 
             let (media_for_upload, format, duration) = match download_res {
                 Ok(Some(val)) => val,
-                Ok(None) => {
-                    let _ = progress::is_errors_in_chosen_inline(
-                        interactor.messenger.as_ref(),
-                        input.inline_message_id,
+                result => {
+                    let message = progress::download_error(
                         &errs,
-                        &url,
-                        Some(TextFormat::Html),
-                        input.chat_cfg.locale().as_str(),
-                    )
-                    .await;
-                    return Ok(false);
-                }
-                Err(err) => {
-                    error!(%err, "Download error");
+                        result.err().as_ref(),
+                        interactor.cfg.yt_dlp.max_file_size,
+                        locale.as_str(),
+                        &interactor.error_formatter,
+                    );
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
-                        &html_quote(interactor.error_formatter.format(&err).as_ref()),
+                        &message.render(Some(&url), None),
                         &url,
                         Some(TextFormat::Html),
                     )
@@ -375,25 +354,24 @@ where
                     duration,
                     description: None,
                     webpage_url: &media.webpage_url,
-                    link_is_visible: true,
+                    link_label: Some(&link),
                 }),
                 interactor.messenger.as_ref(),
                 EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
                 },
-                input.chat_cfg.locale().as_str(),
+                locale.as_str(),
                 None,
             )
             .await
             {
                 Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
-                    let err = interactor.error_formatter.format(&err);
-                    error!(%err, "Send error");
+                    error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
-                        &progress::upload_error(err.as_ref(), input.chat_cfg.locale().as_str()),
+                        &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
                         Some(TextFormat::Html),
                     )
@@ -408,18 +386,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -466,11 +439,14 @@ where
         }
         Err(err) => {
             error!(err = %interactor.error_formatter.format(&err), "Get error");
-            let text = format!(
-                "{}\n{}",
-                t!("download.error_get_info", locale = locale.as_str()),
-                html_expandable_blockquote(html_quote(interactor.error_formatter.format(&err).as_ref()))
-            );
+            let text = progress::info_error(
+                &err,
+                "download.error_get_info",
+                interactor.cfg.yt_dlp.max_file_size,
+                locale.as_str(),
+                &interactor.error_formatter,
+            )
+            .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
                 input.inline_message_id,
@@ -493,6 +469,8 @@ where
     let url = resolve_url(input.url, input.result_id);
     debug!("Got url");
     let locale = input.chat_cfg.locale();
+    let link = t!("download.link", locale = locale.as_str());
+    let link_label = input.link_is_visible.then_some(link.as_ref());
 
     let playlist_range = Range::default();
     let sections = match input.params.0.get("crop") {
@@ -500,11 +478,7 @@ where
             Ok(val) => val,
             Err(err) => {
                 error!(%err, "Parse sections error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_parse_sections", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(interactor.error_formatter.format(&err).as_ref()))
-                );
+                let text = t!("download.error_parse_sections", locale = locale.as_str());
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -551,18 +525,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -585,18 +554,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -610,7 +574,7 @@ where
             return Ok(true);
         }
         Ok(Playlist { mut uncached, .. }) if !uncached.is_empty() => {
-            let mut download_errs = vec![];
+            let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
             let (download_input, mut err_receiver, mut progress_receiver) =
@@ -622,7 +586,7 @@ where
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
                         progress_str,
-                        input.chat_cfg.locale().as_str(),
+                        locale.as_str(),
                     )
                     .await
                     .is_err()
@@ -633,29 +597,23 @@ where
             })
             .await;
             while let Some(err) = err_receiver.recv().await {
-                download_errs.push(html_quote(interactor.error_formatter.format(&err).as_ref()));
+                errs.push(err);
             }
 
             let (media_for_upload, _format, duration) = match download_res {
                 Ok(Some(val)) => val,
-                Ok(None) => {
-                    let _ = progress::is_errors_in_chosen_inline(
-                        interactor.messenger.as_ref(),
-                        input.inline_message_id,
-                        &download_errs,
-                        &url,
-                        Some(TextFormat::Html),
-                        input.chat_cfg.locale().as_str(),
-                    )
-                    .await;
-                    return Ok(false);
-                }
-                Err(err) => {
-                    error!(%err, "Download error");
+                result => {
+                    let message = progress::download_error(
+                        &errs,
+                        result.err().as_ref(),
+                        interactor.cfg.yt_dlp.max_file_size,
+                        locale.as_str(),
+                        &interactor.error_formatter,
+                    );
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
-                        &html_quote(interactor.error_formatter.format(&err).as_ref()),
+                        &message.render(Some(&url), None),
                         &url,
                         Some(TextFormat::Html),
                     )
@@ -677,25 +635,24 @@ where
                     duration,
                     description: None,
                     webpage_url: &media.webpage_url,
-                    link_is_visible: true,
+                    link_label: Some(&link),
                 }),
                 interactor.messenger.as_ref(),
                 EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
                 },
-                input.chat_cfg.locale().as_str(),
+                locale.as_str(),
                 None,
             )
             .await
             {
                 Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
-                    let err = interactor.error_formatter.format(&err);
-                    error!(%err, "Send error");
+                    error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
-                        &progress::upload_error(err.as_ref(), input.chat_cfg.locale().as_str()),
+                        &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
                         Some(TextFormat::Html),
                     )
@@ -710,18 +667,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -765,11 +717,14 @@ where
         }
         Err(err) => {
             error!(err = %interactor.error_formatter.format(&err), "Get error");
-            let text = format!(
-                "{}\n{}",
-                t!("download.error_get_info", locale = locale.as_str()),
-                html_expandable_blockquote(html_quote(interactor.error_formatter.format(&err).as_ref()))
-            );
+            let text = progress::info_error(
+                &err,
+                "download.error_get_info",
+                interactor.cfg.yt_dlp.max_file_size,
+                locale.as_str(),
+                &interactor.error_formatter,
+            )
+            .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
                 input.inline_message_id,
@@ -792,6 +747,8 @@ where
     let url = resolve_url(input.url, input.result_id);
     debug!("Got url");
     let locale = input.chat_cfg.locale();
+    let link = t!("download.link", locale = locale.as_str());
+    let link_label = input.link_is_visible.then_some(link.as_ref());
 
     let playlist_range = Range::default();
     let overwrite_cache = input.params.get_bool("overwrite");
@@ -823,18 +780,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -855,18 +807,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &media.file_id,
                     webpage_url: media.webpage_url.as_ref(),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -886,7 +833,7 @@ where
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
-                    &html_quote("Photo URL is missing in downloader response"),
+                    &t!("download.photo_missing", locale = locale.as_str()),
                     &url,
                     Some(TextFormat::Html),
                 )
@@ -903,18 +850,17 @@ where
                     photo_url,
                     description: None,
                     webpage_url: &media.webpage_url,
-                    link_is_visible: true,
+                    link_label: Some(&link),
                 })
                 .await
             {
                 Ok(uploaded) => String::from(uploaded.remote_id),
                 Err(err) => {
-                    let err = interactor.error_formatter.format(&err);
-                    error!(%err, "Send error");
+                    error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.inline_message_id,
-                        &progress::upload_error(err.as_ref(), input.chat_cfg.locale().as_str()),
+                        &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
                         Some(TextFormat::Html),
                     )
@@ -929,18 +875,13 @@ where
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
-                    link_is_visible: input.link_is_visible,
+                    link_label,
                     description: media.description.as_deref(),
                 })
                 .await
             {
-                let err = interactor.error_formatter.format(&err);
-                error!(%err, "Edit error");
-                let text = format!(
-                    "{}\n{}",
-                    t!("download.error_edit_message", locale = locale.as_str()),
-                    html_expandable_blockquote(html_quote(err.as_ref()))
-                );
+                error!(err = %interactor.error_formatter.format(&err), "Edit error");
+                let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
                     input.inline_message_id,
@@ -983,13 +924,15 @@ where
             .await;
         }
         Err(err) => {
-            let formatted = interactor.error_formatter.format(&err);
-            error!(err = %formatted, "Get error");
-            let text = format!(
-                "{}\n{}",
-                t!("download.error_get_media", locale = locale.as_str()),
-                html_expandable_blockquote(html_quote(formatted.as_ref()))
-            );
+            error!(err = %interactor.error_formatter.format(&err), "Get error");
+            let text = progress::info_error(
+                &err,
+                "download.error_get_media",
+                interactor.cfg.yt_dlp.max_file_size,
+                locale.as_str(),
+                &interactor.error_formatter,
+            )
+            .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
                 input.inline_message_id,

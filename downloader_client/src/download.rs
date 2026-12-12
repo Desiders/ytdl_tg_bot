@@ -40,42 +40,40 @@ impl DownloadSession {
         if self.complete {
             return Ok(None);
         }
-        loop {
-            let chunk = match self.stream.message().await {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => return Err(self.invalid_stream()),
-                Err(status) => {
-                    let error = stream_error(status);
-                    if error.is_execution_uncertain() {
-                        if let Some(outcome) = &self.outcome {
-                            outcome.mark_uncertain();
-                        }
+        let chunk = match self.stream.message().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Err(self.invalid_stream()),
+            Err(status) => {
+                let error = stream_error(status);
+                if error.is_execution_uncertain() {
+                    if let Some(outcome) = &self.outcome {
+                        outcome.mark_uncertain();
                     }
-                    return Err(error);
                 }
-            };
-            match chunk.payload {
-                Some(Payload::Progress(progress)) => {
+                return Err(error);
+            }
+        };
+        match chunk.payload {
+            Some(Payload::Progress(progress)) => {
+                if let Some(outcome) = &self.outcome {
+                    outcome.record_progress();
+                }
+                Ok(Some(DownloadEvent::Progress(progress)))
+            }
+            Some(Payload::Data(data)) => {
+                if !data.is_empty() {
                     if let Some(outcome) = &self.outcome {
                         outcome.record_progress();
                     }
-                    return Ok(Some(DownloadEvent::Progress(progress)));
                 }
-                Some(Payload::Data(data)) => {
-                    if !data.is_empty() {
-                        if let Some(outcome) = &self.outcome {
-                            outcome.record_progress();
-                        }
-                    }
-                    return Ok(Some(DownloadEvent::Data(Bytes::from(data))));
-                }
-                Some(Payload::ThumbnailData(data)) => return Ok(Some(DownloadEvent::ThumbnailData(Bytes::from(data)))),
-                Some(Payload::Complete(true)) => {
-                    self.complete = true;
-                    return Ok(None);
-                }
-                Some(Payload::Complete(false) | Payload::Meta(_)) | None => return Err(self.invalid_stream()),
+                Ok(Some(DownloadEvent::Data(Bytes::from(data))))
             }
+            Some(Payload::ThumbnailData(data)) => Ok(Some(DownloadEvent::ThumbnailData(Bytes::from(data)))),
+            Some(Payload::Complete(true)) => {
+                self.complete = true;
+                Ok(None)
+            }
+            Some(Payload::Complete(false) | Payload::Meta(_)) | None => Err(self.invalid_stream()),
         }
     }
 

@@ -10,10 +10,6 @@ pub enum GetMediaInfoErrorKind {
     Metadata(#[from] tonic::metadata::errors::InvalidMetadataValue),
     #[error("All download nodes are busy. Try again later.")]
     NodeUnavailable,
-    #[error(
-        "The source site rejected this media (for example: login required, geo restriction, or temporary anti-bot limits). Try another URL or try again later."
-    )]
-    NodeContextUnavailable,
 }
 
 impl From<NodeFailoverError<GetMediaInfoErrorKind>> for GetMediaInfoErrorKind {
@@ -22,8 +18,7 @@ impl From<NodeFailoverError<GetMediaInfoErrorKind>> for GetMediaInfoErrorKind {
             NodeFailoverError::AllNodesBusy | NodeFailoverError::NodeUnavailable | NodeFailoverError::ExecutionUncertain(_) => {
                 Self::NodeUnavailable
             }
-            NodeFailoverError::NodeContextUnavailable => Self::NodeContextUnavailable,
-            NodeFailoverError::Operation(err) => err,
+            NodeFailoverError::NodeContextUnavailable(err) | NodeFailoverError::Operation(err) => err,
         }
     }
 }
@@ -48,7 +43,7 @@ impl From<NodeFailoverError<ResolveSourceErrorKind>> for ResolveSourceErrorKind 
             NodeFailoverError::AllNodesBusy | NodeFailoverError::NodeUnavailable | NodeFailoverError::ExecutionUncertain(_) => {
                 Self::NodeUnavailable
             }
-            NodeFailoverError::NodeContextUnavailable => Self::NodeContextUnavailable,
+            NodeFailoverError::NodeContextUnavailable(_) => Self::NodeContextUnavailable,
             NodeFailoverError::Operation(err) => err,
         }
     }
@@ -81,7 +76,7 @@ impl From<NodeFailoverError<RecognizeSongErrorKind>> for RecognizeSongErrorKind 
             NodeFailoverError::AllNodesBusy | NodeFailoverError::NodeUnavailable | NodeFailoverError::ExecutionUncertain(_) => {
                 Self::NodeUnavailable
             }
-            NodeFailoverError::NodeContextUnavailable => Self::NodeContextUnavailable,
+            NodeFailoverError::NodeContextUnavailable(_) => Self::NodeContextUnavailable,
             NodeFailoverError::Operation(err) => err,
         }
     }
@@ -103,19 +98,15 @@ pub enum DownloadErrorKind {
     ExecutionUncertain,
     #[error("All download nodes are busy. Try again later.")]
     NodeUnavailable,
-    #[error(
-        "The source site rejected this download (for example: login required, geo restriction, or temporary anti-bot limits). Try another URL or try again later."
-    )]
-    NodeContextUnavailable,
 }
 
 impl From<NodeFailoverError<DownloadErrorKind>> for DownloadErrorKind {
     fn from(err: NodeFailoverError<DownloadErrorKind>) -> Self {
         match err {
             NodeFailoverError::AllNodesBusy | NodeFailoverError::NodeUnavailable => Self::NodeUnavailable,
-            NodeFailoverError::NodeContextUnavailable => Self::NodeContextUnavailable,
-            NodeFailoverError::ExecutionUncertain(err) => err,
-            NodeFailoverError::Operation(err) => err,
+            NodeFailoverError::ExecutionUncertain(err)
+            | NodeFailoverError::NodeContextUnavailable(err)
+            | NodeFailoverError::Operation(err) => err,
         }
     }
 }
