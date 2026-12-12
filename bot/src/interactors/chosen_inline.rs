@@ -1033,9 +1033,10 @@ where
         )
         .await;
 
-        if prefetched.is_none() {
+        let Some(result) = &prefetched else {
             return Ok(auto::AutoResult::NoMedia);
-        }
+        };
+        let slideshow = auto::is_slideshow(result);
 
         let input = DownloadInput { prefetched, ..input };
         let sent = match media_type {
@@ -1043,10 +1044,12 @@ where
             MediaType::Audio => self.audio.execute(input).await?,
             MediaType::Photo => self.photo.execute(input).await?,
         };
-        Ok(if sent {
-            auto::AutoResult::SentInline
-        } else {
+        Ok(if !sent {
             auto::AutoResult::Failed
+        } else if slideshow {
+            auto::AutoResult::SentSlideshow
+        } else {
+            auto::AutoResult::SentInline
         })
     }
 }

@@ -1,6 +1,7 @@
 use std::{str::FromStr as _, sync::Arc};
 
 use downloader_client::outcome::current_execution_outcome;
+use proto::SLIDESHOW_FORMAT_PREFIX;
 use telers::errors::HandlerError;
 use tokio::sync::watch;
 use tracing::{debug, error, instrument, warn};
@@ -28,6 +29,7 @@ use crate::{
 pub enum AutoResult {
     Sent(SentMessage),
     SentInline,
+    SentSlideshow,
     NoMedia,
     Failed,
 }
@@ -459,13 +461,18 @@ where
             debug!("Auto found no downloadable media");
             return Ok(AutoResult::NoMedia);
         };
+        let slideshow = is_slideshow(&result);
         let sent_message = match media_type {
             MediaType::Video => self.video.fulfill(result, &ctx).await,
             MediaType::Audio => self.audio.fulfill(result, &ctx).await,
             MediaType::Photo => self.photo.fulfill(result, &ctx).await,
         };
 
-        Ok(sent_message.map_or(AutoResult::Failed, AutoResult::Sent))
+        Ok(match sent_message {
+            Some(_) if slideshow => AutoResult::SentSlideshow,
+            Some(message) => AutoResult::Sent(message),
+            None => AutoResult::Failed,
+        })
     }
 }
 
@@ -594,6 +601,16 @@ async fn probe_photo(
 pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
     url.domain()
         .is_some_and(|domain| cfg.domains.contains(&domain.trim_start_matches("www.").to_owned()))
+}
+
+// The slideshow fallback already extracted the post. Leave regular videos and albums eligible for thread context.
+pub(super) fn is_slideshow(result: &GetMediaByURLKind) -> bool {
+    let Playlist { uncached, .. } = result else { return false };
+    let [(media, formats)] = uncached.as_slice() else { return false };
+    media.direct_url.is_some()
+        && formats
+            .iter()
+            .any(|(format, _)| format.format_id.starts_with(SLIDESHOW_FORMAT_PREFIX))
 }
 
 // Video when any uncached format has dimensions or a video container ext (generic/snapsave often
@@ -737,9 +754,10 @@ where
             )
             .await;
 
-        if prefetched.is_none() {
+        let Some(result) = &prefetched else {
             return Ok(AutoResult::NoMedia);
-        }
+        };
+        let slideshow = is_slideshow(result);
 
         let sent_message = match media_type {
             MediaType::Video => {
@@ -791,7 +809,11 @@ where
                     .await
             }
         }?;
-        Ok(sent_message.map_or(AutoResult::Failed, AutoResult::Sent))
+        Ok(match sent_message {
+            Some(_) if slideshow => AutoResult::SentSlideshow,
+            Some(message) => AutoResult::Sent(message),
+            None => AutoResult::Failed,
+        })
     }
 }
 

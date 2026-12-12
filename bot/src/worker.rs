@@ -383,7 +383,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                 .await?;
                 return Ok(());
             }
-            auto::AutoResult::Failed => return Ok(()),
+            auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(()),
             auto::AutoResult::NoMedia => {
                 if Box::pin(display.execute(post::DisplayInput {
                     job,

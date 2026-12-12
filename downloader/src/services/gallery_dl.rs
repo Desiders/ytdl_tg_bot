@@ -1,9 +1,10 @@
 use crate::{
     config::GalleryDlConfig,
-    entities::{GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
+    entities::{is_photo_extension, GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
     utils::{process_exit_error, ProcessGroup},
 };
 
+use proto::SLIDESHOW_FORMAT_PREFIX;
 use serde_json::{Map, Value};
 use std::{
     io,
@@ -358,7 +359,23 @@ fn is_selected_by_range(index: i16, range: &Range) -> bool {
     index >= range.start && index <= range.count && (index - range.start) % range.step.abs() == 0
 }
 
-// A TikTok photo post is one video candidate. The photo playlist range must not truncate its slides.
+// Only single posts whose extractors can supply a soundtrack warrant a gallery-dl fallback.
+pub fn supports_slideshow(url: &Url) -> bool {
+    let Some(host) = url.domain() else { return false };
+    let path = url.path();
+    if host == "tiktok.com" || host.ends_with(".tiktok.com") {
+        return matches!(host, "vm.tiktok.com" | "vt.tiktok.com")
+            || path.starts_with("/t/")
+            || path.contains("/photo/")
+            || path.contains("/video/");
+    }
+    if host == "instagram.com" || host.ends_with(".instagram.com") {
+        return path.contains("/p/") || path.starts_with("/share/");
+    }
+    host == "pin.it" || (host.starts_with("pinterest.") || host.contains(".pinterest.")) && path.starts_with("/pin/")
+}
+
+// A photo post is one video candidate. The photo playlist range must not truncate its slides.
 #[instrument(skip_all)]
 pub async fn get_slideshow(
     url: &Url,
@@ -366,45 +383,73 @@ pub async fn get_slideshow(
     timeout: u64,
     cookie_path: Option<&Path>,
     video_height: Option<i64>,
-) -> Result<Option<Playlist>, GetInfoErrorKind> {
-    // Resolve short links in the same process, without a preliminary --dump-json pass.
-    let output = run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &["--post-range", "1"]).await?;
+) -> Result<Option<MediaWithFormat>, GetInfoErrorKind> {
+    // Instagram omits audio by default. "merged" requests a direct URL even when DASH is available.
+    let options = ["--post-range", "1", "-o", "extractor.instagram.audio=merged"];
+    let output = run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
     let Some(stdout) = output.stdout else {
         return output
             .logged_error
             .map_or(Ok(None), |message| Err(GetInfoErrorKind::Extraction(message)));
     };
-    let entries = parse_gallery_dl_json(&stdout)?;
-    slideshow_media(url, entries, video_height)
-        .map(MediaWithFormat::into_playlist)
-        .transpose()
-        .map_err(Into::into)
+    let Ok([post]): Result<[_; 1], _> = parse_gallery_dl_posts(&stdout, url)?.try_into() else {
+        return Ok(None);
+    };
+    Ok(slideshow_media(url, post, video_height))
 }
 
-fn slideshow_media(url: &Url, entries: Vec<GalleryDlEntry>, video_height: Option<i64>) -> Option<MediaWithFormat> {
+fn slideshow_media(url: &Url, post: GalleryDlPost, video_height: Option<i64>) -> Option<MediaWithFormat> {
+    let id = post.id?;
+    let first = post.media.first()?.metadata.as_ref()?;
+    let category = first["category"].as_str()?;
+    if first["count"].as_u64().is_some_and(|count| count != post.media.len() as u64) {
+        return None;
+    }
+
     let mut images = vec![];
     let mut audio = None;
-    let id = entries.first()?.extract_id()?;
-    for entry in entries {
+    for entry in &post.media {
         let metadata = entry.metadata.as_ref()?;
-        if metadata["category"] != "tiktok"
-            || metadata["post_type"] != "image"
-            || entry.extract_id().as_ref() != Some(&id)
-            || !matches!(entry.file_url.scheme(), "http" | "https")
-        {
+        if metadata["category"] != category {
             return None;
         }
-        match metadata["type"].as_str()? {
-            "image" => images.push(entry.file_url),
-            "audio" => audio = Some(entry),
-            _ => {}
+        // Pinterest merges the audio block into the pin, overwriting id and retaining audio_url on later photos.
+        if category == "pinterest" {
+            if metadata["story_id"].is_null() || metadata["story_id"] != first["story_id"] {
+                return None;
+            }
+            if entry.file_url.scheme() == "text" {
+                continue;
+            }
+        } else if entry.extract_post_id().as_ref() != Some(&id) {
+            return None;
+        }
+        if !matches!(entry.file_url.scheme(), "http" | "https") {
+            return None;
+        }
+        let is_audio = match category {
+            "tiktok" if metadata["post_type"] == "image" => match metadata["type"].as_str()? {
+                "image" => false,
+                "audio" => true,
+                _ => return None,
+            },
+            "instagram" if metadata["type"] != "post" || !metadata["video_url"].is_null() => return None,
+            "instagram" | "pinterest" if metadata["audio_url"] == entry.file_url.as_str() => true,
+            "instagram" if metadata["display_url"] == entry.file_url.as_str() => false,
+            "pinterest" if is_photo_extension(metadata["extension"].as_str()?) => false,
+            _ => return None,
+        };
+        if !is_audio {
+            images.push(entry.file_url.clone());
+        } else if audio.replace(entry).is_some() {
+            return None;
         }
     }
 
     let audio = audio?;
-    let metadata = audio.metadata?;
+    let metadata = audio.metadata.as_ref()?;
     if images.is_empty()
-        || metadata
+        || first
             .pointer("/imagePost/images")
             .and_then(Value::as_array)
             .is_some_and(|all| all.len() != images.len())
@@ -413,6 +458,7 @@ fn slideshow_media(url: &Url, entries: Vec<GalleryDlEntry>, video_height: Option
     }
     let duration = [
         metadata.pointer("/music/preciseDuration/preciseDuration"),
+        metadata.get("audio_duration"),
         metadata.get("duration"),
         metadata.pointer("/music/duration"),
     ]
@@ -421,13 +467,22 @@ fn slideshow_media(url: &Url, entries: Vec<GalleryDlEntry>, video_height: Option
     .filter_map(|value| serde_json::from_value::<f32>(value.clone()).ok())
     .find(|duration| duration.is_finite() && *duration > 0.0);
     let ext = if video_height.is_some() { "mp4" } else { "m4a" };
-    let mut media = MediaWithFormat::direct(id, url, audio.file_url, ext);
-    media.description = metadata["desc"].as_str().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned);
-    media.title = metadata["title"].as_str().map(ToOwned::to_owned);
-    media.uploader = metadata["user"].as_str().map(ToOwned::to_owned);
+    let mut media = MediaWithFormat::direct(id, url, audio.file_url.clone(), ext);
+    media.description = (!post.text.trim().is_empty())
+        .then_some(post.text)
+        .or_else(|| metadata["desc"].as_str().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned));
+    media.title = metadata["title"]
+        .as_str()
+        .or_else(|| metadata["audio_title"].as_str())
+        .map(ToOwned::to_owned);
+    media.uploader = metadata["user"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .or(post.author_handle)
+        .or(post.author);
+    media.duration = duration;
     if let Some(height) = video_height {
-        media.duration = Some(duration?);
-        media.format_id = format!("slideshow-{height}");
+        media.format_id = format!("{SLIDESHOW_FORMAT_PREFIX}{height}");
         media.vcodec = Some("h264".to_owned());
         media.acodec = Some("aac".to_owned());
         media.height = Some(height);
@@ -435,7 +490,6 @@ fn slideshow_media(url: &Url, entries: Vec<GalleryDlEntry>, video_height: Option
         media.width = Some((height * 9 + 16) / 32 * 2);
         media.slideshow_images = images;
     } else {
-        media.duration = duration;
         media.vcodec = Some("none".to_owned());
     }
     Some(media)
@@ -613,6 +667,29 @@ mod tests {
     use super::parse_gallery_dl_json;
     use serde_json::Value;
     use url::Url;
+
+    #[test]
+    fn does_not_combine_mixed_or_incomplete_carousels_into_a_slideshow() {
+        use serde_json::json;
+
+        let url = Url::parse("https://example.test/p/post").unwrap();
+        let image = json!([3, "https://cdn.example.test/photo.jpg", {"display_url":"https://cdn.example.test/photo.jpg"}]);
+        let audio = json!([3, "https://cdn.example.test/track.mp3", {"audio_url":"https://cdn.example.test/track.mp3"}]);
+        let video = json!([3, "https://cdn.example.test/clip.mp4", {"video_url":"https://cdn.example.test/clip.mp4"}]);
+        let post = json!([2, {"category":"instagram", "post_id":"post", "type":"post", "audio_duration":6}]);
+        for events in [
+            json!([post, image]),
+            json!([post, image, video, audio]),
+            json!([post, image, audio, audio]),
+            json!([post, image, [3, audio[1], {"post_id":"other","audio_url":audio[1]}]]),
+            json!([post, image, [3, "invalid", {}], audio]),
+        ] {
+            let mut events = events;
+            events[0][1]["count"] = json!(events.as_array().unwrap().len() - 1);
+            let mut posts = super::parse_gallery_dl_posts(&serde_json::to_vec(&events).unwrap(), &url).unwrap();
+            assert!(super::slideshow_media(&url, posts.remove(0), Some(720)).is_none());
+        }
+    }
 
     #[test]
     fn uses_populated_native_text_after_empty_content() {

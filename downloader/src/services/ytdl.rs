@@ -25,6 +25,7 @@ pub const MAX_DEFAULT_VIDEO_HEIGHT: i64 = 1080;
 
 const MAX_PREFERRED_VIDEO_HEIGHT: i64 = 2160;
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
+const NO_MEDIA_ERRORS: [&str; 3] = ["Unsupported URL", "No video formats found", "There is no video in this post"];
 const DEFAULT_VIDEO_HEIGHTS: [i64; 6] = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
 const VIDEO_FORMAT_SORT: &str = "quality,height,ext,codec,source,lang";
 const FORMAT_CATALOG_TEMPLATE: &str = "%(.{id,display_id,description,webpage_url,title,language,uploader,duration,live_status,is_live,\
@@ -509,7 +510,7 @@ pub async fn get_media_info(
             return Err(GetInfoErrorKind::Retryable(kind));
         }
         let error = process_exit_error("Ytdlp", status, &stderr);
-        if unavailable || stderr.contains("Unsupported URL") || stderr.contains("No video formats found") {
+        if unavailable || NO_MEDIA_ERRORS.iter().any(|message| stderr.contains(message)) {
             return Err(GetInfoErrorKind::NoMedia(error));
         }
         return Err(error.into());

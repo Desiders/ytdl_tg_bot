@@ -230,7 +230,7 @@ impl GalleryDlEntry {
     }
 }
 
-fn is_photo_extension(ext: &str) -> bool {
+pub(crate) fn is_photo_extension(ext: &str) -> bool {
     matches!(
         ext,
         "jpg" | "jpeg" | "jfif" | "png" | "webp" | "gif" | "heic" | "heif" | "avif" | "bmp" | "tiff" | "tif" | "jxl" | "svg"

@@ -7,6 +7,8 @@
 
 /// Hard total budget for one admitted media execution, including streaming.
 pub const MEDIA_EXECUTION_LIMIT_SECS: u64 = 360;
+/// Generated slideshows already carry the post text from the photo extractor.
+pub const SLIDESHOW_FORMAT_PREFIX: &str = "slideshow-";
 /// A selected native format disappeared before execution started.
 pub const FORMAT_UNAVAILABLE: &str = "Requested format is unavailable";
 pub const DOWNLOAD_TIMEOUT: &str = "Download exceeded emergency execution limit";

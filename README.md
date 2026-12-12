@@ -84,7 +84,8 @@ For a single download, send `/format <url>` or reply to a link with `/f`. Choose
 video or audio format and tap **Download**. In groups, only you see the menu, and
 everyone sees the downloaded file. Use `/format [overwrite=true] <url>` to refresh the list.
 
-Send a TikTok photo post with music as a link or with `/vd` to get an MP4 slideshow.
+Send a TikTok, Instagram, or Pinterest photo post with music as a link or with `/vd`
+to get an MP4 slideshow when the soundtrack is available.
 Use `/pd` for the photos or `/ad` for the soundtrack.
 
 Source descriptions appear in expandable captions. Automatic downloads also add available

@@ -35,7 +35,7 @@ use url::Url;
 
 use crate::{
     config::{GalleryDlConfig, YtDlpConfig, YtPotProviderConfig},
-    entities::{Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo, Sections},
+    entities::{is_photo_extension, Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo, Sections},
     grpc::active_downloads,
     services::{
         domain_replacer::{DomainReplacer, MediaKind},
@@ -161,6 +161,7 @@ impl DownloaderService {
             "photo" => MediaKind::Photo,
             _ => MediaKind::Video,
         };
+        let can_try_slideshow = !matches!(kind, MediaKind::Photo) && playlist_range.start == 1 && gallery_dl::supports_slideshow(&url);
         // Cookie-free Instagram/Facebook prefer snapsave CDN URLs. Resolver failures use the
         // original URL with native extraction; domain replacements apply when snapsave is not
         // applicable. `snapsave_url` is set when we override `webpage_url`.
@@ -178,7 +179,15 @@ impl DownloaderService {
                 }
                 (items, Some(url.clone()))
             }
-            SnapsaveOutcome::WrongKind => return Err(Status::not_found("No media of the requested type")),
+            SnapsaveOutcome::WrongKind => {
+                // A resolved Instagram photo post can still have music that snapsave doesn't expose.
+                if can_try_slideshow {
+                    if let Some(slideshow) = self.try_slideshow(&url, &request, None, started_at).await {
+                        return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
+                    }
+                }
+                return Err(Status::not_found("No media of the requested type"));
+            }
             SnapsaveOutcome::Unavailable => {
                 let source_url = if has_cookie || snapsave_applicable {
                     url.clone()
@@ -264,24 +273,11 @@ impl DownloaderService {
                     self.user_agents.resolve(source_url),
                 )
                 .await;
-                // Keep yt-dlp first, even for /photo/ links: the URL alone cannot identify a slideshow.
-                let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
-                    .saturating_sub(started_at.elapsed())
-                    .as_secs();
-                if remaining > 0 && playlist_range.start == 1 && should_try_slideshow(&url, kind, &part) {
-                    let height = matches!(kind, MediaKind::Video).then(|| {
-                        let preferred = request.video_preferences.as_ref().and_then(|prefs| prefs.max_height);
-                        let height = preferred
-                            .map_or(ytdl::MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
-                            .clamp(2, ytdl::MAX_DEFAULT_VIDEO_HEIGHT);
-                        height - height % 2
-                    });
-                    match gallery_dl::get_slideshow(&url, &self.gallery_dl_cfg, remaining, cookie.as_deref(), height).await {
-                        Ok(Some(slideshow)) => return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?)),
-                        Ok(None) => {}
-                        Err(err) => debug!(%err, "Slideshow metadata is unavailable"),
+                if can_try_slideshow && missing_stream(kind, &part) {
+                    if let Some(slideshow) = self.try_slideshow(&url, &request, cookie.as_deref(), started_at).await {
+                        return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
                     }
-                    // Never send an audio-only result as video. Auto can still try audio and photos.
+                    // Auto can still try audio and photos when the requested stream is missing.
                     if part.is_ok() {
                         return Err(Status::not_found(FORMAT_UNAVAILABLE));
                     }
@@ -335,6 +331,42 @@ impl DownloaderService {
         );
 
         Ok(Response::new(map_playlist_response(playlist, effective_max_file_size)?))
+    }
+
+    async fn try_slideshow(
+        &self,
+        url: &Url,
+        request: &MediaInfoRequest,
+        cookie_path: Option<&Path>,
+        started_at: Instant,
+    ) -> Option<Playlist> {
+        let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS).saturating_sub(started_at.elapsed());
+        if remaining.as_secs() == 0 {
+            return None;
+        }
+        let height = (request.media_type != "audio").then(|| {
+            let preferred = request.video_preferences.as_ref().and_then(|prefs| prefs.max_height);
+            let height = preferred
+                .map_or(ytdl::MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
+                .clamp(2, ytdl::MAX_DEFAULT_VIDEO_HEIGHT);
+            height - height % 2
+        });
+        let mut media = match gallery_dl::get_slideshow(url, &self.gallery_dl_cfg, remaining.as_secs(), cookie_path, height).await {
+            Ok(media) => media?,
+            Err(err) => {
+                debug!(%err, "Slideshow metadata is unavailable");
+                return None;
+            }
+        };
+        if height.is_some() && media.duration.is_none() {
+            let audio = media.direct_url.as_ref()?;
+            let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
+                .saturating_sub(started_at.elapsed())
+                .as_secs();
+            let probed = probe_video(Path::new(audio.as_str()), FFPROBE_PATH, remaining.min(THUMBNAIL_TIMEOUT_SECS)).await;
+            media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
+        }
+        media.into_playlist().ok()
     }
 
     async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>) -> Result<MediaInfoResponse, Status> {
@@ -1329,28 +1361,13 @@ fn map_snapsave_post(data: snapsave_parser::SnapSaveDownloaderData, webpage_url:
     })
 }
 
-fn should_try_slideshow(url: &Url, kind: MediaKind, result: &Result<Playlist, ytdl::GetInfoErrorKind>) -> bool {
-    let Some(host) = url.domain() else { return false };
-    if host != "tiktok.com" && !host.ends_with(".tiktok.com") {
-        return false;
-    }
-    let path = url.path();
-    if !matches!(host, "vm.tiktok.com" | "vt.tiktok.com")
-        && !path.starts_with("/t/")
-        && !path.contains("/photo/")
-        && !path.contains("/video/")
-    {
-        return false;
-    }
+fn missing_stream(kind: MediaKind, result: &Result<Playlist, ytdl::GetInfoErrorKind>) -> bool {
     match result {
-        Ok(playlist) => {
-            playlist.inner.is_empty()
-                || matches!(kind, MediaKind::Video)
-                    && playlist
-                        .inner
-                        .iter()
-                        .all(|(_, formats)| formats.iter().all(|(format, _)| format.vcodec.as_deref() == Some("none")))
-        }
+        Ok(playlist) => playlist.inner.iter().all(|(_, formats)| {
+            formats.iter().all(|(format, _)| {
+                is_photo_extension(&format.ext) || matches!(kind, MediaKind::Video) && format.vcodec.as_deref() == Some("none")
+            })
+        }),
         Err(ytdl::GetInfoErrorKind::NoMedia(_)) => true,
         Err(_) => false,
     }
@@ -1975,10 +1992,10 @@ else:
     }
 
     #[tokio::test]
-    async fn tiktok_uses_gallery_only_when_yt_dlp_has_no_video() {
+    async fn photo_posts_use_gallery_only_when_yt_dlp_has_no_video() {
         use crate::config::GalleryDlConfig;
         use proto::downloader::MediaInfoRequest;
-        use serde_json::json;
+        use serde_json::{json, Value};
         use std::{fs, sync::Arc};
         use tonic::Request;
 
@@ -1993,14 +2010,14 @@ else:
             [3, "https://cdn.example.test/a.jpg", {"type":"image"}],
             [3, "https://cdn.example.test/track.mp3", {"type":"audio", "duration":9}]
         ]);
-        let request = || {
+        let request = |url: &str| {
             Request::new(MediaInfoRequest {
                 url: url.into(),
                 media_type: "video".into(),
                 ..Default::default()
             })
         };
-        let service = |command: &str| {
+        let service = |command: &str, data: &Value| {
             let mut service = test_service(command, 1);
             service.gallery_dl_cfg = Arc::new(GalleryDlConfig {
                 command: vec![
@@ -2008,42 +2025,73 @@ else:
                     "-c".into(),
                     r#"echo gallery >> "$0"; echo "$1""#.into(),
                     calls.to_string_lossy().into_owned().into(),
-                    post.to_string().into(),
+                    data.to_string().into(),
                 ],
             });
             service
         };
 
-        let normal = service(&format!("echo '{video}'"))
-            .get_media_info_inner(request())
+        let normal = service(&format!("echo '{video}'"), &post)
+            .get_media_info_inner(request(url))
             .await
             .unwrap()
             .into_inner();
         assert_eq!(normal.entries[0].id, "clip");
-        let restricted = service("echo 'Login required' >&2; exit 1")
-            .get_media_info_inner(request())
+        let restricted = service("echo 'Login required' >&2; exit 1", &post)
+            .get_media_info_inner(request(url))
             .await
             .unwrap_err();
         assert_eq!(restricted.code(), Code::Aborted);
-        let failure = service("echo 'Connection failed' >&2; exit 1")
-            .get_media_info_inner(request())
+        let failure = service("echo 'Connection failed' >&2; exit 1", &post)
+            .get_media_info_inner(request(url))
             .await
             .unwrap_err();
         assert!(failure.message().contains("Connection failed"));
+        let unrelated = service("echo 'Unsupported URL' >&2; exit 1", &post)
+            .get_media_info_inner(request("https://other.example.test/photo/example"))
+            .await
+            .unwrap_err();
+        assert!(unrelated.message().contains("Unsupported URL"));
         assert!(!calls.exists());
 
-        for command in [format!("echo '{audio}'"), "echo 'Unsupported URL' >&2; exit 1".to_owned()] {
-            let result = service(&command).get_media_info_inner(request()).await.unwrap().into_inner();
+        let instagram = json!([
+            [2, {"category":"instagram", "type":"post", "post_id":"post", "description":"Caption", "audio_duration":9}],
+            [3, post[1][1], {"display_url":post[1][1]}],
+            [3, post[2][1], {"display_url":post[2][1]}],
+            [3, post[3][1], {"audio_url":post[3][1], "display_url":"https://cdn.example.test/cover.jpg"}]
+        ]);
+        let pin = json!([
+            [2, {"category":"pinterest", "id":"post", "description":"Caption"}],
+            [3, post[1][1], {"story_id":"story", "extension":"jpg"}],
+            [3, post[3][1], {"story_id":"story", "id":"track", "audio_url":post[3][1], "duration":9}],
+            [3, post[2][1], {"story_id":"story", "id":"track", "audio_url":post[3][1], "extension":"jpg"}]
+        ]);
+        let unsupported = "echo 'Unsupported URL' >&2; exit 1";
+        let no_video = "echo 'There is no video in this post' >&2; exit 1";
+        let audio_only = format!("echo '{audio}'");
+        for (link, command, data) in [
+            (url, audio_only.as_str(), &post),
+            (url, unsupported, &post),
+            ("https://synthetic.instagram.com/p/example", no_video, &instagram),
+            ("https://synthetic.pinterest.com/pin/example", unsupported, &pin),
+        ] {
+            let result = service(command, data)
+                .get_media_info_inner(request(link))
+                .await
+                .unwrap()
+                .into_inner();
             let [entry] = result.entries.as_slice() else {
                 panic!("Expected a single slideshow")
             };
+            assert_eq!(entry.id, "post");
+            assert_eq!(entry.duration, Some(9.0));
             assert_eq!(entry.description.as_deref(), Some("Caption"));
             assert_eq!(entry.formats[0].ext, "mp4");
-            let raw: serde_json::Value = serde_json::from_str(&entry.raw_info_json).unwrap();
+            let raw: Value = serde_json::from_str(&entry.raw_info_json).unwrap();
             assert_eq!(raw["slideshow_images"], json!([post[1][1], post[2][1]]));
             assert_eq!(raw["direct_url"], post[3][1]);
         }
-        assert_eq!(fs::read_to_string(calls).unwrap(), "gallery\ngallery\n");
+        assert_eq!(fs::read_to_string(calls).unwrap(), "gallery\n".repeat(4));
     }
 
     #[tokio::test]
