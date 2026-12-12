@@ -12,8 +12,8 @@ use std::{
 use futures_util::{stream, StreamExt as _};
 use proto::downloader::{
     download_chunk::Payload, downloader_server::Downloader, CatalogFormatEntry, DownloadChunk, DownloadMeta, DownloadRequest, ExactFormat,
-    ListMediaFormatsRequest, MediaEntry, MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, PostEntry, Section,
-    VideoCodec, VideoContainer,
+    ListMediaFormatsRequest, MediaEntry, MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse, OversizedMedia,
+    PostEntry, Section, VideoCodec, VideoContainer,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -111,9 +111,12 @@ impl Downloader for DownloaderService {
             .inner
             .try_into()
             .map_err(|_| Status::not_found("Expected formats for a single media item"))?;
+        if formats.is_empty() {
+            return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+        }
         formats.retain(|(format, _)| format.filesize_approx.is_none_or(|size| size <= max_file_size));
         if formats.is_empty() {
-            return Err(Status::invalid_argument("No downloadable formats fit max file size"));
+            return Err(size_error(proto::NO_FORMATS_FIT, max_file_size));
         }
         Ok(Response::new(map_format_catalog(media, formats)?))
     }
@@ -289,7 +292,11 @@ impl DownloaderService {
         // Reindex a snapsave carousel so each item keeps a distinct position.
         if snapsave_url.is_some() && playlist.inner.len() > 1 {
             for (index, (media, _)) in playlist.inner.iter_mut().enumerate() {
-                media.playlist_index = i16::try_from(index + 1).unwrap_or(media.playlist_index);
+                if let Ok(offset) = i16::try_from(index) {
+                    media.playlist_index = playlist_range
+                        .start
+                        .saturating_add(offset.saturating_mul(playlist_range.step.saturating_abs()));
+                }
             }
         }
 
@@ -333,7 +340,10 @@ impl DownloaderService {
         if posts.iter().all(|post| post.text.trim().is_empty()) {
             return Err(Status::not_found("No post content was found"));
         }
-        Ok(MediaInfoResponse { entries: vec![], posts })
+        Ok(MediaInfoResponse {
+            posts,
+            ..Default::default()
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -367,6 +377,7 @@ impl DownloaderService {
         let cookies = self.cookies.clone();
 
         let (tx, rx) = mpsc::channel(STREAM_BUFFER_CHUNKS);
+        let limit = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
         let (terminal_tx, terminal_rx) = oneshot::channel();
         let error_tx = tx.clone();
         tokio::spawn(async move {
@@ -410,6 +421,11 @@ impl DownloaderService {
                         %status,
                         "Download stream failed"
                     );
+                    let status = if status.code() == Code::InvalidArgument && status.message() == proto::FILE_TOO_LARGE {
+                        size_error(proto::FILE_TOO_LARGE, limit)
+                    } else {
+                        status
+                    };
                     Err(terminal_status(status))
                 }
                 Ok(()) => {
@@ -453,7 +469,7 @@ async fn run_download(
         biased;
         () = tx.closed() => Err(Status::cancelled("Client disconnected")),
         result = time::timeout_at(deadline.into(), run) => {
-            result.unwrap_or_else(|_| Err(Status::internal("Download exceeded emergency execution limit")))
+            result.unwrap_or_else(|_| Err(Status::internal(proto::DOWNLOAD_TIMEOUT)))
         }
     }
 }
@@ -527,10 +543,28 @@ async fn stream_download(
             check_video_height(Some(height), max_height)?;
         }
         if request.media_type == "audio" {
-            return stream_direct_audio(&url, &media, &direct_url, effective_max_file_size, tx, guard).await;
+            return stream_direct_audio(
+                &url,
+                &media,
+                &direct_url,
+                effective_max_file_size,
+                request.structured_progress,
+                tx,
+                guard,
+            )
+            .await;
         }
         let format = MediaFormat::from(media_with_format);
-        return stream_direct_video(&url, &media, &format, &direct_url, effective_max_file_size, tx, guard).await;
+        return stream_direct_video(
+            &media,
+            &format,
+            &direct_url,
+            effective_max_file_size,
+            request.structured_progress,
+            tx,
+            guard,
+        )
+        .await;
     }
     let strategy = parse_format_strategy(&request.media_type, &request.audio_ext)?;
     let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| *duration > 0);
@@ -567,6 +601,7 @@ async fn stream_download(
         return stream_piped_download(
             &url,
             &request.format_id,
+            request.structured_progress,
             &raw_info_json,
             &media,
             &format,
@@ -617,6 +652,7 @@ async fn stream_download(
         DOWNLOAD_TIMEOUT_SECS,
         cookie.as_deref(),
         user_agent,
+        request.structured_progress,
         Some(&progress_tx),
     ));
 
@@ -750,6 +786,7 @@ async fn resolve_exact_format(
 async fn stream_piped_download(
     url: &Url,
     format_id: &str,
+    structured_progress: bool,
     raw_info_json: &str,
     media: &Media,
     format: &MediaFormat,
@@ -792,6 +829,7 @@ async fn stream_piped_download(
         DOWNLOAD_TIMEOUT_SECS,
         cookie,
         user_agent,
+        structured_progress,
         item_tx,
     ));
 
@@ -825,7 +863,7 @@ async fn stream_piped_download(
                                 max_file_size = effective_max_file_size,
                                 "Streamed media exceeds max file size"
                             );
-                            return Err(Status::invalid_argument("File exceeds max file size"));
+                            return Err(Status::invalid_argument(proto::FILE_TOO_LARGE));
                         }
                         if !meta_sent {
                             let thumbnail_downloaded = match thumb_task.take() {
@@ -881,6 +919,7 @@ async fn stream_direct_audio(
     media: &Media,
     direct_url: &Url,
     effective_max_file_size: u64,
+    structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
@@ -900,7 +939,7 @@ async fn stream_direct_audio(
             .await
             .map_err(|err| Status::internal(err.to_string()))
     };
-    run_file_download(extract_future, &media_file_path, &tx).await?;
+    run_file_download(extract_future, &media_file_path, &tx, structured_progress).await?;
 
     let media_file_path = resolve_media_file_path(output_dir_path, &media_file_path).await?;
     if thumbnail_downloaded {
@@ -932,14 +971,15 @@ async fn stream_direct_audio(
 }
 
 async fn stream_direct_video(
-    url: &Url,
     media: &Media,
     format: &MediaFormat,
     direct_url: &Url,
     effective_max_file_size: u64,
+    structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
+    let url = &media.webpage_url;
     info!(url = %url, direct_url = %direct_url, media_type = "video", "Starting direct media download");
 
     let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
@@ -956,7 +996,7 @@ async fn stream_direct_video(
             .await
             .map_err(|err| Status::internal(err.to_string()))
     };
-    run_file_download(remux_future, &media_file_path, &tx).await?;
+    run_file_download(remux_future, &media_file_path, &tx, structured_progress).await?;
 
     let media_file_path = resolve_media_file_path(output_dir_path, &media_file_path).await?;
     if thumbnail_downloaded {
@@ -987,12 +1027,11 @@ async fn stream_direct_video(
     Ok(())
 }
 
-/// Embed `thumb_file_path` into `media_file_path`. Best-effort — failures are
-/// logged but not surfaced to the caller (the media file is still usable).
 async fn run_file_download(
     download: impl Future<Output = Result<(), Status>>,
     path: &std::path::Path,
     tx: &Sender<Result<DownloadChunk, Status>>,
+    structured_progress: bool,
 ) -> Result<(), Status> {
     tokio::pin!(download);
     let mut samples = time::interval(Duration::from_secs(5));
@@ -1005,7 +1044,12 @@ async fn run_file_download(
             _ = samples.tick() => {
                 let size = file_size(path).await.unwrap_or(0);
                 if size != last_size && size != 0 {
-                    send_chunk(tx, DownloadChunk { payload: Some(Payload::Progress(format!("Downloaded {size} bytes"))) }).await?;
+                    let progress = if structured_progress {
+                        serde_json::json!({"downloaded_bytes": size}).to_string()
+                    } else {
+                        format!("Downloaded {size} bytes")
+                    };
+                    send_chunk(tx, DownloadChunk { payload: Some(Payload::Progress(progress)) }).await?;
                 }
                 last_size = size;
             }
@@ -1013,6 +1057,8 @@ async fn run_file_download(
     }
 }
 
+/// Embed `thumb_file_path` into `media_file_path`. Best-effort — failures are
+/// logged but not surfaced to the caller (the media file is still usable).
 async fn try_embed_thumbnail(url: &Url, media_file_path: &std::path::Path, thumb_file_path: &std::path::Path, guard: Arc<DownloadGuard>) {
     let embed_started_at = Instant::now();
     let media_size_before_embed = file_size(media_file_path).await;
@@ -1068,7 +1114,7 @@ async fn validate_download_file(url: &Url, media_file_path: &std::path::Path, ef
             max_file_size = effective_max_file_size,
             "Downloaded file exceeds max file size"
         );
-        return Err(Status::invalid_argument("File exceeds max file size"));
+        return Err(Status::invalid_argument(proto::FILE_TOO_LARGE));
     }
     Ok(file_size)
 }
@@ -1095,8 +1141,10 @@ async fn stream_media_to_client(
 
 fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<MediaInfoResponse, Status> {
     let mut entries = Vec::with_capacity(playlist.inner.len());
+    let mut oversized = vec![];
 
     for (media, mut formats) in playlist.inner {
+        let had_formats = !formats.is_empty();
         formats.retain(|(format, _)| match format.filesize_approx {
             Some(size) => size <= max_file_size,
             None => true,
@@ -1109,7 +1157,15 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
                 max_file_size,
                 "No media formats remained after filtering download candidates"
             );
-            return Err(Status::invalid_argument("No downloadable formats fit max file size"));
+            if !had_formats {
+                return Err(Status::not_found(proto::FORMAT_UNAVAILABLE));
+            }
+            oversized.push(OversizedMedia {
+                playlist_index: i32::from(media.playlist_index),
+                webpage_url: media.webpage_url.to_string(),
+                max_file_size,
+            });
+            continue;
         }
 
         let (formats, raws): (Vec<_>, Vec<_>) = formats.into_iter().unzip();
@@ -1146,7 +1202,14 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
         });
     }
 
-    Ok(MediaInfoResponse { entries, posts: vec![] })
+    if entries.is_empty() && !oversized.is_empty() {
+        return Err(size_error(proto::NO_FORMATS_FIT, max_file_size));
+    }
+    Ok(MediaInfoResponse {
+        entries,
+        posts: vec![],
+        oversized,
+    })
 }
 
 #[allow(clippy::result_large_err)]
@@ -1218,7 +1281,7 @@ fn map_format_catalog(media: Media, formats: Vec<(MediaFormat, String)>) -> Resu
 #[allow(clippy::result_large_err)]
 fn reject_active_livestreams(playlist: &Playlist) -> Result<(), Status> {
     if playlist.inner.iter().any(|(media, _)| media.is_active_livestream()) {
-        return Err(Status::invalid_argument("Livestream downloads are not supported"));
+        return Err(Status::invalid_argument(proto::LIVESTREAM_UNSUPPORTED));
     }
     Ok(())
 }
@@ -1229,13 +1292,13 @@ fn map_snapsave_post(data: snapsave_parser::SnapSaveDownloaderData, webpage_url:
         return Err(Status::not_found("No post content was found"));
     }
     Ok(MediaInfoResponse {
-        entries: vec![],
         posts: vec![PostEntry {
             text,
             author: None,
             author_handle: None,
             webpage_url: webpage_url.to_string(),
         }],
+        ..Default::default()
     })
 }
 
@@ -1433,6 +1496,14 @@ fn parse_format_strategy(media_type: &str, audio_ext: &str) -> Result<FormatStra
 #[allow(clippy::result_large_err)]
 fn parse_url(raw: &str) -> Result<Url, Status> {
     Url::parse(raw).map_err(|err| Status::invalid_argument(format!("Invalid url: {err}")))
+}
+
+fn size_error(message: &'static str, limit: u64) -> Status {
+    let mut status = Status::invalid_argument(message);
+    status
+        .metadata_mut()
+        .insert(proto::FILE_SIZE_LIMIT_HEADER, MetadataValue::from(limit));
+    status
 }
 
 fn resolve_max_file_size(request_max_file_size: u64, node_max_file_size: u64) -> u64 {
@@ -1641,7 +1712,7 @@ mod tests {
             }
             Ok(())
         };
-        super::run_file_download(download, &path, &sender).await.unwrap();
+        super::run_file_download(download, &path, &sender, true).await.unwrap();
         assert!(started.elapsed() > Duration::from_secs(1));
     }
 
@@ -1651,7 +1722,7 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(1);
         assert!(tokio::time::timeout(
             Duration::from_millis(100),
-            super::run_file_download(pending(), &directory.path().join("missing-media.bin"), &sender),
+            super::run_file_download(pending(), &directory.path().join("missing-media.bin"), &sender, true),
         )
         .await
         .is_err());
@@ -1728,6 +1799,7 @@ mod tests {
                     180,
                     None,
                     None,
+                    false,
                     media_tx,
                 )
                 .await
@@ -2563,8 +2635,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         assert!(reject_active_livestreams(&playlist).is_ok());
     }
 
-    #[test]
-    fn sends_shared_info_json_once_per_entry() {
+    fn playlist_with_two_formats() -> Playlist {
         let format = MediaFormat {
             format_id: "1".into(),
             format_note: None,
@@ -2578,7 +2649,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             aspect_ratio: None,
             filesize_approx: None,
         };
-        let playlist = Playlist {
+        Playlist {
             inner: vec![(
                 Media {
                     description: None,
@@ -2610,9 +2681,27 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
                     ),
                 ],
             )],
-        };
+        }
+    }
 
+    #[test]
+    fn oversized_item_keeps_its_index_without_discarding_the_rest_of_the_album() {
+        let mut playlist = playlist_with_two_formats();
+        let mut large = playlist.inner[0].clone();
+        large.0.playlist_index = 7;
+        for (format, _) in &mut large.1 {
+            format.filesize_approx = Some(1025);
+        }
+        playlist.inner.push(large);
         let response = map_playlist_response(playlist, 1024).unwrap();
+        assert_eq!(response.entries.len(), 1);
+        assert_eq!(response.oversized[0].playlist_index, 7);
+        assert_eq!(response.oversized[0].max_file_size, 1024);
+    }
+
+    #[test]
+    fn sends_shared_info_json_once_per_entry() {
+        let response = map_playlist_response(playlist_with_two_formats(), 1024).unwrap();
 
         let entry = &response.entries[0];
         assert_eq!(entry.raw_info_json, r#"{"id":"id","value":0.22668514563732178}"#);

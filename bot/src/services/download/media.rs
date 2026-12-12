@@ -268,6 +268,7 @@ fn download_request(
             end: sections.end,
         }),
         max_file_size,
+        structured_progress: true,
         exact_format,
         ..Default::default()
     }

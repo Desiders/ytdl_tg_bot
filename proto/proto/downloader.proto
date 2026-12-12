@@ -80,9 +80,16 @@ message PostEntry {
   string webpage_url = 4;
 }
 
+message OversizedMedia {
+  int32 playlist_index = 1;
+  string webpage_url = 2;
+  uint64 max_file_size = 3;
+}
+
 message MediaInfoResponse {
   repeated MediaEntry entries = 1;
   repeated PostEntry posts = 2;
+  repeated OversizedMedia oversized = 3;
 }
 
 message ListMediaFormatsRequest {
@@ -126,6 +133,8 @@ message DownloadRequest {
   ExactFormat exact_format = 8;
   // Raises the ordinary video height limit, up to 2160p.
   optional uint32 max_video_height = 9;
+  // Request numeric yt-dlp progress fields as JSON instead of its English display string.
+  bool structured_progress = 10;
 }
 
 message ExactFormat {

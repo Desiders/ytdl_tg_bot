@@ -1,10 +1,10 @@
 pub mod format;
 pub mod telegram;
 
-use crate::entities::MediaForUpload;
+use crate::{entities::MediaForUpload, locale::Locale};
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
+use std::{future::Future, ops::Range};
 use telers::errors::HandlerError;
 use url::Url;
 
@@ -19,6 +19,14 @@ pub enum MessengerError {
     AdministratorRequired(Box<str>),
     #[error("Messenger error: {0}")]
     EditTargetUnavailable(Box<str>),
+    #[error("Telegram requested a wait of {0} seconds")]
+    RetryAfter(u64),
+    #[error("Sent {sent} of {total} media items: {failures:?}")]
+    PartialGroup {
+        sent: usize,
+        total: usize,
+        failures: Vec<(Range<usize>, String)>,
+    },
     #[error("Messenger error: {0}")]
     Other(Box<str>),
 }
@@ -223,7 +231,7 @@ pub struct UploadVideoRequest<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
 }
 
 pub struct UploadAudioRequest<'a> {
@@ -236,7 +244,7 @@ pub struct UploadAudioRequest<'a> {
     pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
 }
 
 pub struct UploadPhotoRequest<'a> {
@@ -245,7 +253,7 @@ pub struct UploadPhotoRequest<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
 }
 
 pub struct UploadPhotoUrlRequest<'a> {
@@ -253,7 +261,7 @@ pub struct UploadPhotoUrlRequest<'a> {
     pub photo_url: &'a Url,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
 }
 
 pub struct SendMediaByIdRequest<'a> {
@@ -261,7 +269,7 @@ pub struct SendMediaByIdRequest<'a> {
     pub reply_to_message_id: Option<i64>,
     pub remote_id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub caption: Option<&'a str>,
     pub description: Option<&'a str>,
 }
@@ -270,7 +278,7 @@ pub struct EditMediaByIdRequest<'a> {
     pub target: EditTarget<'a>,
     pub remote_id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub caption: Option<&'a str>,
     pub description: Option<&'a str>,
 }
@@ -285,7 +293,7 @@ pub struct SendMediaGroupRequest {
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
     pub items: Vec<MediaGroupItem>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub caption: Option<String>,
 }
 

@@ -1,7 +1,8 @@
-use std::{fmt::Write as _, future::Future};
+use std::future::Future;
 
 use rust_i18n::t;
-use telers::utils::text::{html_expandable_blockquote, html_quote};
+use serde::Deserialize;
+use telers::utils::text::{html_quote, html_text_link};
 use url::Url;
 
 use crate::{
@@ -43,10 +44,6 @@ pub async fn while_sending<T>(
             .await;
     })
     .await
-}
-
-pub fn upload_error(message: &str, locale: &str) -> String {
-    format!("{}\n{}", html_quote(message), t!("download.upload_failed_resend", locale = locale))
 }
 
 pub async fn new(
@@ -108,72 +105,53 @@ pub async fn is_sending(
         .await
 }
 
-/// One playlist item that was not delivered, with every error its attempts produced, already HTML-escaped.
-pub struct FailedMedia {
-    pub webpage_url: Url,
-    pub errs: Vec<String>,
+#[derive(Deserialize)]
+struct DownloadProgress {
+    downloaded_bytes: Option<f64>,
+    total_bytes: Option<f64>,
+    total_bytes_estimate: Option<f64>,
+    speed: Option<f64>,
+    eta: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments, reason = "each argument is a separate part of the rendered message")]
-pub async fn is_errors_if_exist(
-    messenger: &(impl MessengerPort + ?Sized),
-    chat_id: i64,
-    message_id: i64,
-    media_errs: &[FailedMedia],
-    original_url: Option<&Url>,
-    media_to_send_count: usize,
-    locale: &str,
-    base: Option<&str>,
-) -> Result<(), MessengerError> {
-    let mut errs_text = String::new();
-    for (failed_media_index, FailedMedia { webpage_url, errs }) in media_errs.iter().enumerate() {
-        let mut format_errs_text = String::new();
-        for (format_err_index, format_err) in errs.iter().enumerate() {
-            let _ = writeln!(format_errs_text, "{}. {}", format_err_index + 1, format_err);
-        }
-        let _ = writeln!(
-            errs_text,
-            "{}",
-            t!(
-                "progress.media_download_retries",
-                locale = locale,
-                n = failed_media_index + 1,
-                url = link_text(webpage_url, Some(TextFormat::Html)),
-                count = errs.len()
-            )
-        );
-        errs_text.push_str(&html_expandable_blockquote(&format_errs_text));
+fn megabytes(bytes: f64, locale: &str) -> String {
+    let value = format!("{:.1}", bytes / 1_000_000.0);
+    match locale {
+        "ru" | "uk" | "es" | "pt" | "id" | "vi" => value.replace('.', ","),
+        "ar" | "fa" => value.replace('.', "٫"),
+        _ => value,
     }
+}
 
-    let text = match (media_errs.len(), media_to_send_count) {
-        (errs_count, media_to_send_count) if errs_count > 0 && media_to_send_count > 0 => {
-            format!(
-                "{}\n\n{}",
-                t!("progress.error_downloading_some", locale = locale),
-                html_expandable_blockquote(&errs_text),
-            )
-        }
-        (errs_count, media_to_send_count) if errs_count > 0 && media_to_send_count == 0 => {
-            format!(
-                "{}\n\n{}",
-                t!("progress.error_downloading", locale = locale),
-                html_expandable_blockquote(&errs_text),
-            )
-        }
-        (_, _) => return Ok(()),
+fn progress_line(progress: &str, locale: &str) -> String {
+    let Ok(data) = serde_json::from_str::<DownloadProgress>(progress) else {
+        // Older nodes send a human-readable yt-dlp progress line.
+        return t!("progress.media_progress", locale = locale, progress = progress).into_owned();
     };
-    let text = prefixed(base, &with_optional_link(&text, original_url, Some(TextFormat::Html)));
-
-    messenger
-        .edit_text(EditTextRequest {
-            is_progress: false,
-            target: EditTarget::ChatMessage { chat_id, message_id },
-            text: &text,
-            format: Some(TextFormat::Html),
-            disable_link_preview: true,
-            clear_inline_keyboard: false,
-        })
-        .await
+    let mut fields = vec![];
+    if let Some(done) = data.downloaded_bytes {
+        let amount = megabytes(done, locale);
+        let unit = t!("units.mb", locale = locale);
+        if let Some(total) = data.total_bytes.or(data.total_bytes_estimate).filter(|total| *total > 0.0) {
+            let percent = (100.0 * done / total).clamp(0.0, 100.0);
+            let approx = if data.total_bytes.is_some() { "" } else { "≈" };
+            fields.push(format!("{percent:.0}%"));
+            fields.push(format!("{amount} / {approx}{} {unit}", megabytes(total, locale)));
+        } else {
+            fields.push(format!("{amount} {unit}"));
+        }
+    }
+    if let Some(speed) = data.speed.filter(|speed| *speed > 0.0) {
+        fields.push(t!("units.speed", locale = locale, value = megabytes(speed, locale)).into_owned());
+    }
+    let mut text = fields.join(" · ");
+    if let Some(seconds) = data.eta.filter(|seconds| *seconds > 0) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&t!("units.remaining", locale = locale, seconds = seconds));
+    }
+    text
 }
 
 pub struct PlaylistItem<'a> {
@@ -210,8 +188,8 @@ pub async fn is_downloading_with_progress(
         t!("progress.downloading", locale = locale).into_owned()
     };
     // With a base text the message is HTML, so escape the dynamic progress value.
-    let progress = if base.is_some() { html_quote(&progress) } else { progress };
-    let progress_line = t!("progress.media_progress", locale = locale, progress = progress);
+    let progress = progress_line(&progress, locale);
+    let progress_line = if base.is_some() { html_quote(&progress) } else { progress };
     let text = prefixed(base, &format!("{header}\n\n{progress_line}"));
     messenger
         .edit_text(EditTextRequest {
@@ -232,7 +210,7 @@ pub async fn is_downloading_with_progress_in_chosen_inline(
     locale: &str,
 ) -> Result<(), MessengerError> {
     let header = t!("progress.downloading", locale = locale);
-    let progress_line = t!("progress.media_progress", locale = locale, progress = progress);
+    let progress_line = progress_line(&progress, locale);
     let text = format!("{header}\n\n{progress_line}");
     messenger
         .edit_text(EditTextRequest {
@@ -248,6 +226,7 @@ pub async fn is_downloading_with_progress_in_chosen_inline(
 
 fn link_text(url: &Url, format: Option<TextFormat>) -> String {
     match format {
+        Some(TextFormat::Html) if url.as_str().len() > 3500 => html_text_link(url.host_str().unwrap_or("…"), html_quote(url.as_str())),
         Some(TextFormat::Html) => html_quote(url.as_str()),
         None => url.to_string(),
     }
@@ -305,36 +284,26 @@ pub async fn is_error_in_chosen_inline(
         .await
 }
 
-pub async fn is_errors_in_chosen_inline(
-    messenger: &(impl MessengerPort + ?Sized),
-    inline_message_id: &str,
-    format_errs: &[String],
-    original_url: &Url,
-    format: Option<TextFormat>,
-    locale: &str,
-) -> Result<(), MessengerError> {
-    let mut errs_text = String::new();
-    for (index, err) in format_errs.iter().enumerate() {
-        let _ = writeln!(errs_text, "{}. {}", index + 1, err);
-    }
-    let _ = writeln!(
-        errs_text,
-        "{}",
-        t!("progress.download_retries", locale = locale, count = format_errs.len())
-    );
-
-    let text = format!(
-        "{}\n\n{}",
-        t!("progress.error_downloading", locale = locale),
-        html_expandable_blockquote(&errs_text),
-    );
-    is_error_in_chosen_inline(messenger, inline_message_id, &text, original_url, format).await
-}
-
 pub async fn is_error_in_inline_query(messenger: &(impl MessengerPort + ?Sized), query_id: &str, text: &str) -> Result<(), MessengerError> {
     messenger.answer_inline_error(AnswerInlineErrorRequest { query_id, text }).await
 }
 
 pub async fn delete(messenger: &(impl MessengerPort + ?Sized), chat_id: i64, message_id: i64) -> Result<(), MessengerError> {
     messenger.delete_message(DeleteMessageRequest { chat_id, message_id }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_localizes_estimates_and_handles_unknown_totals_and_legacy_nodes() {
+        let mut progress =
+            serde_json::json!({"downloaded_bytes": 7_800_000, "total_bytes_estimate": 18_500_000, "speed": 2_100_000, "eta": 5});
+        let line = progress_line(&progress.to_string(), "ru");
+        assert!(line.starts_with("42% · 7,8 / ≈18,5 МБ · 2,1 МБ/с\n"));
+        progress["total_bytes_estimate"] = serde_json::Value::Null;
+        assert!(progress_line(&progress.to_string(), "en").starts_with("7.8 MB · 2.1 MB/s\n"));
+        assert!(progress_line("42% at 2MiB/s", "ru").contains("42% at 2MiB/s"));
+    }
 }

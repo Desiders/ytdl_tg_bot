@@ -50,6 +50,8 @@ pub enum GetMediaByURLErrorKind {
     GetInfo(#[from] GetInfoErrorKind),
     #[error(transparent)]
     Database(#[from] ErrorKind<Infallible>),
+    #[error("No format fits the size limit of {0} bytes")]
+    TooLarge(u64),
     #[error("All download nodes are busy. Try again later.")]
     NodeUnavailable,
     #[error(transparent)]
@@ -70,11 +72,18 @@ pub struct GetMediaByURLInput<'a> {
 
 pub type UncachedMedia = (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>);
 
+pub struct SkippedMedia {
+    pub playlist_index: i16,
+    pub webpage_url: Url,
+    pub error: GetMediaByURLErrorKind,
+}
+
 pub enum GetMediaByURLKind {
     SingleCached(String, Option<String>),
     Playlist {
         cached: Vec<MediaInPlaylist>,
         uncached: Vec<UncachedMedia>,
+        skipped: Vec<SkippedMedia>,
     },
     Empty,
 }
@@ -288,6 +297,7 @@ async fn get_media_by_url(
                 .await?
             {
                 return Ok(GetMediaByURLKind::Playlist {
+                    skipped: vec![],
                     cached: vec![MediaInPlaylist {
                         file_id,
                         description: description.or(media.description),
@@ -301,6 +311,7 @@ async fn get_media_by_url(
         let mut format = MediaFormat::from(&selected.format);
         format.id = Some(selected.media_format_id);
         return Ok(GetMediaByURLKind::Playlist {
+            skipped: vec![],
             cached: vec![],
             uncached: vec![(media, vec![(format, None)])],
         });
@@ -352,7 +363,7 @@ async fn get_media_by_url(
         return Ok(GetMediaByURLKind::Empty);
     }
     let single_resolved = resolved_urls.as_ref().and_then(|urls| match urls.as_slice() {
-        [url] => Some(url),
+        [(_, url)] => Some(url),
         _ => None,
     });
     let url = single_resolved.unwrap_or(url);
@@ -384,12 +395,13 @@ async fn get_media_by_url(
         GetInfoErrorKind::Client(ClientGetMediaInfoErrorKind::NodeUnavailable) => GetMediaByURLErrorKind::NodeUnavailable,
         err => GetMediaByURLErrorKind::GetInfo(err),
     };
-    let response = match resolved_urls.as_deref() {
+    let mut skipped = vec![];
+    let mut response = match resolved_urls.as_deref() {
         // Several resolved tracks: each URL is a single video, so fetch them one by one (the range
         // was already applied to the URL list) and merge into one playlist-shaped response.
         Some(urls @ [_, _, ..]) => {
             let mut entries = vec![];
-            for (index, url) in urls.iter().enumerate() {
+            for (position, url) in urls {
                 let response = get_media_info(
                     router,
                     url.domain(),
@@ -402,10 +414,24 @@ async fn get_media_by_url(
                         video_preferences: None,
                     },
                 )
-                .await
-                .map_err(map_get_info_err)?;
+                .await;
+                let response = match response {
+                    Ok(response) if !response.entries.is_empty() => response,
+                    result => {
+                        let error = match result {
+                            Err(err) => map_get_info_err(err),
+                            Ok(_) => GetInfoErrorKind::InvalidResponse("Empty track".into()).into(),
+                        };
+                        skipped.push(SkippedMedia {
+                            playlist_index: *position,
+                            webpage_url: url.clone(),
+                            error,
+                        });
+                        continue;
+                    }
+                };
                 entries.extend(response.entries.into_iter().map(|mut entry| {
-                    entry.playlist_index = i32::try_from(index).unwrap_or_default() + 1;
+                    entry.playlist_index = i32::from(*position);
                     entry
                 }));
             }
@@ -429,6 +455,14 @@ async fn get_media_by_url(
         .await
         .map_err(map_get_info_err)?,
     };
+    for item in response.oversized.drain(..) {
+        skipped.push(SkippedMedia {
+            playlist_index: i16::try_from(item.playlist_index)
+                .map_err(|_| GetInfoErrorKind::InvalidResponse("Invalid playlist_index".into()))?,
+            webpage_url: Url::parse(&item.webpage_url).map_err(GetInfoErrorKind::from)?,
+            error: GetMediaByURLErrorKind::TooLarge(item.max_file_size),
+        });
+    }
     let playlist = playlist_from_response(response)?;
     let playlist_len = playlist.inner.len();
 
@@ -479,13 +513,13 @@ async fn get_media_by_url(
         uncached.push((media, formats.into_iter().map(|(format, raw)| (format, Some(raw))).collect()));
     }
 
-    if playlist_len == 0 {
+    if playlist_len == 0 && skipped.is_empty() {
         warn!("Empty playlist");
         return Ok(GetMediaByURLKind::Empty);
     }
 
     info!(playlist_len, cached_len = cached.len(), unchached_len = uncached.len(), "Got media");
-    Ok(GetMediaByURLKind::Playlist { cached, uncached })
+    Ok(GetMediaByURLKind::Playlist { cached, uncached, skipped })
 }
 
 #[derive(Deserialize)]
@@ -568,16 +602,13 @@ async fn register_video_formats(
 
 /// Applies the `items` range (1-based `start:count:step`) to the resolved URL list, mirroring how
 /// the node applies it to a regular playlist's entries.
-fn select_by_range(urls: Vec<Url>, range: Range) -> Vec<Url> {
+fn select_by_range(urls: Vec<Url>, range: Range) -> Vec<(i16, Url)> {
     urls.into_iter()
         .enumerate()
-        .filter(|(index, _)| {
-            let Ok(position) = i16::try_from(*index + 1) else {
-                return false;
-            };
-            position >= range.start && position <= range.count && (position - range.start) % range.step == 0
+        .filter_map(|(index, url)| {
+            let position = i16::try_from(index + 1).ok()?;
+            (position >= range.start && position <= range.count && (position - range.start) % range.step == 0).then_some((position, url))
         })
-        .map(|(_, url)| url)
         .collect()
 }
 

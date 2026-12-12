@@ -325,7 +325,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         chat_id: *chat_id,
                         params: &job.params,
                         url,
-                        link_is_visible: job.link_is_visible,
+                        link_locale: job.link_is_visible.then(|| job.chat_cfg.locale()),
                         video_preferences: job.video_preferences,
                     }))
                     .await?

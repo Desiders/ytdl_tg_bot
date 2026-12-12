@@ -210,7 +210,7 @@ where
         // Build the final caption: the metadata (whose last line is the Shazam link, if any) plus the
         // source link on the same line, so both links read as one `Shazam | Link` row. The source link
         // is baked in here, so the messenger must not append its own (`link_is_visible: false`).
-        let source_link = html_text_link("Link", &url);
+        let source_link = html_text_link(t!("download.link", locale = chat_cfg.locale().as_str()), &url);
         let caption = if song.url.as_deref().map(str::trim).is_some_and(|url| !url.is_empty()) {
             format!("{base_text} | {source_link}")
         } else {

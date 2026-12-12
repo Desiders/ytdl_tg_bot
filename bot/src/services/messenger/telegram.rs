@@ -1,6 +1,7 @@
 use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
+    locale::Locale,
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
 };
@@ -9,6 +10,7 @@ use backoff::ExponentialBackoff;
 use bytes::Bytes;
 use downloader_client::outcome::{current_execution_outcome, record_execution_progress};
 use futures_util::{Stream, StreamExt as _};
+use rust_i18n::t;
 use std::{
     future::Future,
     io,
@@ -125,6 +127,9 @@ impl TelegramMessenger {
 
 impl From<SessionErrorKind> for MessengerError {
     fn from(value: SessionErrorKind) -> Self {
+        if let Some(delay) = telegram_retry_after(&value) {
+            return Self::RetryAfter(delay.as_secs());
+        }
         if let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = &value {
             if message.strip_prefix("Bad Request: ").unwrap_or(message) == "BOT_NOT_ADMIN" {
                 return Self::AdministratorRequired(value.to_string().into());
@@ -410,12 +415,12 @@ impl MessengerPort for TelegramMessenger {
             duration,
             description,
             webpage_url,
-            link_is_visible,
+            link_locale,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_locale, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
                 .width_option(width)
@@ -462,12 +467,12 @@ impl MessengerPort for TelegramMessenger {
             duration,
             description,
             webpage_url,
-            link_is_visible,
+            link_locale,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, caption, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, caption, description, link_locale, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaAudio::new(audio)
                 .title_option(title)
@@ -508,11 +513,11 @@ impl MessengerPort for TelegramMessenger {
             name,
             description,
             webpage_url,
-            link_is_visible,
+            link_locale,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream), &send_name);
-        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_locale, webpage_url);
         let message = self.send_photo(target, photo, caption, deadline).await?;
         drop(temp_dir);
         self.uploaded_media(target, &message)
@@ -524,9 +529,9 @@ impl MessengerPort for TelegramMessenger {
             photo_url,
             description,
             webpage_url,
-            link_is_visible,
+            link_locale,
         } = request;
-        let caption = upload_caption(target, None, description, link_is_visible, webpage_url);
+        let caption = upload_caption(target, None, description, link_locale, webpage_url);
         let message = self
             .send_photo(target, InputFile::url(photo_url.as_str()), caption, Instant::now() + UPLOAD_TIMEOUT)
             .await?;
@@ -546,7 +551,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .disable_notification(true)
@@ -574,7 +579,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .disable_notification(true)
@@ -601,7 +606,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .disable_notification(true)
@@ -621,7 +626,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .supports_streaming(true)
@@ -641,7 +646,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .parse_mode(ParseMode::HTML),
@@ -660,7 +665,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
-                    request.link_is_visible,
+                    request.link_locale,
                     request.webpage_url,
                 ))
                 .parse_mode(ParseMode::HTML),
@@ -682,7 +687,7 @@ impl MessengerPort for TelegramMessenger {
                     reply_to_message_id: request.reply_to_message_id,
                     remote_id: &item.remote_id,
                     webpage_url: item.webpage_url.as_ref(),
-                    link_is_visible: request.link_is_visible,
+                    link_locale: request.link_locale,
                     caption: request.caption.as_deref(),
                     description: item.description.as_deref(),
                 })
@@ -700,7 +705,7 @@ impl MessengerPort for TelegramMessenger {
                         .caption_option(caption_with_link(
                             request.caption.as_deref(),
                             item.description.as_deref(),
-                            request.link_is_visible,
+                            request.link_locale,
                             item.webpage_url.as_ref(),
                         ))
                         .parse_mode(ParseMode::HTML)
@@ -721,7 +726,7 @@ impl MessengerPort for TelegramMessenger {
             chat_id,
             reply_to_message_id,
             items,
-            link_is_visible,
+            link_locale,
             caption,
         }: SendMediaGroupRequest,
     ) -> Result<Option<SentMessage>, MessengerError> {
@@ -732,7 +737,7 @@ impl MessengerPort for TelegramMessenger {
                     reply_to_message_id,
                     remote_id: &item.remote_id,
                     webpage_url: item.webpage_url.as_ref(),
-                    link_is_visible,
+                    link_locale,
                     caption: caption.as_deref(),
                     description: item.description.as_deref(),
                 })
@@ -749,7 +754,7 @@ impl MessengerPort for TelegramMessenger {
                         .caption_option(caption_with_link(
                             caption.as_deref(),
                             item.description.as_deref(),
-                            link_is_visible,
+                            link_locale,
                             item.webpage_url.as_ref(),
                         ))
                         .parse_mode(ParseMode::HTML)
@@ -772,7 +777,7 @@ impl MessengerPort for TelegramMessenger {
                     reply_to_message_id: request.reply_to_message_id,
                     remote_id: &item.remote_id,
                     webpage_url: item.webpage_url.as_ref(),
-                    link_is_visible: request.link_is_visible,
+                    link_locale: request.link_locale,
                     caption: request.caption.as_deref(),
                     description: item.description.as_deref(),
                 })
@@ -790,7 +795,7 @@ impl MessengerPort for TelegramMessenger {
                         .caption_option(caption_with_link(
                             request.caption.as_deref(),
                             item.description.as_deref(),
-                            request.link_is_visible,
+                            request.link_locale,
                             item.webpage_url.as_ref(),
                         ))
                         .parse_mode(ParseMode::HTML)
@@ -1025,29 +1030,36 @@ fn upload_caption(
     target: UploadTarget,
     caption: Option<&str>,
     description: Option<&str>,
-    link_is_visible: bool,
+    link_locale: Option<Locale>,
     webpage_url: &Url,
 ) -> Option<String> {
     match target {
-        UploadTarget::Staging { .. } => media_link(Some(webpage_url)),
-        _ => caption_with_link(caption, description, link_is_visible, Some(webpage_url)),
+        UploadTarget::Staging { .. } => Some(media_link(
+            webpage_url,
+            &t!("download.link", locale = link_locale.unwrap_or_default().as_str()),
+        )),
+        _ => caption_with_link(caption, description, link_locale, Some(webpage_url)),
     }
 }
 
 /// A custom caption, or the expandable source description, followed by the source link when visible.
-fn caption_with_link(caption: Option<&str>, description: Option<&str>, link_is_visible: bool, webpage_url: Option<&Url>) -> Option<String> {
-    let link = if link_is_visible { media_link(webpage_url) } else { None };
+fn caption_with_link(
+    caption: Option<&str>,
+    description: Option<&str>,
+    link_locale: Option<Locale>,
+    webpage_url: Option<&Url>,
+) -> Option<String> {
+    let label = link_locale.map(|locale| t!("download.link", locale = locale.as_str()));
+    let link = webpage_url.zip(label.as_deref()).map(|(url, label)| media_link(url, label));
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
         if description.is_empty() {
             return None;
         }
-        // The link footer contains two invisible characters before "Link".
-        let footer_units = if link.is_some() {
-            "\n\n\u{200b}\u{200b}Link".encode_utf16().count()
-        } else {
-            0
-        };
+        // Two line breaks and two invisible characters precede the visible link.
+        let footer_units = webpage_url
+            .zip(label.as_deref())
+            .map_or(0, |(_, label)| 4 + label.encode_utf16().count());
         Some(html_expandable_blockquote(description::render(
             description,
             CAPTION_UNITS - footer_units,
@@ -1197,7 +1209,7 @@ async fn media_groups(
 
     let mut messages = Vec::with_capacity(input_media_len);
     let mut remaining = input_media_list.into_iter().map(Into::into).collect::<Vec<InputMedia>>();
-    let mut last_error = None;
+    let mut failures = vec![];
 
     while !remaining.is_empty() {
         // Keep two items for the last group instead of sending an invalid singleton.
@@ -1206,6 +1218,7 @@ async fn media_groups(
         } else {
             remaining.len().min(MAX_MEDIA_GROUP)
         };
+        let start = input_media_len - remaining.len();
         if let Err(err) = send_media_group(
             messenger,
             &chat_id,
@@ -1216,22 +1229,18 @@ async fn media_groups(
         )
         .await
         {
-            last_error = Some(err);
+            failures.push((start..start + group_len, err.to_string()));
         }
     }
 
-    ensure_all_media_sent(messages.len(), input_media_len, last_error)?;
-
-    Ok(messages.into())
-}
-
-fn ensure_all_media_sent(sent: usize, total: usize, last_error: Option<SessionErrorKind>) -> Result<(), MessengerError> {
-    if let Some(err) = last_error {
-        return Err(MessengerError::new(format!(
-            "Sent {sent} of {total} media items; last error: {err}"
-        )));
+    if !failures.is_empty() {
+        return Err(MessengerError::PartialGroup {
+            sent: messages.len(),
+            total: input_media_len,
+            failures,
+        });
     }
-    Ok(())
+    Ok(messages.into())
 }
 
 async fn send_media_group(
@@ -1359,17 +1368,6 @@ mod rate_limit_tests {
         ));
     }
 
-    #[test]
-    fn partial_media_group_failure_is_reported() {
-        let failure = SessionErrorKind::Telegram(TelegramErrorKind::BadRequest {
-            message: "Synthetic rejection".into(),
-        });
-        let error = ensure_all_media_sent(10, 12, Some(failure)).unwrap_err();
-        assert!(error.to_string().contains("Sent 10 of 12 media items"));
-        assert!(error.to_string().contains("Synthetic rejection"));
-        ensure_all_media_sent(12, 12, None).unwrap();
-    }
-
     #[tokio::test]
     async fn media_groups_report_a_failed_batch_without_sending_a_singleton_group() {
         let fixture = Fixture::new().await;
@@ -1413,7 +1411,16 @@ mod rate_limit_tests {
             .map(|index| InputMediaPhoto::new(InputFile::id(format!("synthetic-{index}"))))
             .collect();
         let error = media_groups(&messenger, 1, items, None, Some(5.0)).await.unwrap_err();
-        assert!(error.to_string().contains("Sent 9 of 11 media items"));
+        let MessengerError::PartialGroup {
+            sent: 9,
+            total: 11,
+            failures,
+        } = error
+        else {
+            panic!("Expected partial delivery")
+        };
+        assert_eq!(failures[0].0, 9..11);
+        assert!(failures[0].1.contains("Synthetic group rejection"));
         assert_eq!(server.await.unwrap(), vec![9, 2]);
     }
 
@@ -1435,7 +1442,7 @@ mod rate_limit_tests {
                     webpage_url: None,
                     description: Some("  Synthetic <photo> & description  ".into()),
                 }],
-                link_is_visible: false,
+                link_locale: None,
                 caption: None,
             })
             .await
@@ -1468,7 +1475,7 @@ mod rate_limit_tests {
                         description: Some(" \n\t ".into()),
                     },
                 ],
-                link_is_visible: true,
+                link_locale: Some(Locale::En),
                 caption: None,
             })
             .await
@@ -1483,7 +1490,7 @@ mod rate_limit_tests {
             format!(
                 "<blockquote expandable>{}…</blockquote>\n\n{}",
                 "😀".repeat(507),
-                media_link(Some(&url)).unwrap(),
+                media_link(&url, "Link"),
             )
         );
         assert!(media[1]["caption"].is_null());
@@ -1492,7 +1499,7 @@ mod rate_limit_tests {
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: vec![],
-                link_is_visible: false,
+                link_locale: None,
                 caption: None,
             })
             .await
@@ -1529,7 +1536,7 @@ mod rate_limit_tests {
                 duration: Some(8),
                 description: Some("**Description**"),
                 webpage_url: &url,
-                link_is_visible: false,
+                link_locale: None,
             })
             .await
             .unwrap();
@@ -1561,7 +1568,7 @@ mod rate_limit_tests {
         );
         for kind in ["video", "audio", "photo"] {
             for is_inline in [false, true] {
-                for link_is_visible in [false, true] {
+                for link_locale in [None, Some(Locale::En)] {
                     let body = if is_inline {
                         r#"{"ok":true,"result":true}"#
                     } else {
@@ -1583,7 +1590,7 @@ mod rate_limit_tests {
                         target,
                         remote_id: "synthetic-file-id",
                         webpage_url: Some(&url),
-                        link_is_visible,
+                        link_locale,
                         caption,
                         description: Some(description),
                     };
@@ -1617,8 +1624,8 @@ mod rate_limit_tests {
                     let actual_caption = media["caption"].as_str().unwrap_or_default();
                     assert_eq!(actual_caption.contains(base_text), caption.is_some());
                     assert_eq!(actual_caption.contains(description_html), caption.is_none(), "{actual_caption}");
-                    assert_eq!(actual_caption.contains(url.as_str()), link_is_visible);
-                    if caption.is_some() && link_is_visible {
+                    assert_eq!(actual_caption.contains(url.as_str()), link_locale.is_some());
+                    if caption.is_some() && link_locale.is_some() {
                         assert!(actual_caption.starts_with(&format!("{base_text}\n\n")));
                     }
                 }
@@ -2511,13 +2518,13 @@ mod rate_limit_tests {
                 duration: None,
                 description: None,
                 webpage_url: &url,
-                link_is_visible: false,
+                link_locale: None,
             }),
         )
         .await
         .unwrap()
         .unwrap_err();
-        assert!(error.to_string().contains("retry after 2"));
+        assert!(matches!(error, MessengerError::RetryAfter(2)));
         assert!(messenger.limits.lock().await.cooldown_until > Instant::now());
         tokio::time::timeout(
             Duration::from_secs(5),

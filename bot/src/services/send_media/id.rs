@@ -1,6 +1,7 @@
 use crate::{
     entities::MediaInPlaylist,
     interactors::Interactor,
+    locale::Locale,
     services::messenger::{
         DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MediaGroupItem, MessengerError, MessengerPort, SendMediaByIdRequest,
         SendMediaGroupRequest, SentMessage,
@@ -16,7 +17,7 @@ pub struct SendMediaInput<'a> {
     pub edit_message_id: Option<i64>,
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub description: Option<&'a str>,
     pub caption: Option<&'a str>,
 }
@@ -26,7 +27,7 @@ pub struct SendPlaylistInput {
     pub reply_to_message_id: Option<i64>,
     pub edit_message_id: Option<i64>,
     pub playlist: Vec<MediaInPlaylist>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub caption: Option<String>,
 }
 
@@ -34,7 +35,7 @@ pub struct EditMediaInput<'a> {
     pub inline_message_id: &'a str,
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
-    pub link_is_visible: bool,
+    pub link_locale: Option<Locale>,
     pub description: Option<&'a str>,
 }
 
@@ -67,7 +68,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_is_visible: input.link_is_visible,
+                    link_locale: input.link_locale,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -85,7 +86,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: input.caption,
             })
@@ -143,7 +144,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_is_visible: input.link_is_visible,
+                    link_locale: input.link_locale,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -161,7 +162,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: input.caption,
             })
@@ -196,7 +197,7 @@ where
                     },
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
-                    link_is_visible: input.link_is_visible,
+                    link_locale: input.link_locale,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -209,7 +210,7 @@ where
                 reply_to_message_id: input.reply_to_message_id,
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: input.caption,
             })
@@ -243,7 +244,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: None,
             })
@@ -288,7 +289,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: None,
             })
@@ -311,7 +312,7 @@ where
                 },
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 description: input.description,
                 caption: None,
             })
@@ -350,7 +351,7 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_is_visible: input.link_is_visible,
+                        link_locale: input.link_locale,
                         description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
@@ -371,7 +372,7 @@ where
                         description: item.description,
                     })
                     .collect(),
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 caption: input.caption,
             })
             .await
@@ -420,7 +421,7 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_is_visible: input.link_is_visible,
+                        link_locale: input.link_locale,
                         description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
@@ -441,7 +442,7 @@ where
                         description: item.description,
                     })
                     .collect(),
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 caption: input.caption,
             })
             .await
@@ -468,7 +469,7 @@ where
                         edit_message_id: input.edit_message_id,
                         id: &item.file_id,
                         webpage_url: item.webpage_url.as_ref(),
-                        link_is_visible: input.link_is_visible,
+                        link_locale: input.link_locale,
                         description: item.description.as_deref(),
                         caption: input.caption.as_deref(),
                     })
@@ -489,7 +490,7 @@ where
                         description: item.description,
                     })
                     .collect(),
-                link_is_visible: input.link_is_visible,
+                link_locale: input.link_locale,
                 caption: input.caption,
             })
             .await

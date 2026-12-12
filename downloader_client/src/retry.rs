@@ -17,7 +17,7 @@ pub enum NodeAttemptErrorKind {
 pub enum NodeFailoverError<E> {
     AllNodesBusy,
     NodeUnavailable,
-    NodeContextUnavailable,
+    NodeContextUnavailable(E),
     ExecutionUncertain(E),
     Operation(E),
 }
@@ -41,13 +41,13 @@ where
     C: Fn(&E) -> NodeAttemptErrorKind,
 {
     let mut excluded = HashSet::new();
-    let mut saw_retryable_context_error = false;
+    let mut context_error = None;
     let mut saw_busy = false;
 
     loop {
         let Some(node) = router.pick_node(domain, &excluded) else {
-            return if saw_retryable_context_error {
-                Err(NodeFailoverError::NodeContextUnavailable)
+            return if let Some(err) = context_error {
+                Err(NodeFailoverError::NodeContextUnavailable(err))
             } else if saw_busy {
                 Err(NodeFailoverError::AllNodesBusy)
             } else {
@@ -66,7 +66,7 @@ where
                 }
                 NodeAttemptErrorKind::ContextUnavailable => {
                     warn!(node = %node.address, error = %err, "Download node returned retryable source-context error");
-                    saw_retryable_context_error = true;
+                    context_error = Some(err);
                     excluded.insert(node.address.to_string());
                 }
                 NodeAttemptErrorKind::Unavailable => {

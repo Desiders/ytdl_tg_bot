@@ -5,10 +5,7 @@ use std::{collections::HashSet, convert::Infallible, str::FromStr as _, sync::Ar
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use telers::{
-    errors::HandlerError,
-    utils::text::{html_expandable_blockquote, html_quote},
-};
+use telers::errors::HandlerError;
 use tokio::time::{error::Elapsed, timeout};
 use tonic::Code;
 use tracing::{error, instrument};
@@ -19,7 +16,10 @@ use crate::{
     database::TxManager,
     entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
     errors::ErrorKind,
-    handlers_utils::progress,
+    handlers_utils::{
+        failure::{info_reason, Failure},
+        progress,
+    },
     interactors::{menu::Fsm, Interactor},
     locale::Locale,
     services::{
@@ -137,26 +137,20 @@ impl<Messenger> Open<Messenger> {
 
     fn load_error_text(&self, err: LoadMediaError, url: &Url, locale: Locale) -> String {
         let title = t!("format.error", locale = locale.as_str());
-        let details = match err {
+        let reason = match &err {
             LoadMediaError::Database(err) => {
                 error!(%err, "Load format catalog from database error");
                 return title.into_owned();
             }
+            LoadMediaError::Node(err) => info_reason(err, self.node_router.max_file_size(), locale.as_str()),
+            LoadMediaError::Timeout(_) => Some(t!("download.timeout", locale = locale.as_str()).into_owned()),
+        };
+        let details = match err {
             LoadMediaError::Node(err) => self.error_formatter.format(&err).into_owned(),
-            LoadMediaError::Timeout(err) => err.to_string(),
+            _ => err.to_string(),
         };
         error!(err = %details, "Get format options error");
-
-        // Reserve room for the title, link, line breaks and ellipsis in Telegram's text limit.
-        let limit = 4096_usize.saturating_sub(title.len() + url.as_str().len() + 6);
-        let details = details.trim();
-        let start = details.len().saturating_sub(limit);
-        let Some((start, _)) = details.char_indices().find(|&(index, _)| index >= start) else {
-            return title.into_owned();
-        };
-        let ellipsis = if start > 0 { "…" } else { "" };
-        let quote = html_expandable_blockquote(html_quote(format!("{ellipsis}{}", &details[start..])));
-        format!("{title}\n{quote}")
+        Failure::new(reason.unwrap_or_else(|| title.into_owned()), details).render(Some(url), None)
     }
 }
 

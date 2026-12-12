@@ -1,4 +1,5 @@
 use crate::{
+    entities::OwnChatConfig,
     interactors::{inline_query, Interactor as _},
     locale::Locale,
     services::messenger::MessengerPort,
@@ -17,12 +18,13 @@ use url::Url;
 pub async fn select_by_url<Messenger>(
     InlineQuery { id: query_id, from, .. }: InlineQuery,
     Extension(url): Extension<Url>,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
     Inject(interactor): Inject<inline_query::SelectByUrl<Messenger>>,
 ) -> HandlerResult
 where
     Messenger: MessengerPort,
 {
-    let locale = Locale::from_code(from.language_code.as_deref());
+    let locale = chat_cfg.map_or_else(|| Locale::from_code(from.language_code.as_deref()), |cfg| cfg.locale());
     interactor
         .execute(inline_query::SelectByUrlInput {
             query_id: &query_id,
@@ -41,12 +43,13 @@ pub async fn select_by_text<Messenger>(
         from,
         ..
     }: InlineQuery,
+    Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
     Inject(interactor): Inject<inline_query::SelectByText<Messenger>>,
 ) -> HandlerResult
 where
     Messenger: MessengerPort,
 {
-    let locale = Locale::from_code(from.language_code.as_deref());
+    let locale = chat_cfg.map_or_else(|| Locale::from_code(from.language_code.as_deref()), |cfg| cfg.locale());
     interactor
         .execute(inline_query::SelectByTextInput {
             query_id: &query_id,

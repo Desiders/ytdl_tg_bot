@@ -18,7 +18,8 @@ use crate::{
     utils::ErrorFormatter,
 };
 
-const SELECT_INLINE_QUERY_CACHE_TIME: i64 = 86_400;
+// Telegram caches by user and query, so keep results short-lived after /lang.
+const SELECT_INLINE_QUERY_CACHE_TIME: i64 = 60;
 
 pub struct SelectByUrl<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
@@ -72,7 +73,7 @@ where
                 }
 
                 // No fast preview source — offer a download entry without a thumbnail or media
-                // name (the loop renders a missing title as "No name") rather than falling back
+                // name rather than falling back
                 // to yt-dlp, which is far too slow for inline. The download itself uses the URL
                 // forwarded via the chosen-inline `Extension`.
                 vec![ShortMedia {
@@ -139,7 +140,7 @@ where
                 query_id: input.query_id,
                 results,
                 cache_time: SELECT_INLINE_QUERY_CACHE_TIME,
-                is_personal: false,
+                is_personal: true,
             })
             .await
         {
@@ -265,7 +266,7 @@ where
                 query_id: input.query_id,
                 results,
                 cache_time: SELECT_INLINE_QUERY_CACHE_TIME,
-                is_personal: false,
+                is_personal: true,
             })
             .await
         {

@@ -288,7 +288,7 @@ impl RecordingMessenger {
         assert_eq!(total, 8 * 1024);
         self.0.event("upload finished");
         if self.0.reject_upload {
-            return Err(MessengerError::new("Too Many Requests: retry after 2"));
+            return Err(MessengerError::RetryAfter(2));
         }
         Ok(())
     }
@@ -711,7 +711,7 @@ impl Fixture {
             chat_id: 1,
             message_id: 1,
             url: &self.url,
-            link_is_visible: false,
+            link_locale: None,
             sections: None,
             audio_language: &language,
             overwrite_cache: false,
@@ -752,6 +752,7 @@ impl Fixture {
 
 fn playlist(count: i16) -> GetMediaByURLKind {
     GetMediaByURLKind::Playlist {
+        skipped: vec![],
         cached: vec![],
         uncached: (0..count)
             .map(|index| {
@@ -766,7 +767,7 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                         language: None,
                         uploader: None,
                         duration: None,
-                        playlist_index: index,
+                        playlist_index: index + 1,
                         thumbnail: None,
                         thumbnails: vec![],
                     },
@@ -802,11 +803,12 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
     ] {
         let fixture = Fixture::new(State::default()).await;
         let cached = |count| GetMediaByURLKind::Playlist {
+            skipped: vec![],
             cached: (0..count)
                 .map(|index| MediaInPlaylist {
                     description: None,
                     file_id: "synthetic-file-id".into(),
-                    playlist_index: index,
+                    playlist_index: index + 1,
                     webpage_url: None,
                 })
                 .collect(),
@@ -1034,7 +1036,7 @@ async fn download_error_names_the_failed_playlist_item() {
 
         let edits = fixture.state.edits.lock().unwrap();
         let error_message = edits.last().unwrap();
-        assert!(error_message.contains("1. https://example.test/watch?v=0&amp;list=synthetic ("));
+        assert!(error_message.contains("1. https://example.test/watch?v=0&amp;list=synthetic"));
         assert!(!error_message.contains("v=1"));
         assert!(error_message.ends_with("\n\nhttps://example.test/playlist?list=synthetic&amp;index=0"));
     }
@@ -1087,7 +1089,7 @@ async fn inline_download_error_names_the_link() {
         })
         .await;
         let outcome = ExecutionOutcome::default();
-        tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.inline(audio)))
+        Box::pin(tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.inline(audio))))
             .await
             .unwrap();
 
@@ -1170,7 +1172,7 @@ async fn rejected_upload_is_not_retried_and_tells_user_to_resend() {
             assert!(!events.iter().any(|event| event == "delete" || event == "final inline edit"));
             let edits = fixture.state.edits.lock().unwrap();
             let final_error = edits.last().unwrap();
-            assert!(final_error.contains("retry after 2"));
+            assert!(final_error.contains(t!("download.flood", locale = "en", seconds = 2).as_ref()));
             assert!(final_error.contains(t!("download.upload_failed_resend", locale = "en").as_ref()));
         }
     }
@@ -1190,8 +1192,8 @@ async fn every_rejected_playlist_upload_is_named() {
 
         let edits = fixture.state.edits.lock().unwrap();
         let error_message = edits.last().unwrap();
-        assert!(error_message.contains("1. https://example.test/watch?v=0&amp;list=synthetic ("));
-        assert!(error_message.contains("2. https://example.test/watch?v=1&amp;list=synthetic ("));
+        assert!(error_message.contains("1. https://example.test/watch?v=0&amp;list=synthetic"));
+        assert!(error_message.contains("2. https://example.test/watch?v=1&amp;list=synthetic"));
     }
 }
 
@@ -1238,7 +1240,13 @@ async fn failed_photo_in_playlist_keeps_error_when_other_photo_succeeds() {
     assert!(!events.iter().any(|event| event == "final command edit" || event == "delete"));
     assert!(fixture.state.media_edits.lock().unwrap().is_empty());
     let edits = fixture.state.edits.lock().unwrap();
-    assert_eq!(edits.iter().filter(|text| text.contains("Photo URL is missing")).count(), 1);
+    assert_eq!(
+        edits
+            .iter()
+            .filter(|text| text.contains(t!("download.photo_missing", locale = "en").as_ref()))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1639,7 +1647,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         selected_media: None,
         video_preferences,
     };
-    let GetMediaByURLKind::Playlist { cached, uncached } = get_video.execute(input(preferences)).await.unwrap() else {
+    let GetMediaByURLKind::Playlist { cached, uncached, skipped } = get_video.execute(input(preferences)).await.unwrap() else {
         panic!("Expected a preferred rendition, despite the cached automatic video");
     };
     assert!(cached.is_empty());
@@ -1652,7 +1660,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         .unwrap()
         .is_none());
     assert!(fixture
-        .command_media(MediaType::Video, GetMediaByURLKind::Playlist { cached, uncached }, None)
+        .command_media(MediaType::Video, GetMediaByURLKind::Playlist { cached, uncached, skipped }, None)
         .await
         .is_some());
     {
@@ -1663,7 +1671,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         assert_eq!(request.max_video_height, Some(1440));
         assert!(request.exact_format.is_none());
     }
-    let GetMediaByURLKind::Playlist { cached, uncached } = get_video.execute(input(preferences)).await.unwrap() else {
+    let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
         panic!("Expected the cached rendition for the selected format");
     };
     assert!(uncached.is_empty());
