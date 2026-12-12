@@ -62,7 +62,8 @@ impl FormatStrategy {
             Self::VideoAndAudio => &[
                 "bv*[height<=?{max_height}]+ba",
                 "b[height<=?{max_height}]",
-                "w[height<=?{max_height}]",
+                // Known heights already have their own fallbacks. `<=?0` includes videos with no reported height.
+                "w[height<=?{max_height}]/wv[height<=?0]+ba",
             ],
             Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]"],
         }
@@ -189,6 +190,18 @@ fn parse_ndjson<T: DeserializeOwned>(input: &[u8]) -> Result<Vec<(T, String)>, P
         if let Some(fields) = raw.as_object_mut() {
             for field in UNUSED_INFO_FIELDS {
                 fields.remove(field);
+            }
+            // Coub reports one video cycle. Using it as the track duration also clamps --download-sections.
+            if fields.get("extractor_key").is_some_and(|key| key == "Coub") {
+                let streams = fields.get("requested_formats").and_then(serde_json::Value::as_array);
+                let loop_video =
+                    matches!(streams.map(Vec::as_slice), Some([video, audio]) if video["acodec"] == "none" && audio["vcodec"] == "none");
+                if loop_video {
+                    fields.insert("loop_video".into(), true.into());
+                }
+                if loop_video || fields.get("vcodec").is_some_and(|codec| codec == "none") {
+                    fields.remove("duration");
+                }
             }
         }
 
@@ -525,11 +538,36 @@ pub async fn get_media_info(
     Ok(playlist)
 }
 
+fn loop_merger_args(section: Option<&Sections>, max_filesize: u64) -> Vec<String> {
+    let mut args = vec!["Merger+ffmpeg_i1:-stream_loop -1".to_owned()];
+    // Reject a truncated loop at the final size check even if FFmpeg stops exactly at -fs.
+    let mut output = format!(
+        "Merger+ffmpeg_o:-shortest -abort_on empty_output_stream -fs {}",
+        max_filesize.saturating_add(1)
+    );
+    let start = section.and_then(|section| section.start).unwrap_or_default();
+    if start > 0 {
+        // Seek the audio input so -shortest sees EOF even when the crop starts past the track.
+        args.push(format!("Merger+ffmpeg_i2:-ss {start}"));
+        // A loop may start between keyframes. Only re-encode the requested video segment.
+        let _ = write!(
+            output,
+            " -vf trim=start={start},setpts=PTS-STARTPTS -c:v libx264 -preset veryfast -crf 18 -threads 4"
+        );
+    }
+    if let Some(end) = section.and_then(|section| section.end) {
+        let _ = write!(output, " -t {}", end.saturating_sub(start));
+    }
+    args.push(output);
+    args
+}
+
 #[instrument(skip_all)]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub async fn download_media(
     strategy: FormatStrategy,
     format_id: &str,
+    loop_video: bool,
     sections: Option<&Sections>,
     max_filesize: u64,
     output_dir_path: &Path,
@@ -544,6 +582,7 @@ pub async fn download_media(
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::BufReader;
 
+    let merger_args = loop_video.then(|| loop_merger_args(sections, max_filesize));
     let max_filesize = max_filesize.to_string();
     let output_dir_path = output_dir_path.to_string_lossy();
     let info_file_path = info_file_path.to_string_lossy();
@@ -620,7 +659,12 @@ pub async fn download_media(
         download_sections = sections.as_deref(),
         "Prepared yt-dlp section selection"
     );
-    if let Some(sections) = sections.as_deref() {
+    if let Some(merger_args) = &merger_args {
+        // --download-sections bypasses the merger, so crop the loop during the merge.
+        for arg in merger_args {
+            args.extend(["--postprocessor-args", arg]);
+        }
+    } else if let Some(sections) = sections.as_deref() {
         args.push("--download-sections");
         args.push(sections);
     }
@@ -879,6 +923,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_coub_video_with_a_separate_soundtrack_loops() {
+        use crate::entities::MediaWithFormat;
+        use serde_json::json;
+
+        let mut info = json!({
+            "id": "clip",
+            "webpage_url": "https://source.example.test/clip",
+            "format_id": "video+audio",
+            "ext": "mp4",
+            "duration": 3.5,
+            "extractor_key": "Generic",
+            "requested_formats": [{"acodec": "none"}, {"vcodec": "none"}]
+        });
+        let parse = |info: &serde_json::Value| {
+            let input = serde_json::to_vec(info).unwrap();
+            parse_ndjson::<MediaWithFormat>(&input).unwrap().remove(0).0
+        };
+
+        let ordinary = parse(&info);
+        assert!(!ordinary.loop_video);
+        assert_eq!(ordinary.duration, Some(3.5));
+
+        info["extractor_key"] = json!("Coub");
+        let video = parse(&info);
+        assert!(video.loop_video);
+        assert_eq!(video.duration, None);
+
+        info["requested_formats"] = json!(null);
+        info["format_id"] = json!("audio");
+        info["vcodec"] = json!("none");
+        let audio = parse(&info);
+        assert!(!audio.loop_video);
+        assert_eq!(audio.duration, None);
+    }
+
     // Without `float_roundtrip` this came back as `0.22668514563732176`.
     #[test]
     fn info_ndjson_keeps_every_float_digit() {
@@ -1009,7 +1089,7 @@ mod tests {
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
         );
     }
 
@@ -1029,7 +1109,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba[language^=ru]/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
         );
     }
 
@@ -1042,7 +1122,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
         );
     }
 
@@ -1103,7 +1183,7 @@ mod tests {
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
             bv[vcodec!=none][vcodec!*=av01][height<=480]+ba/b[vcodec!*=av01][height<=480],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]"
+            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
         );
     }
 

@@ -626,7 +626,8 @@ async fn stream_download(
         .await;
     }
     let strategy = parse_format_strategy(&request.media_type, &request.audio_ext)?;
-    let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| *duration > 0);
+    let loop_video = media_with_format.loop_video && matches!(strategy, FormatStrategy::VideoAndAudio);
+    let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| !loop_video && *duration > 0);
     let output_height_limit = max_height.filter(|_| request.media_type == "video" && media_with_format.height.is_none());
     // Only a single pre-muxed HTTP(S) format is streamable: it's already a faststart MP4, so it
     // plays and seeks on the client. HLS/DASH and merges can't be piped as a seekable file, so they
@@ -702,6 +703,7 @@ async fn stream_download(
     let mut download_future = Box::pin(ytdl::download_media(
         strategy,
         &request.format_id,
+        loop_video,
         section.as_ref(),
         effective_max_file_size,
         output_dir_path,
@@ -747,7 +749,12 @@ async fn stream_download(
     let mut height = format.height;
     if duration.is_none() || output_height_limit.is_some() {
         let probed = probe_video(&media_file_path, FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
-        duration = duration.or_else(|| resolve_download_duration(probed.duration, None));
+        let measured = if loop_video {
+            probed.duration.map(f32::round)
+        } else {
+            probed.duration
+        };
+        duration = duration.or_else(|| resolve_download_duration(measured, None));
         if let Some(max_height) = output_height_limit {
             let output_height = probed
                 .height

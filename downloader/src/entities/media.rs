@@ -199,6 +199,9 @@ pub struct MediaWithFormat {
     #[serde(default)]
     pub acodec: Option<String>,
     pub abr: Option<f64>,
+    // Repeat the video input until the separate soundtrack ends.
+    #[serde(default)]
+    pub loop_video: bool,
     // Fetch `direct_url` with FFmpeg. For slideshows it holds the soundtrack.
     #[serde(default)]
     pub direct_fetch: bool,
@@ -236,6 +239,7 @@ impl MediaWithFormat {
             vcodec: None,
             acodec: None,
             abr: None,
+            loop_video: false,
             direct_fetch: true,
             slideshow_images: vec![],
         }
