@@ -67,6 +67,7 @@ pub struct GetMediaByURLInput<'a> {
     pub sections: Option<&'a Sections>,
     pub overwrite_cache: bool,
     pub skip_slideshow: bool,
+    pub allow_mixed_album: bool,
     pub selected_media: Option<&'a SelectedMedia>,
     pub video_preferences: VideoPreferences,
 }
@@ -263,6 +264,7 @@ async fn get_media_by_url(
         sections,
         overwrite_cache,
         skip_slideshow,
+        allow_mixed_album,
         selected_media,
         video_preferences,
     }: GetMediaByURLInput<'_>,
@@ -301,6 +303,7 @@ async fn get_media_by_url(
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
+                        media_type,
                         file_id,
                         description: description.or(media.description),
                         playlist_index: media.playlist_index,
@@ -324,7 +327,8 @@ async fn get_media_by_url(
         MediaType::Audio => "audio",
         MediaType::Photo => "photo",
     };
-    let video_preferences = (media_type == MediaType::Video && !video_preferences.is_empty()).then(|| downloader::VideoPreferences {
+    let prefer_video = !video_preferences.is_empty();
+    let video_preferences = (media_type == MediaType::Video && prefer_video).then(|| downloader::VideoPreferences {
         max_height: video_preferences.max_height,
         codec: video_preferences.codec.map(|codec| match codec {
             VideoCodec::H264 => downloader::VideoCodec::H264.into(),
@@ -378,7 +382,11 @@ async fn get_media_by_url(
             .get(
                 cache_search,
                 domain,
-                audio_language.language.as_deref(),
+                if media_type == MediaType::Photo {
+                    None
+                } else {
+                    audio_language.language.as_deref()
+                },
                 media_type,
                 start,
                 end,
@@ -415,6 +423,7 @@ async fn get_media_by_url(
                         max_file_size: router.max_file_size(),
                         video_preferences: None,
                         skip_slideshow: true,
+                        allow_mixed_album: false,
                     },
                 )
                 .await;
@@ -454,6 +463,7 @@ async fn get_media_by_url(
                 max_file_size: router.max_file_size(),
                 video_preferences,
                 skip_slideshow: skip_slideshow || single_resolved.is_some(),
+                allow_mixed_album: allow_mixed_album && media_type != MediaType::Audio,
             },
         )
         .await
@@ -473,6 +483,16 @@ async fn get_media_by_url(
     let mut cached = vec![];
     let mut uncached = vec![];
     for (mut media, mut formats) in playlist.inner {
+        let media_type = if allow_mixed_album {
+            if media.photo_url(&formats).is_some() {
+                MediaType::Photo
+            } else {
+                MediaType::Video
+            }
+        } else {
+            media_type
+        };
+        let use_preferences = media_type == MediaType::Video && prefer_video;
         if use_preferences {
             let catalog_url = if is_single_media {
                 url.clone()
@@ -497,7 +517,11 @@ async fn get_media_by_url(
                 .get(
                     &media.id,
                     domain,
-                    audio_language.language.as_deref(),
+                    if media_type == MediaType::Photo {
+                        None
+                    } else {
+                        audio_language.language.as_deref()
+                    },
                     media_type,
                     start,
                     end,
@@ -506,6 +530,7 @@ async fn get_media_by_url(
                 .await?
             {
                 cached.push(MediaInPlaylist {
+                    media_type,
                     file_id,
                     description: description.or(media.description),
                     playlist_index: media.playlist_index,

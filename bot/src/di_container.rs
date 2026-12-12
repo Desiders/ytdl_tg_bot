@@ -199,9 +199,7 @@ registry! {
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPhoto::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditPhoto::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendVideoPlaylist::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendAudioPlaylist::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPhotoPlaylist::new(messenger)) }),
+        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPlaylist::new(messenger)) }),
 
         provide(|
             Inject(cfg),
@@ -442,12 +440,14 @@ registry! {
             Inject(media_downloader),
             Inject(upload_media): Inject<send_media::upload::SendVideo<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendVideo<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendVideoPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
+            Inject(upload_photo): Inject<send_media::upload::SendPhotoUrl<Messenger>>,
+            Inject(add_photo): Inject<downloaded_media::AddPhoto>,
             Inject(add_downloaded_media)| async move {
                 Ok(video::Download::new(
                     cfg, error_formatter, messenger, get_media,
                     media_downloader,
-                    upload_media, send_media_by_id, send_playlist, add_downloaded_media,
+                    upload_media, send_media_by_id, send_playlist, add_downloaded_media, upload_photo, add_photo,
                 ))
             }
         ),
@@ -458,19 +458,21 @@ registry! {
             Inject(media_downloader),
             Inject(upload_media): Inject<send_media::upload::SendVideo<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendVideo<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendVideoPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
+            Inject(upload_photo): Inject<send_media::upload::SendPhotoUrl<Messenger>>,
+            Inject(add_photo): Inject<downloaded_media::AddPhoto>,
             Inject(add_downloaded_media)| async move {
                 Ok(video::DownloadQuiet::new(
                     cfg, error_formatter, get_media,
                     media_downloader,
-                    upload_media, send_media_by_id, send_playlist, add_downloaded_media,
+                    upload_media, send_media_by_id, send_playlist, add_downloaded_media, upload_photo, add_photo,
                 ))
             }
         ),
         provide(|
             Inject(error_formatter),
             Inject(get_media),
-            Inject(send_playlist): Inject<send_media::id::SendVideoPlaylist<Messenger>>| async move {
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>| async move {
                 Ok(video::Random::new(error_formatter, get_media, send_playlist))
             }
         ),
@@ -482,7 +484,7 @@ registry! {
             Inject(media_downloader),
             Inject(upload_media): Inject<send_media::upload::SendAudio<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendAudio<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendAudioPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
             Inject(add_downloaded_media)| async move {
                 Ok(audio::Download::new(
                     cfg, error_formatter, messenger, get_media,
@@ -494,7 +496,7 @@ registry! {
         provide(|
             Inject(error_formatter),
             Inject(get_media),
-            Inject(send_playlist): Inject<send_media::id::SendAudioPlaylist<Messenger>>| async move {
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>| async move {
                 Ok(audio::Random::new(error_formatter, get_media, send_playlist))
             }
         ),
@@ -505,7 +507,7 @@ registry! {
             Inject(get_media),
             Inject(upload_media): Inject<send_media::upload::SendPhotoUrl<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendPhoto<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendPhotoPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
             Inject(add_downloaded_media)| async move {
                 Ok(photo::Download::new(
                     cfg, error_formatter, messenger, get_media,
@@ -519,7 +521,7 @@ registry! {
             Inject(media_downloader),
             Inject(upload_media): Inject<send_media::upload::SendAudio<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendAudio<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendAudioPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
             Inject(add_downloaded_media)| async move {
                 Ok(auto::AudioFulfiller::new(
                     cfg, error_formatter, media_downloader,
@@ -532,7 +534,7 @@ registry! {
             Inject(error_formatter),
             Inject(upload_media): Inject<send_media::upload::SendPhotoUrl<Messenger>>,
             Inject(send_media_by_id): Inject<send_media::id::SendPhoto<Messenger>>,
-            Inject(send_playlist): Inject<send_media::id::SendPhotoPlaylist<Messenger>>,
+            Inject(send_playlist): Inject<send_media::id::SendPlaylist<Messenger>>,
             Inject(add_downloaded_media)| async move {
                 Ok(auto::PhotoFulfiller::new(
                     cfg, error_formatter,

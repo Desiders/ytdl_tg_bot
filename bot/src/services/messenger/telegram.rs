@@ -3,6 +3,7 @@ use crate::{
     entities::{MediaByteStream, MediaForUpload},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
+    value_objects::MediaType,
 };
 
 use backoff::ExponentialBackoff;
@@ -677,20 +678,23 @@ impl MessengerPort for TelegramMessenger {
         Ok(())
     }
 
-    async fn send_video_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
+    async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if let [item] = request.items {
-            return self
-                .send_video_by_id(SendMediaByIdRequest {
-                    chat_id: request.chat_id,
-                    reply_to_message_id: request.reply_to_message_id,
-                    remote_id: &item.file_id,
-                    webpage_url: item.webpage_url.as_ref(),
-                    link_label: request.link_label,
-                    caption: request.caption,
-                    description: item.description.as_deref(),
-                })
-                .await
-                .map(Some);
+            let single = SendMediaByIdRequest {
+                chat_id: request.chat_id,
+                reply_to_message_id: request.reply_to_message_id,
+                remote_id: &item.file_id,
+                webpage_url: item.webpage_url.as_ref(),
+                link_label: request.link_label,
+                caption: request.caption,
+                description: item.description.as_deref(),
+            };
+            return match item.media_type {
+                MediaType::Photo => self.send_photo_by_id(single).await,
+                MediaType::Video => self.send_video_by_id(single).await,
+                MediaType::Audio => self.send_audio_by_id(single).await,
+            }
+            .map(Some);
         }
         let messages = media_groups(
             self,
@@ -698,105 +702,33 @@ impl MessengerPort for TelegramMessenger {
             request
                 .items
                 .iter()
-                .map(|item| {
-                    InputMediaVideo::new(InputFile::id(item.file_id.clone()))
-                        .caption_option(caption_with_link(
+                .enumerate()
+                .map(|(index, item)| -> InputMedia {
+                    let caption = if request.shared_caption && index != 0 {
+                        None
+                    } else {
+                        caption_with_link(
                             request.caption,
                             item.description.as_deref(),
                             request.link_label,
                             item.webpage_url.as_ref(),
-                        ))
-                        .parse_mode(ParseMode::HTML)
-                })
-                .collect(),
-            request.reply_to_message_id,
-            Some(self.timeouts_cfg.send_by_id),
-        )
-        .await?;
-        Ok(messages.first().map(|message| SentMessage {
-            message_id: message.message_id(),
-        }))
-    }
-
-    async fn send_audio_group(
-        &self,
-        SendMediaGroupRequest {
-            chat_id,
-            reply_to_message_id,
-            items,
-            link_label,
-            caption,
-        }: SendMediaGroupRequest<'_>,
-    ) -> Result<Option<SentMessage>, MessengerError> {
-        if let [item] = items {
-            return self
-                .send_audio_by_id(SendMediaByIdRequest {
-                    chat_id,
-                    reply_to_message_id,
-                    remote_id: &item.file_id,
-                    webpage_url: item.webpage_url.as_ref(),
-                    link_label,
-                    caption,
-                    description: item.description.as_deref(),
-                })
-                .await
-                .map(Some);
-        }
-        let messages = media_groups(
-            self,
-            chat_id,
-            items
-                .iter()
-                .map(|item| {
-                    InputMediaAudio::new(InputFile::id(item.file_id.clone()))
-                        .caption_option(caption_with_link(
-                            caption,
-                            item.description.as_deref(),
-                            link_label,
-                            item.webpage_url.as_ref(),
-                        ))
-                        .parse_mode(ParseMode::HTML)
-                })
-                .collect(),
-            reply_to_message_id,
-            Some(self.timeouts_cfg.send_by_id),
-        )
-        .await?;
-        Ok(messages.first().map(|message| SentMessage {
-            message_id: message.message_id(),
-        }))
-    }
-
-    async fn send_photo_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
-        if let [item] = request.items {
-            return self
-                .send_photo_by_id(SendMediaByIdRequest {
-                    chat_id: request.chat_id,
-                    reply_to_message_id: request.reply_to_message_id,
-                    remote_id: &item.file_id,
-                    webpage_url: item.webpage_url.as_ref(),
-                    link_label: request.link_label,
-                    caption: request.caption,
-                    description: item.description.as_deref(),
-                })
-                .await
-                .map(Some);
-        }
-        let messages = media_groups(
-            self,
-            request.chat_id,
-            request
-                .items
-                .iter()
-                .map(|item| {
-                    InputMediaPhoto::new(InputFile::id(item.file_id.clone()))
-                        .caption_option(caption_with_link(
-                            request.caption,
-                            item.description.as_deref(),
-                            request.link_label,
-                            item.webpage_url.as_ref(),
-                        ))
-                        .parse_mode(ParseMode::HTML)
+                        )
+                    };
+                    let file = InputFile::id(item.file_id.clone());
+                    match item.media_type {
+                        MediaType::Photo => InputMediaPhoto::new(file)
+                            .caption_option(caption)
+                            .parse_mode(ParseMode::HTML)
+                            .into(),
+                        MediaType::Video => InputMediaVideo::new(file)
+                            .caption_option(caption)
+                            .parse_mode(ParseMode::HTML)
+                            .into(),
+                        MediaType::Audio => InputMediaAudio::new(file)
+                            .caption_option(caption)
+                            .parse_mode(ParseMode::HTML)
+                            .into(),
+                    }
                 })
                 .collect(),
             request.reply_to_message_id,
@@ -1190,7 +1122,7 @@ async fn media_groups(
     reply_to_message_id: Option<i64>,
     request_timeout: Option<f32>,
 ) -> Result<Box<[Message]>, MessengerError> {
-    const MAX_MEDIA_GROUP: usize = 10;
+    use proto::MAX_MEDIA_GROUP;
 
     let chat_id = chat_id.into();
     let input_media_len = input_media_list.len();
@@ -1417,6 +1349,51 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
+    async fn mixed_album_keeps_the_post_order_and_has_one_caption() {
+        let fixture = Fixture::new().await;
+        let response = serde_json::json!({"ok":true,"result":[
+            {"message_id":42,"date":1,"chat":{"id":1,"type":"private"}},
+            {"message_id":43,"date":1,"chat":{"id":1,"type":"private"}}
+        ]})
+        .to_string();
+        let server = reply_once("200 OK", &response).await;
+        let messenger = test_messenger(server.address, &fixture);
+        let items = [(1, MediaType::Video), (2, MediaType::Photo)].map(|(playlist_index, media_type)| MediaInPlaylist {
+            media_type,
+            playlist_index,
+            file_id: format!("file-{playlist_index}"),
+            webpage_url: Some(Url::parse("https://example.test/post").unwrap()),
+            description: Some("Synthetic <caption>".into()),
+        });
+        let sent = messenger
+            .send_media_group(SendMediaGroupRequest {
+                shared_caption: true,
+                chat_id: 1,
+                reply_to_message_id: Some(7),
+                items: &items,
+                link_label: Some("Link"),
+                caption: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.message_id, 42);
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/sendMediaGroup "));
+        let media = request.split_once("name=\"media\"\r\n\r\n").unwrap().1;
+        let media: serde_json::Value = serde_json::from_str(media.split_once("\r\n--").unwrap().0).unwrap();
+        assert_eq!(media[0]["type"], "video");
+        assert_eq!(media[0]["media"], "file-1");
+        assert!(media[0]["caption"]
+            .as_str()
+            .unwrap()
+            .contains("<blockquote expandable>Synthetic &lt;caption&gt;</blockquote>"));
+        assert_eq!(media[1]["type"], "photo");
+        assert_eq!(media[1]["media"], "file-2");
+        assert!(media[1]["caption"].is_null());
+    }
+
+    #[tokio::test]
     async fn media_playlists_return_the_first_delivered_message() {
         let fixture = Fixture::new().await;
         let server = reply_once(
@@ -1426,10 +1403,12 @@ mod rate_limit_tests {
         .await;
         let messenger = test_messenger(server.address, &fixture);
         let sent = messenger
-            .send_photo_group(SendMediaGroupRequest {
+            .send_media_group(SendMediaGroupRequest {
+                shared_caption: false,
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: &[MediaInPlaylist {
+                    media_type: MediaType::Photo,
                     playlist_index: 1,
                     file_id: "synthetic-photo".into(),
                     webpage_url: None,
@@ -1453,17 +1432,20 @@ mod rate_limit_tests {
         .await;
         let messenger = test_messenger(server.address, &fixture);
         let sent = messenger
-            .send_photo_group(SendMediaGroupRequest {
+            .send_media_group(SendMediaGroupRequest {
+                shared_caption: false,
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: &[
                     MediaInPlaylist {
+                        media_type: MediaType::Photo,
                         playlist_index: 1,
                         file_id: "synthetic-first-photo".into(),
                         webpage_url: Some(url.clone()),
                         description: Some("😀".repeat(512)),
                     },
                     MediaInPlaylist {
+                        media_type: MediaType::Photo,
                         playlist_index: 2,
                         file_id: "synthetic-second-photo".into(),
                         webpage_url: None,
@@ -1490,7 +1472,8 @@ mod rate_limit_tests {
         );
         assert!(media[1]["caption"].is_null());
         let sent = messenger
-            .send_photo_group(SendMediaGroupRequest {
+            .send_media_group(SendMediaGroupRequest {
+                shared_caption: false,
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: &[],

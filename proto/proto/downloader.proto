@@ -23,6 +23,7 @@ message MediaInfoRequest {
   VideoPreferences video_preferences = 6;
   // Auto already checked for a slideshow during its video probe.
   bool skip_slideshow = 7;
+  bool allow_mixed_album = 8;
 }
 
 message VideoPreferences {

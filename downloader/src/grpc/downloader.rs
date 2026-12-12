@@ -164,162 +164,90 @@ impl DownloaderService {
         };
         // Cookie-free Instagram/Facebook prefer snapsave CDN URLs. Resolver failures use the
         // original URL with native extraction; domain replacements apply when snapsave is not
-        // applicable. `snapsave_url` is set when we override `webpage_url`.
+        // applicable.
         let snapsave_applicable = !has_cookie && self.snapsave.is_supported(&url);
         let snapsave_outcome = if snapsave_applicable {
-            self.snapsave.resolve(&url, kind).await
+            self.snapsave.resolve(&url, kind, request.allow_mixed_album).await
         } else {
             SnapsaveOutcome::Unavailable
         };
-        let (source_items, snapsave_url) = match snapsave_outcome {
+        let source_url = match snapsave_outcome {
             SnapsaveOutcome::Resolved(items) => {
-                let items = select_by_range(items, &playlist_range);
-                if items.is_empty() {
-                    return Err(Status::not_found("Requested items are out of range"));
-                }
-                (items, Some(url.clone()))
+                let playlist = snapsave_playlist(items, &url, kind, &playlist_range, request.allow_mixed_album)?;
+                return Ok(Response::new(map_playlist_response(playlist, effective_max_file_size)?));
             }
             SnapsaveOutcome::WrongKind => {
                 // A photo post can still have music that snapsave doesn't expose.
-                if let Some(slideshow) = self.try_slideshow(&url, &request, None, started_at).await {
-                    return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
+                if let Some(fallback) = self.try_gallery_fallback(&url, &request, None, started_at).await {
+                    return Ok(Response::new(map_playlist_response(fallback, effective_max_file_size)?));
                 }
                 return Err(missing_stream_error(kind));
             }
             SnapsaveOutcome::Unavailable => {
-                let source_url = if has_cookie || snapsave_applicable {
+                if has_cookie || snapsave_applicable {
                     url.clone()
                 } else {
                     self.domain_replacer.replace_url(&url, kind).unwrap_or_else(|| url.clone())
-                };
-                (
-                    vec![ResolvedMedia {
-                        url: source_url,
-                        thumbnail: None,
-                    }],
-                    None,
-                )
+                }
             }
         };
-
-        info!(
-            url = %url,
-            source_count = source_items.len(),
-            via_snapsave = snapsave_url.is_some(),
-            media_type = %request.media_type,
-            audio_language = %request.audio_language,
-            allow_playlist,
-            has_cookie,
-            max_file_size = effective_max_file_size,
-            "Fetching media info"
-        );
-
-        let mut playlist = Playlist { inner: vec![] };
-        for item in &source_items {
-            let source_url = &item.url;
-            let source_cookie = if snapsave_url.is_none() && source_url.as_str() == url.as_str() {
-                cookie.as_deref()
-            } else {
-                None
+        let source_cookie = if source_url == url { cookie.as_deref() } else { None };
+        let playlist = if request.media_type == "photo" {
+            gallery_dl::get_media_info(
+                source_url.as_str(),
+                self.gallery_dl_cfg.as_ref(),
+                &playlist_range,
+                GET_INFO_TIMEOUT_SECS,
+                source_cookie,
+                request.allow_mixed_album,
+            )
+            .await
+            .map_err(|err| match err {
+                GetInfoErrorKind::EmptyEntries => Status::not_found(err.to_string()),
+                err => Status::internal(err.to_string()),
+            })?
+        } else {
+            let selection = match request.video_preferences.as_ref() {
+                Some(preferences)
+                    if request.media_type == "video"
+                        && (preferences.max_height.is_some()
+                            || preferences.codec() != VideoCodec::Unspecified
+                            || preferences.container() != VideoContainer::Unspecified) =>
+                {
+                    if preferences.max_height == Some(0) {
+                        return Err(Status::invalid_argument("Video resolution limit must be positive"));
+                    }
+                    FormatSelection::PreferredVideo(preferences)
+                }
+                _ => FormatSelection::Default(parse_format_strategy(&request.media_type, &request.audio_language)?),
             };
-            let part = if request.media_type == "photo" {
-                if snapsave_url.is_some() {
-                    synthesize_photo(item, &url)?
-                } else {
-                    gallery_dl::get_media_info(
-                        source_url.as_str(),
-                        self.gallery_dl_cfg.as_ref(),
-                        &playlist_range,
-                        GET_INFO_TIMEOUT_SECS,
-                        source_cookie,
-                    )
-                    .await
-                    .map_err(|err| match err {
-                        GetInfoErrorKind::EmptyEntries => Status::not_found(err.to_string()),
-                        err => Status::internal(err.to_string()),
-                    })?
-                }
-            } else if snapsave_url.is_some() && request.media_type == "video" {
-                synthesize_direct(item, &url, "mp4")?
-            } else if snapsave_url.is_some() && request.media_type == "audio" {
-                synthesize_direct(item, &url, AUDIO_EXT)?
-            } else {
-                let selection = match request.video_preferences.as_ref() {
-                    Some(preferences)
-                        if request.media_type == "video"
-                            && (preferences.max_height.is_some()
-                                || preferences.codec() != VideoCodec::Unspecified
-                                || preferences.container() != VideoContainer::Unspecified) =>
-                    {
-                        if preferences.max_height == Some(0) {
-                            return Err(Status::invalid_argument("Video resolution limit must be positive"));
-                        }
-                        FormatSelection::PreferredVideo(preferences)
-                    }
-                    _ => FormatSelection::Default(parse_format_strategy(&request.media_type, &request.audio_language)?),
-                };
-                let part = ytdl::get_media_info(
-                    source_url.as_str(),
-                    selection,
-                    &audio_language,
-                    self.yt_dlp_cfg.as_ref(),
-                    &self.yt_pot_provider_cfg.url,
-                    &playlist_range,
-                    allow_playlist,
-                    GET_INFO_TIMEOUT_SECS,
-                    source_cookie,
-                    self.user_agents.resolve(source_url),
-                )
-                .await;
-                if let Ok(playlist) = &part {
-                    reject_active_livestreams(playlist)?;
-                }
-                if missing_stream(kind, &part) {
-                    if let Some(slideshow) = self.try_slideshow(&url, &request, cookie.as_deref(), started_at).await {
-                        return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
-                    }
-                    // The container alone (e.g. audio-only MP4) cannot tell the bot which streams are present.
-                    if part.as_ref().is_ok_and(|playlist| !playlist.inner.is_empty()) {
-                        return Err(missing_stream_error(kind));
-                    }
-                }
-                part?
-            };
-            for (mut media, mut formats) in part.inner {
-                if let Some(original) = &snapsave_url {
-                    media.webpage_url = original.clone();
-                    // Name from the original post (e.g. reel shortcode), not the CDN path ("v2"); a
-                    // bare CDN id also collides across posts in the per-item cache.
-                    let base = snapsave_name(original);
-                    let name = if source_items.len() > 1 {
-                        format!("{base}_{}", playlist.inner.len() + 1)
-                    } else {
-                        base
-                    };
-                    media.id.clone_from(&name);
-                    media.title = Some(name);
-                    // yt-dlp's generic info gives the tokenized CDN URL no real ext and no thumbnail.
-                    // Patch the `--load-info-json` blob (which the separate download request reads) so
-                    // the file gets a valid container (else metadata postprocessing fails) and a poster.
-                    for (format, raw) in &mut formats {
-                        if format.ext == "unknown_video" {
-                            "mp4".clone_into(&mut format.ext);
-                        }
-                        *raw = patch_info_json(raw, &format.ext, item.thumbnail.as_ref());
-                    }
-                }
-                playlist.inner.push((media, formats));
+            let part = ytdl::get_media_info(
+                source_url.as_str(),
+                selection,
+                &audio_language,
+                self.yt_dlp_cfg.as_ref(),
+                &self.yt_pot_provider_cfg.url,
+                &playlist_range,
+                allow_playlist,
+                GET_INFO_TIMEOUT_SECS,
+                source_cookie,
+                self.user_agents.resolve(&source_url),
+            )
+            .await;
+            if let Ok(playlist) = &part {
+                reject_active_livestreams(playlist)?;
             }
-        }
-        // Reindex a snapsave carousel so each item keeps a distinct position.
-        if snapsave_url.is_some() && playlist.inner.len() > 1 {
-            for (index, (media, _)) in playlist.inner.iter_mut().enumerate() {
-                if let Ok(offset) = i16::try_from(index) {
-                    media.playlist_index = playlist_range.start.saturating_add(offset.saturating_mul(playlist_range.step));
+            if missing_stream(kind, &part) {
+                if let Some(fallback) = self.try_gallery_fallback(&url, &request, cookie.as_deref(), started_at).await {
+                    return Ok(Response::new(map_playlist_response(fallback, effective_max_file_size)?));
+                }
+                // The container alone (e.g. audio-only MP4) cannot tell the bot which streams are present.
+                if part.as_ref().is_ok_and(|playlist| !playlist.inner.is_empty()) {
+                    return Err(missing_stream_error(kind));
                 }
             }
-        }
-
+            part?
+        };
         let entries_count = playlist.inner.len();
         info!(
             url = %url,
@@ -332,7 +260,7 @@ impl DownloaderService {
         Ok(Response::new(map_playlist_response(playlist, effective_max_file_size)?))
     }
 
-    async fn try_slideshow(
+    async fn try_gallery_fallback(
         &self,
         url: &Url,
         request: &MediaInfoRequest,
@@ -357,22 +285,33 @@ impl DownloaderService {
                 .clamp(2, ytdl::MAX_DEFAULT_VIDEO_HEIGHT);
             height - height % 2
         });
-        let mut media = match gallery_dl::get_slideshow(url, &self.gallery_dl_cfg, remaining.as_secs(), cookie_path, height).await {
+        let mut items = match gallery_dl::get_fallback(
+            url,
+            &self.gallery_dl_cfg,
+            remaining.as_secs(),
+            cookie_path,
+            height,
+            request.allow_mixed_album && height.is_some(),
+        )
+        .await
+        {
             Ok(media) => media?,
             Err(err) => {
-                debug!(%err, "Slideshow metadata is unavailable");
+                debug!(%err, "Gallery fallback is unavailable");
                 return None;
             }
         };
-        if height.is_some() && media.duration.is_none() {
-            let audio = media.direct_url.as_ref()?;
-            let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
-                .saturating_sub(started_at.elapsed())
-                .as_secs();
-            let probed = probe_video(Path::new(audio.as_str()), FFPROBE_PATH, remaining.min(THUMBNAIL_TIMEOUT_SECS)).await;
-            media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
+        if let [media] = items.as_mut_slice() {
+            if height.is_some() && media.duration.is_none() {
+                let audio = media.direct_url.as_ref()?;
+                let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
+                    .saturating_sub(started_at.elapsed())
+                    .as_secs();
+                let probed = probe_video(Path::new(audio.as_str()), FFPROBE_PATH, remaining.min(THUMBNAIL_TIMEOUT_SECS)).await;
+                media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
+            }
         }
-        media.into_playlist().ok()
+        Playlist::try_from(items).ok()
     }
 
     async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>) -> Result<MediaInfoResponse, Status> {
@@ -1399,35 +1338,59 @@ fn missing_stream(kind: MediaKind, result: &Result<Playlist, ytdl::GetInfoErrorK
     }
 }
 
-fn synthesize_direct(item: &ResolvedMedia, webpage_url: &Url, ext: &str) -> Result<Playlist, Status> {
-    let name = snapsave_name(webpage_url);
-    let mut media = MediaWithFormat::direct(name.clone(), webpage_url, item.url.clone(), ext);
-    media.title = Some(name);
-    media.thumbnail.clone_from(&item.thumbnail);
-    media
-        .into_playlist()
-        .map_err(|err| Status::internal(format!("Video info error: {err}")))
-}
-
-// Builds a single-photo playlist for a snapsave image: the direct CDN URL, with the original post URL shown.
-fn synthesize_photo(item: &ResolvedMedia, webpage_url: &Url) -> Result<Playlist, Status> {
-    let raw = RawPhotoInfo {
-        id: snapsave_name(webpage_url),
-        display_id: None,
-        webpage_url: webpage_url.clone(),
-        direct_url: item.url.clone(),
-        title: None,
-        uploader: None,
-        ext: photo_ext(&item.url),
-        width: None,
-        height: None,
-        filesize_approx: None,
-        playlist_index: 1,
-    };
-    let entry = raw
-        .into_playlist_entry()
-        .map_err(|err| Status::internal(format!("Photo info error: {err}")))?;
-    Ok(Playlist::new(vec![entry]))
+fn snapsave_playlist(
+    items: Vec<ResolvedMedia>,
+    url: &Url,
+    kind: MediaKind,
+    range: &Range,
+    allow_mixed_album: bool,
+) -> Result<Playlist, Status> {
+    let mixed = allow_mixed_album && !matches!(kind, MediaKind::Audio) && items.first().is_some_and(|item| item.album_index.is_some());
+    let items = if mixed { items } else { select_by_range(items, range) };
+    if items.is_empty() {
+        return Err(Status::not_found("Requested items are out of range"));
+    }
+    let base = snapsave_name(url);
+    let multiple = items.len() > 1;
+    let mut entries = Vec::with_capacity(items.len());
+    for (offset, item) in items.into_iter().enumerate() {
+        let offset = i16::try_from(offset).map_err(|_| Status::invalid_argument("Too many items"))?;
+        let index = if mixed {
+            offset + 1
+        } else {
+            range.start.saturating_add(offset.saturating_mul(range.step))
+        };
+        let id = match item.album_index {
+            Some(position) => format!("{base}_album_{position}"),
+            None if multiple => format!("{base}_{}", offset + 1),
+            None => base.clone(),
+        };
+        let mut media = if item.photo {
+            RawPhotoInfo {
+                id: id.clone(),
+                display_id: None,
+                webpage_url: url.clone(),
+                ext: photo_ext(&item.url),
+                direct_url: item.url,
+                title: None,
+                uploader: None,
+                width: None,
+                height: None,
+                filesize_approx: None,
+                playlist_index: index,
+            }
+            .into()
+        } else {
+            let ext = if matches!(kind, MediaKind::Audio) { AUDIO_EXT } else { "mp4" };
+            let mut media = MediaWithFormat::direct(id.clone(), url, item.url, ext);
+            media.thumbnail = item.thumbnail;
+            media.playlist_index = Some(index);
+            media
+        };
+        media.title = Some(id);
+        entries.push(media);
+    }
+    Playlist::try_from(entries).map_err(|err| Status::internal(format!("Media info error: {err}")))
 }
 
 // Image extension from a URL's last path segment, defaulting to `jpg`.
@@ -1444,22 +1407,6 @@ fn snapsave_name(url: &Url) -> String {
     url.path_segments()
         .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .map_or_else(|| "media".to_owned(), ToOwned::to_owned)
-}
-
-// Sets the top-level `ext` (so yt-dlp names the output with a real container) and, when given, the
-// `thumbnail` in a `--load-info-json` blob. Returns the input unchanged if it isn't a JSON object.
-fn patch_info_json(raw: &str, ext: &str, thumbnail: Option<&Url>) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return raw.to_owned();
-    };
-    let Some(object) = value.as_object_mut() else {
-        return raw.to_owned();
-    };
-    object.insert("ext".to_owned(), serde_json::Value::String(ext.to_owned()));
-    if let Some(thumbnail) = thumbnail {
-        object.insert("thumbnail".to_owned(), serde_json::Value::String(thumbnail.to_string()));
-    }
-    serde_json::to_string(&value).unwrap_or_else(|_| raw.to_owned())
 }
 
 // yt-dlp prints a full info JSON copy per format, so the keys every copy shares are sent once per entry.
@@ -2057,8 +2004,10 @@ else:
             service
         };
 
+        let mut automatic = request("video");
+        automatic.get_mut().allow_mixed_album = true;
         let normal = service(&format!("echo '{video}'"), &post)
-            .get_media_info_inner(request("video"))
+            .get_media_info_inner(automatic)
             .await
             .unwrap();
         assert_eq!(normal.get_ref().entries[0].id, "clip");
@@ -2123,6 +2072,57 @@ else:
         assert_eq!(error.code(), Code::Internal);
         assert!(error.message().contains("Unsupported URL"));
         assert_eq!(fs::read_to_string(calls).unwrap(), "gallery\n".repeat(4));
+    }
+
+    #[tokio::test]
+    async fn mixed_album_uses_existing_video_fallback_and_photo_probe_only_when_enabled() {
+        use crate::config::GalleryDlConfig;
+        use proto::downloader::MediaInfoRequest;
+        use serde_json::json;
+        use std::{fs, sync::Arc};
+        use tonic::Request;
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let post = json!([
+            [2, {"tweet_id":12,"count":2}],
+            [3, "https://cdn.example.test/photo.jpg", {"num":1}],
+            [3, "https://cdn.example.test/video.mp4", {"num":2}]
+        ]);
+        let mut service = test_service("echo 'Unsupported URL' >&2; exit 1", 1);
+        service.gallery_dl_cfg = Arc::new(GalleryDlConfig {
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"echo "$@" >> "$0"; echo "$1""#.into(),
+                calls.to_string_lossy().into_owned().into(),
+                post.to_string().into(),
+            ],
+        });
+        for (kind, enabled, expected) in [("video", true, 2), ("photo", true, 2), ("photo", false, 1), ("audio", true, 0)] {
+            let result = service
+                .get_media_info_inner(Request::new(MediaInfoRequest {
+                    url: "https://example.test/entry".into(),
+                    media_type: kind.into(),
+                    allow_mixed_album: enabled,
+                    ..Default::default()
+                }))
+                .await;
+            if expected == 0 {
+                assert!(result.unwrap_err().message().contains("Unsupported URL"));
+            } else {
+                let entries = result.unwrap().into_inner().entries;
+                assert_eq!(entries.len(), expected);
+                assert_eq!(entries[0].formats[0].format_id, proto::PHOTO_FORMAT_ID);
+                if enabled {
+                    assert_eq!(entries[1].id, "12_album_2");
+                    assert_eq!(entries[1].formats[0].format_id, "direct");
+                }
+            }
+        }
+        let args = fs::read_to_string(calls).unwrap();
+        assert_eq!(args.lines().count(), 4);
+        assert_eq!(args.matches("extractor.instagram.videos=merged").count(), 2);
     }
 
     #[tokio::test]
@@ -2262,6 +2262,40 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         });
         let error = service.get_media_info(tonic::Request::new(request)).await.unwrap_err();
         assert_eq!(error.code(), Code::NotFound);
+    }
+
+    #[test]
+    fn snapsave_album_preserves_card_identity_for_typed_requests() {
+        use super::{snapsave_playlist, MediaKind, Range, SnapsaveOutcome};
+        use crate::services::snapsave::resolve_items;
+        use snapsave_parser::{SnapSaveDownloaderData, SnapSaveDownloaderMedia};
+        use url::Url;
+
+        let url = Url::parse("https://example.test/post").unwrap();
+        let mut data = SnapSaveDownloaderData::default();
+        for index in 1..=11 {
+            data.media.push(SnapSaveDownloaderMedia {
+                r#type: Some(if index == 2 { "video" } else { "image" }.into()),
+                url: Some(format!("https://cdn.example.test/{index}")),
+                ..Default::default()
+            });
+        }
+        let extract = |data, kind, allow| {
+            let SnapsaveOutcome::Resolved(items) = resolve_items(data, kind, allow) else {
+                panic!("Expected media")
+            };
+            snapsave_playlist(items, &url, kind, &Range::default(), allow).unwrap().inner
+        };
+        assert_eq!(extract(data.clone(), MediaKind::Video, true).len(), 1);
+        data.media.pop();
+        let album = extract(data.clone(), MediaKind::Video, true);
+        assert_eq!(album.len(), 10);
+        assert_eq!(album[1].0.id, "post_album_2");
+        assert_eq!(album[1].0.id, extract(data.clone(), MediaKind::Video, false)[0].0.id);
+        assert_eq!(album[0].0.id, extract(data.clone(), MediaKind::Photo, false)[0].0.id);
+        assert_eq!(extract(data.clone(), MediaKind::Audio, true).len(), 1);
+        data.media[1].resolution = Some("720p".into());
+        assert_eq!(extract(data, MediaKind::Video, true).len(), 1);
     }
 
     #[test]

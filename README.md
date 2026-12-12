@@ -92,8 +92,10 @@ Source descriptions appear in expandable captions. Automatic downloads also add 
 post text and context, with one expandable quote per post. Use `overwrite=true` to refresh a
 cached file without a description.
 Photo requests select up to ten images by default; video and audio requests select one unless
-an `items` range is specified. Inline mode sends one media item. Mixed photo/video albums are
-currently unsupported.
+an `items` range is specified. Inline mode sends one media item.
+
+Send a post link without `items` or `crop` to receive photos and videos together in one album
+when the source lists all 2–10 attachments in order. The first item carries the shared caption.
 
 Enable **Guest Mode** in BotFather to accept mentions in chats where the bot is not a member.
 Mention the bot with a media URL, or mention it in a reply to a message containing one; the

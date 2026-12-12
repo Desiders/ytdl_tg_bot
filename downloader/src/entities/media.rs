@@ -244,12 +244,6 @@ impl MediaWithFormat {
             slideshow_images: vec![],
         }
     }
-
-    pub fn into_playlist(self) -> Result<Playlist, serde_json::Error> {
-        let raw = serde_json::to_string(&self)?;
-        Ok(Playlist::new(vec![(self, raw)]))
-    }
-
     // Streamable only when it's a single pre-muxed HTTP(S) file that yt-dlp can write to stdout
     // as-is. Such formats (e.g. YouTube progressive) are already faststart MP4, so Telegram plays
     // and seeks them. HLS/DASH and `+` merges are excluded: a pipe can't produce a seekable file.
@@ -266,6 +260,21 @@ pub type RawMediaWithFormat = String;
 #[derive(Debug)]
 pub struct Playlist {
     pub inner: Vec<(Media, Vec<(MediaFormat, RawMediaWithFormat)>)>,
+}
+
+impl TryFrom<Vec<MediaWithFormat>> for Playlist {
+    type Error = serde_json::Error;
+
+    fn try_from(items: Vec<MediaWithFormat>) -> Result<Self, Self::Error> {
+        let entries = items
+            .into_iter()
+            .map(|item| {
+                let raw = serde_json::to_string(&item)?;
+                Ok((item, raw))
+            })
+            .collect::<Result<_, Self::Error>>()?;
+        Ok(Self::new(entries))
+    }
 }
 
 impl Playlist {

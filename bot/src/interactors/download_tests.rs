@@ -43,7 +43,7 @@ use url::Url;
 
 use super::{
     audio,
-    auto::{AudioFulfiller, FulfillCtx},
+    auto::{self, AudioFulfiller, FulfillCtx},
     chosen_inline, format,
     menu::Fsm,
     photo, post, test_support, video, Interactor,
@@ -130,6 +130,16 @@ impl Downloader for FakeNode {
 
     async fn get_media_info(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
         let request = request.into_inner();
+        if request.allow_mixed_album {
+            self.0.event(format!("album probe {}", request.media_type));
+            if request.media_type == "photo" {
+                return Ok(Response::new(self.0.video_info.lock().unwrap().clone().unwrap()));
+            }
+            return Err(Status::not_found("No stream"));
+        }
+        if request.media_type == "audio" {
+            return Err(Status::not_found("No stream"));
+        }
         if request.media_type == "video" {
             assert_eq!(request.video_preferences.and_then(|preferences| preferences.max_height), Some(1440));
             let response = self.0.video_info.lock().unwrap().clone().expect("Expected video metadata request");
@@ -251,7 +261,11 @@ impl RecordingMessenger {
         description: Option<&str>,
     ) -> Result<UploadedMedia, MessengerError> {
         self.0.upload_targets.lock().unwrap().push(target);
-        let remote_id = "synthetic-file-id";
+        let remote_id = if kind == "photo" && matches!(target, UploadTarget::Staging { .. }) {
+            "synthetic-photo-id"
+        } else {
+            "synthetic-file-id"
+        };
         let message = match target {
             UploadTarget::Staging { chat_id } => {
                 assert_eq!(chat_id, 99);
@@ -390,14 +404,16 @@ impl MessengerPort for RecordingMessenger {
         self.0.event("final command send");
         Ok(SentMessage { message_id: 42 })
     }
-    async fn send_video_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
-        if request.items.is_empty() {
-            return Ok(None);
+    async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
+        if request.shared_caption {
+            let order = request
+                .items
+                .iter()
+                .map(|item| format!("{}:{:?}", item.playlist_index, item.media_type))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.0.event(format!("shared caption {order}"));
         }
-        self.0.event("final command send");
-        Ok(Some(SentMessage { message_id: 42 }))
-    }
-    async fn send_audio_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if request.items.is_empty() {
             return Ok(None);
         }
@@ -448,13 +464,6 @@ impl MessengerPort for RecordingMessenger {
     }
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         self.edit_media("photo", &request.target, request.remote_id, request.caption, request.description)
-    }
-    async fn send_photo_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
-        if request.items.is_empty() {
-            return Ok(None);
-        }
-        self.0.event("final command send");
-        Ok(Some(SentMessage { message_id: 42 }))
     }
 }
 
@@ -557,7 +566,7 @@ impl Fixture {
             Arc::new(media::DownloadAudio::new(self.router.clone())),
             Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
             Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
-            Arc::new(send_media::id::SendAudioPlaylist::new(self.messenger.clone())),
+            Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
             Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
         )
     }
@@ -602,8 +611,10 @@ impl Fixture {
                 Arc::new(media::DownloadVideo::new(self.router.clone())),
                 Arc::new(send_media::upload::SendVideo::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendVideo::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendVideoPlaylist::new(self.messenger.clone())),
+                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddVideo::new(self.tx.clone())),
+                Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
+                Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             );
             interactor
                 .execute(video::DownloadInput {
@@ -634,7 +645,7 @@ impl Fixture {
                 )),
                 Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendPhoto::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendPhotoPlaylist::new(self.messenger.clone())),
+                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             )
             .execute(photo::DownloadInput {
@@ -727,7 +738,7 @@ impl Fixture {
                 Arc::new(media::DownloadAudio::new(self.router.clone())),
                 Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendAudioPlaylist::new(self.messenger.clone())),
+                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
             )
             .fulfill(playlist(count), &ctx)
@@ -744,8 +755,10 @@ impl Fixture {
                 Arc::new(media::DownloadVideo::new(self.router.clone())),
                 Arc::new(send_media::upload::SendVideo::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendVideo::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendVideoPlaylist::new(self.messenger.clone())),
+                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddVideo::new(self.tx.clone())),
+                Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
+                Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             )
             .fulfill(playlist(count), &ctx)
             .await
@@ -809,6 +822,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             skipped: vec![],
             cached: (0..count)
                 .map(|index| MediaInPlaylist {
+                    media_type,
                     description: None,
                     file_id: "synthetic-file-id".into(),
                     playlist_index: index + 1,
@@ -820,6 +834,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
         let mut mixed = playlist(1);
         if let GetMediaByURLKind::Playlist { cached, .. } = &mut mixed {
             cached.push(MediaInPlaylist {
+                media_type,
                 description: None,
                 file_id: "cached-file-id".into(),
                 playlist_index: 2,
@@ -1640,6 +1655,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
     let playlist_range = Range::default();
     let audio_language = Language::default();
     let input = |video_preferences| get_media::GetMediaByURLInput {
+        allow_mixed_album: false,
         url: &fixture.url,
         playlist_range: &playlist_range,
         cache_search: source_id,
@@ -1789,4 +1805,114 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             "audio chat:1:3 id=synthetic-file-id caption=None description=Synthetic <audio> description",
         ],
     );
+}
+
+#[tokio::test]
+async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
+    let (_postgres, fixture) = Fixture::with_database().await;
+    let entries = (1..=3)
+        .map(|index| {
+            let photo = index != 2;
+            MediaEntry {
+                id: format!("entry_album_{index}"),
+                webpage_url: fixture.url.to_string(),
+                direct_url: Some(format!("https://example.test/{index}")),
+                playlist_index: index,
+                formats: vec![MediaFormatEntry {
+                    format_id: if photo { proto::PHOTO_FORMAT_ID } else { "direct" }.into(),
+                    ext: if photo { "jpg" } else { "mp4" }.into(),
+                    width: photo.then_some(800),
+                    raw_info_json: serde_json::json!({}).to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        })
+        .collect();
+    *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
+        entries,
+        ..Default::default()
+    });
+    downloaded_media::AddPhoto::new(fixture.tx.clone())
+        .execute(downloaded_media::AddMediaInput {
+            file_id: "cached-photo".into(),
+            id: "entry_album_3".into(),
+            domain: fixture.url.host_str().map(ToOwned::to_owned),
+            media_format_id: None,
+            display_id: None,
+            description: None,
+            audio_language: Language::default(),
+            sections: None,
+            overwrite_cache: false,
+        })
+        .await
+        .unwrap();
+    let video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let audio = get_media::GetAudioByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    for expected in [1, 3] {
+        let (kind, result) = auto::classify(
+            &video,
+            &audio,
+            &photo,
+            &fixture.url,
+            &Range::default(),
+            None,
+            &Language::default(),
+            false,
+            VideoPreferences::default(),
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(kind, MediaType::Video);
+        let result = result.unwrap();
+        let GetMediaByURLKind::Playlist { cached, .. } = &result else {
+            panic!("Expected album")
+        };
+        assert_eq!(cached.len(), expected);
+        assert_eq!(fixture.command_media(kind, result, None).await.unwrap().message_id, 42);
+    }
+    let events = fixture.state.events.lock().unwrap();
+    assert_eq!(events.iter().filter(|e| *e == "shared caption 1:Photo,2:Video,3:Photo").count(), 2);
+    assert_eq!(events.iter().filter(|e| *e == "photo upload").count(), 1);
+    assert_eq!(fixture.state.download_requests.lock().unwrap().len(), 1);
+    assert_eq!(fixture.state.upload_targets.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn mixed_album_keeps_shared_caption_and_source_indices_when_video_fails() {
+    let mut error = Status::internal("Synthetic known failure");
+    error.metadata_mut().insert("x-download-terminal", "true".parse().unwrap());
+    let fixture = Fixture::new(State {
+        replies: Mutex::new(VecDeque::from([Some(error)])),
+        ..Default::default()
+    })
+    .await;
+    let mut metadata = playlist(3);
+    if let GetMediaByURLKind::Playlist { uncached, .. } = &mut metadata {
+        for index in [0, 2] {
+            let format = &mut uncached[index].1[0].0;
+            format.format_id = proto::PHOTO_FORMAT_ID.into();
+            format.ext = "jpg".into();
+        }
+    }
+    assert_eq!(
+        fixture.command_media(MediaType::Video, metadata, None).await.unwrap().message_id,
+        42
+    );
+    assert!(fixture
+        .state
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e == "shared caption 1:Photo,3:Photo"));
+    assert!(fixture
+        .state
+        .edits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|text| text.contains("2. https://example.test/watch?v=1") && text.contains("Synthetic known failure")));
 }

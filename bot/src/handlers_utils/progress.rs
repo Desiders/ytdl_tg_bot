@@ -545,6 +545,7 @@ pub async fn delete(messenger: &(impl MessengerPort + ?Sized), chat_id: i64, mes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value_objects::MediaType;
 
     #[test]
     fn progress_shows_estimated_and_unknown_totals_and_preserves_legacy_lines() {
@@ -560,6 +561,7 @@ mod tests {
     fn album_maps_failed_batches_to_original_indices_and_bounds_escaped_details() {
         let url = Url::parse("https://example.test/album").unwrap();
         let ready = [1, 2, 4, 5, 6, 8, 9, 10].map(|playlist_index| MediaInPlaylist {
+            media_type: MediaType::Video,
             file_id: String::new(),
             description: None,
             playlist_index,
