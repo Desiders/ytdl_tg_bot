@@ -57,6 +57,14 @@ where
     async fn execute(self, input: DisplayInput<'_>) -> Result<Self::Output, Self::Err> {
         let job = input.job;
         let Some(url) = job.url.as_ref() else { return Ok(false) };
+        // TikTok video and slideshow metadata already include the caption.
+        if input.has_media
+            && url
+                .domain()
+                .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
+        {
+            return Ok(false);
+        }
         let posts = match tokio::time::timeout(
             POST_INFO_TIMEOUT,
             get_media_info(

@@ -16,7 +16,8 @@ use proto::{
         ExactFormat, ListMediaFormatsRequest, MediaEntry, MediaFormatCatalog, MediaFormatEntry, MediaInfoRequest, MediaInfoResponse,
         OversizedMedia, PostEntry, Section, VideoCodec, VideoContainer,
     },
-    DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
+    AUDIO_NOT_FOUND, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
+    VIDEO_NOT_FOUND,
 };
 use tempfile::TempDir;
 use tokio::{
@@ -35,17 +36,18 @@ use url::Url;
 
 use crate::{
     config::{GalleryDlConfig, YtDlpConfig, YtPotProviderConfig},
-    entities::{Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo, Sections},
+    entities::{is_photo_extension, Cookies, Language, Media, MediaFormat, MediaWithFormat, Playlist, Range, RawPhotoInfo, Sections},
     grpc::active_downloads,
     services::{
         domain_replacer::{DomainReplacer, MediaKind},
         download_and_convert, embed_thumbnail, extract_audio,
         gallery_dl::{self, GetInfoErrorKind},
-        probe_video, remux_copy,
+        probe_video, remux_copy, render_slideshow,
         snapsave::{ResolvedMedia, SnapsaveOutcome, SnapsaveResolver},
         user_agent::UserAgentResolver,
         ytdl::{self, FormatSelection, FormatStrategy},
     },
+    utils::AspectKind,
 };
 
 const GET_INFO_TIMEOUT_SECS: u64 = 180;
@@ -177,7 +179,13 @@ impl DownloaderService {
                 }
                 (items, Some(url.clone()))
             }
-            SnapsaveOutcome::WrongKind => return Err(Status::not_found("No media of the requested type")),
+            SnapsaveOutcome::WrongKind => {
+                // A photo post can still have music that snapsave doesn't expose.
+                if let Some(slideshow) = self.try_slideshow(&url, &request, None, started_at).await {
+                    return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
+                }
+                return Err(missing_stream_error(kind));
+            }
             SnapsaveOutcome::Unavailable => {
                 let source_url = if has_cookie || snapsave_applicable {
                     url.clone()
@@ -262,9 +270,20 @@ impl DownloaderService {
                     source_cookie,
                     self.user_agents.resolve(source_url),
                 )
-                .await?;
-                reject_active_livestreams(&part)?;
-                part
+                .await;
+                if let Ok(playlist) = &part {
+                    reject_active_livestreams(playlist)?;
+                }
+                if missing_stream(kind, &part) {
+                    if let Some(slideshow) = self.try_slideshow(&url, &request, cookie.as_deref(), started_at).await {
+                        return Ok(Response::new(map_playlist_response(slideshow, effective_max_file_size)?));
+                    }
+                    // The container alone (e.g. audio-only MP4) cannot tell the bot which streams are present.
+                    if part.as_ref().is_ok_and(|playlist| !playlist.inner.is_empty()) {
+                        return Err(missing_stream_error(kind));
+                    }
+                }
+                part?
             };
             for (mut media, mut formats) in part.inner {
                 if let Some(original) = &snapsave_url {
@@ -311,6 +330,49 @@ impl DownloaderService {
         );
 
         Ok(Response::new(map_playlist_response(playlist, effective_max_file_size)?))
+    }
+
+    async fn try_slideshow(
+        &self,
+        url: &Url,
+        request: &MediaInfoRequest,
+        cookie_path: Option<&Path>,
+        started_at: Instant,
+    ) -> Option<Playlist> {
+        if request.skip_slideshow
+            || !matches!(request.media_type.as_str(), "video" | "audio")
+            || request.playlist_range.is_some_and(|range| range.start != 1)
+            || !matches!(url.scheme(), "http" | "https")
+        {
+            return None;
+        }
+        let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS).saturating_sub(started_at.elapsed());
+        if remaining.as_secs() == 0 {
+            return None;
+        }
+        let height = (request.media_type != "audio").then(|| {
+            let preferred = request.video_preferences.as_ref().and_then(|prefs| prefs.max_height);
+            let height = preferred
+                .map_or(ytdl::MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
+                .clamp(2, ytdl::MAX_DEFAULT_VIDEO_HEIGHT);
+            height - height % 2
+        });
+        let mut media = match gallery_dl::get_slideshow(url, &self.gallery_dl_cfg, remaining.as_secs(), cookie_path, height).await {
+            Ok(media) => media?,
+            Err(err) => {
+                debug!(%err, "Slideshow metadata is unavailable");
+                return None;
+            }
+        };
+        if height.is_some() && media.duration.is_none() {
+            let audio = media.direct_url.as_ref()?;
+            let remaining = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
+                .saturating_sub(started_at.elapsed())
+                .as_secs();
+            let probed = probe_video(Path::new(audio.as_str()), FFPROBE_PATH, remaining.min(THUMBNAIL_TIMEOUT_SECS)).await;
+            media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
+        }
+        media.into_playlist().ok()
     }
 
     async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>) -> Result<MediaInfoResponse, Status> {
@@ -528,9 +590,11 @@ async fn stream_download(
     if media_with_format.direct_fetch {
         let direct_url = media_with_format
             .direct_url
-            .clone()
+            .as_ref()
             .ok_or_else(|| Status::invalid_argument("Direct-fetch media is missing its URL"))?;
-        if let Some(max_height) = max_height.filter(|_| media_with_format.height.is_none()) {
+        if let Some(max_height) =
+            max_height.filter(|_| media_with_format.height.is_none() && media_with_format.vcodec.as_deref() != Some("none"))
+        {
             let source = probe_video(Path::new(direct_url.as_str()), FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
             let height = source
                 .height
@@ -539,9 +603,9 @@ async fn stream_download(
         }
         if request.media_type == "audio" {
             return stream_direct_audio(
-                &url,
                 &media,
-                &direct_url,
+                direct_url,
+                section.as_ref(),
                 effective_max_file_size,
                 request.structured_progress,
                 tx,
@@ -549,11 +613,11 @@ async fn stream_download(
             )
             .await;
         }
-        let format = MediaFormat::from(media_with_format);
         return stream_direct_video(
             &media,
-            &format,
-            &direct_url,
+            &media_with_format,
+            direct_url,
+            section.as_ref(),
             effective_max_file_size,
             request.structured_progress,
             tx,
@@ -562,7 +626,8 @@ async fn stream_download(
         .await;
     }
     let strategy = parse_format_strategy(&request.media_type, &request.audio_ext)?;
-    let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| *duration > 0);
+    let loop_video = media_with_format.loop_video && matches!(strategy, FormatStrategy::VideoAndAudio);
+    let mut duration = resolve_download_duration(media.duration, section.as_ref()).filter(|duration| !loop_video && *duration > 0);
     let output_height_limit = max_height.filter(|_| request.media_type == "video" && media_with_format.height.is_none());
     // Only a single pre-muxed HTTP(S) format is streamable: it's already a faststart MP4, so it
     // plays and seeks on the client. HLS/DASH and merges can't be piped as a seekable file, so they
@@ -638,6 +703,7 @@ async fn stream_download(
     let mut download_future = Box::pin(ytdl::download_media(
         strategy,
         &request.format_id,
+        loop_video,
         section.as_ref(),
         effective_max_file_size,
         output_dir_path,
@@ -683,7 +749,12 @@ async fn stream_download(
     let mut height = format.height;
     if duration.is_none() || output_height_limit.is_some() {
         let probed = probe_video(&media_file_path, FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
-        duration = duration.or_else(|| resolve_download_duration(probed.duration, None));
+        let measured = if loop_video {
+            probed.duration.map(f32::round)
+        } else {
+            probed.duration
+        };
+        duration = duration.or_else(|| resolve_download_duration(measured, None));
         if let Some(max_height) = output_height_limit {
             let output_height = probed
                 .height
@@ -910,15 +981,16 @@ async fn stream_piped_download(
 }
 
 async fn stream_direct_audio(
-    url: &Url,
     media: &Media,
     direct_url: &Url,
+    section: Option<&Sections>,
     effective_max_file_size: u64,
     structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
-    info!(url = %url, direct_url = %direct_url, media_type = "audio", "Starting direct media download");
+    let url = &media.webpage_url;
+    info!(url = %url, media_type = "audio", "Starting direct media download");
 
     let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
     let output_dir_path = temp_dir.path();
@@ -930,7 +1002,7 @@ async fn stream_direct_audio(
 
     // Racing `tx.closed()` lets a client disconnect kill ffmpeg via `kill_on_drop`.
     let extract_future = async {
-        extract_audio(direct_url.as_str(), &media_file_path, FFMPEG_PATH, DOWNLOAD_TIMEOUT_SECS)
+        extract_audio(direct_url.as_str(), section, &media_file_path, FFMPEG_PATH, DOWNLOAD_TIMEOUT_SECS)
             .await
             .map_err(|err| Status::internal(err.to_string()))
     };
@@ -965,33 +1037,38 @@ async fn stream_direct_audio(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_direct_video(
     media: &Media,
-    format: &MediaFormat,
+    format: &MediaWithFormat,
     direct_url: &Url,
+    section: Option<&Sections>,
     effective_max_file_size: u64,
     structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
     let url = &media.webpage_url;
-    info!(url = %url, direct_url = %direct_url, media_type = "video", "Starting direct media download");
+    info!(url = %url, media_type = "video", slides = format.slideshow_images.len(), "Starting direct media download");
 
     let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
     let output_dir_path = temp_dir.path();
     let media_file_path = output_dir_path.join("media.mp4");
     let thumb_file_path = output_dir_path.join("media.jpg");
-    let thumb_urls = media.get_thumb_urls(format.aspect_ratio_kind());
+    let thumb_urls = media.get_thumb_urls(format.aspect_ratio.map(AspectKind::new));
 
     let thumbnail_downloaded = download_thumbnail(&thumb_urls, &thumb_file_path).await;
 
     // Racing `tx.closed()` lets a client disconnect kill ffmpeg via `kill_on_drop`.
-    let remux_future = async {
-        remux_copy(direct_url.as_str(), &media_file_path, FFMPEG_PATH, DOWNLOAD_TIMEOUT_SECS)
-            .await
-            .map_err(|err| Status::internal(err.to_string()))
+    let download = async {
+        if format.slideshow_images.is_empty() {
+            remux_copy(direct_url.as_str(), &media_file_path, FFMPEG_PATH, DOWNLOAD_TIMEOUT_SECS).await
+        } else {
+            render_slideshow(format, direct_url, section, &media_file_path, FFMPEG_PATH, DOWNLOAD_TIMEOUT_SECS).await
+        }
+        .map_err(|err| Status::internal(err.to_string()))
     };
-    run_file_download(remux_future, &media_file_path, &tx, structured_progress).await?;
+    run_file_download(download, &media_file_path, &tx, structured_progress).await?;
 
     let media_file_path = resolve_media_file_path(output_dir_path, &media_file_path).await?;
     if thumbnail_downloaded {
@@ -1297,43 +1374,39 @@ fn map_snapsave_post(data: snapsave_parser::SnapSaveDownloaderData, webpage_url:
     })
 }
 
-// Builds a `direct_fetch`-marked entry from a snapsave CDN URL so the download path fetches it with
-// ffmpeg (remux for video, audio extract for m4a) instead of invoking yt-dlp, with the original post
-// URL shown. Dimensions/duration are probed from the finished file at download time.
+fn missing_stream_error(kind: MediaKind) -> Status {
+    Status::not_found(match kind {
+        MediaKind::Video => VIDEO_NOT_FOUND,
+        MediaKind::Audio => AUDIO_NOT_FOUND,
+        MediaKind::Photo => "No media of the requested type",
+    })
+}
+
+fn missing_stream(kind: MediaKind, result: &Result<Playlist, ytdl::GetInfoErrorKind>) -> bool {
+    match result {
+        Ok(playlist) => playlist.inner.iter().all(|(_, formats)| {
+            formats.iter().all(|(format, _)| {
+                is_photo_extension(&format.ext)
+                    || match kind {
+                        MediaKind::Video => format.vcodec.as_deref() == Some("none"),
+                        MediaKind::Audio => format.acodec.as_deref() == Some("none"),
+                        MediaKind::Photo => false,
+                    }
+            })
+        }),
+        Err(ytdl::GetInfoErrorKind::NoMedia(_)) => true,
+        Err(_) => false,
+    }
+}
+
 fn synthesize_direct(item: &ResolvedMedia, webpage_url: &Url, ext: &str) -> Result<Playlist, Status> {
     let name = snapsave_name(webpage_url);
-    let media = MediaWithFormat {
-        description: None,
-        id: name.clone(),
-        display_id: None,
-        webpage_url: webpage_url.clone(),
-        direct_url: Some(item.url.clone()),
-        title: Some(name),
-        language: None,
-        uploader: None,
-        duration: None,
-        thumbnail: item.thumbnail.clone(),
-        thumbnails: vec![],
-        live_status: None,
-        is_live: false,
-        format_id: "direct".to_owned(),
-        format_note: Some("direct".to_owned()),
-        ext: ext.to_owned(),
-        width: None,
-        height: None,
-        fps: None,
-        aspect_ratio: None,
-        filesize: None,
-        filesize_approx: None,
-        playlist_index: Some(1),
-        protocol: None,
-        vcodec: None,
-        acodec: None,
-        abr: None,
-        direct_fetch: true,
-    };
-    let raw = serde_json::to_string(&media).map_err(|err| Status::internal(format!("Video info error: {err}")))?;
-    Ok(Playlist::new(vec![(media, raw)]))
+    let mut media = MediaWithFormat::direct(name.clone(), webpage_url, item.url.clone(), ext);
+    media.title = Some(name);
+    media.thumbnail.clone_from(&item.thumbnail);
+    media
+        .into_playlist()
+        .map_err(|err| Status::internal(format!("Video info error: {err}")))
 }
 
 // Builds a single-photo playlist for a snapsave image: the direct CDN URL, with the original post URL shown.
@@ -1942,6 +2015,114 @@ else:
         };
         assert_eq!(data, b"synthetic audio");
         assert_eq!(stream.next().await.unwrap().unwrap().payload, Some(Payload::Complete(true)));
+    }
+
+    #[tokio::test]
+    async fn photo_posts_use_gallery_only_when_the_requested_stream_is_missing() {
+        use crate::config::GalleryDlConfig;
+        use proto::downloader::MediaInfoRequest;
+        use serde_json::{json, Value};
+        use std::{fs, sync::Arc};
+        use tonic::Request;
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let url = "https://example.test/entry";
+        let video = json!({"id":"clip", "webpage_url":url, "format_id":"hd", "ext":"mp4", "vcodec":"h264"});
+        let audio = json!({"id":"track", "webpage_url":url, "format_id":"audio", "ext":"mp4", "vcodec":"none"});
+        let post = json!([
+            [2, {"category":"tiktok", "post_type":"image", "id":"post", "desc":"Caption"}],
+            [3, "https://cdn.example.test/b.jpg", {"type":"image"}],
+            [3, "https://cdn.example.test/a.jpg", {"type":"image"}],
+            [3, "https://cdn.example.test/track.mp3", {"type":"audio", "duration":9}]
+        ]);
+        let request = |kind: &str| {
+            Request::new(MediaInfoRequest {
+                url: url.into(),
+                media_type: kind.into(),
+                ..Default::default()
+            })
+        };
+        let service = |command: &str, data: &Value| {
+            let mut service = test_service(command, 1);
+            service.gallery_dl_cfg = Arc::new(GalleryDlConfig {
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"echo gallery >> "$0"; echo "$1""#.into(),
+                    calls.to_string_lossy().into_owned().into(),
+                    data.to_string().into(),
+                ],
+            });
+            service
+        };
+
+        let normal = service(&format!("echo '{video}'"), &post)
+            .get_media_info_inner(request("video"))
+            .await
+            .unwrap();
+        assert_eq!(normal.get_ref().entries[0].id, "clip");
+        let restricted = service("echo 'Login required' >&2; exit 1", &post)
+            .get_media_info_inner(request("video"))
+            .await
+            .unwrap_err();
+        assert_eq!(restricted.code(), Code::Aborted);
+        let failure = service("echo 'Connection failed' >&2; exit 1", &post)
+            .get_media_info_inner(request("video"))
+            .await
+            .unwrap_err();
+        assert!(failure.message().contains("Connection failed"));
+        let unsupported = "echo 'Unsupported URL' >&2; exit 1";
+        let audio_only = format!("echo '{audio}'");
+        let primary = service(&audio_only, &post).get_media_info_inner(request("audio")).await.unwrap();
+        assert_eq!(primary.get_ref().entries[0].id, "track");
+        let mut retry = request("audio");
+        retry.get_mut().skip_slideshow = true;
+        let error = service(unsupported, &post).get_media_info_inner(retry).await.unwrap_err();
+        assert!(error.message().contains("Unsupported URL"));
+        let mut retry = request("video");
+        retry.get_mut().skip_slideshow = true;
+        let error = service(&audio_only, &post).get_media_info_inner(retry).await.unwrap_err();
+        assert_eq!(error.code(), Code::NotFound);
+        assert_eq!(error.message(), proto::VIDEO_NOT_FOUND);
+        assert!(!calls.exists());
+
+        let generic = json!([
+            [2, {"category":"synthetic", "post_id":"post", "caption":"Caption"}],
+            [3, post[1][1], {"id":"first"}],
+            [3, post[2][1], {"id":"second"}],
+            [3, post[3][1], {"id":"music", "duration":9}]
+        ]);
+        for (command, data) in [(audio_only.as_str(), &post), (unsupported, &generic)] {
+            let result = service(command, data)
+                .get_media_info_inner(request("video"))
+                .await
+                .unwrap()
+                .into_inner();
+            let [entry] = result.entries.as_slice() else {
+                panic!("Expected a single slideshow")
+            };
+            assert_eq!(entry.id, "post");
+            assert_eq!(entry.duration, Some(9.0));
+            assert_eq!(entry.description.as_deref(), Some("Caption"));
+            assert_eq!(entry.formats[0].ext, "mp4");
+            let raw: Value = serde_json::from_str(&entry.raw_info_json).unwrap();
+            assert_eq!(raw["slideshow_images"], json!([post[1][1], post[2][1]]));
+            assert_eq!(raw["direct_url"], post[3][1]);
+        }
+        let soundtrack = service(unsupported, &generic).get_media_info_inner(request("audio")).await.unwrap();
+        let entry = &soundtrack.get_ref().entries[0];
+        assert_eq!(entry.formats[0].ext, "m4a");
+        assert_eq!(entry.direct_url.as_deref(), post[3][1].as_str());
+
+        let failed = json!([[-1, {"error":"AbortExtraction","message":"Secondary failure"}]]);
+        let error = service(unsupported, &failed)
+            .get_media_info_inner(request("video"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Code::Internal);
+        assert!(error.message().contains("Unsupported URL"));
+        assert_eq!(fs::read_to_string(calls).unwrap(), "gallery\n".repeat(4));
     }
 
     #[tokio::test]

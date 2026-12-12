@@ -199,12 +199,57 @@ pub struct MediaWithFormat {
     #[serde(default)]
     pub acodec: Option<String>,
     pub abr: Option<f64>,
-    // Fetch `direct_url` directly (snapsave), skipping yt-dlp
+    // Repeat the video input until the separate soundtrack ends.
+    #[serde(default)]
+    pub loop_video: bool,
+    // Fetch `direct_url` with FFmpeg. For slideshows it holds the soundtrack.
     #[serde(default)]
     pub direct_fetch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slideshow_images: Vec<Url>,
 }
 
 impl MediaWithFormat {
+    pub fn direct(id: String, webpage_url: &Url, direct_url: Url, ext: &str) -> Self {
+        Self {
+            description: None,
+            id,
+            display_id: None,
+            webpage_url: webpage_url.clone(),
+            direct_url: Some(direct_url),
+            title: None,
+            language: None,
+            uploader: None,
+            duration: None,
+            thumbnail: None,
+            thumbnails: vec![],
+            live_status: None,
+            is_live: false,
+            format_id: "direct".to_owned(),
+            format_note: Some("direct".to_owned()),
+            ext: ext.to_owned(),
+            width: None,
+            height: None,
+            fps: None,
+            aspect_ratio: None,
+            filesize: None,
+            filesize_approx: None,
+            playlist_index: Some(1),
+            protocol: None,
+            vcodec: None,
+            acodec: None,
+            abr: None,
+            loop_video: false,
+            direct_fetch: true,
+            slideshow_images: vec![],
+        }
+    }
+
+    pub fn into_playlist(self) -> Result<Playlist, serde_json::Error> {
+        let raw = serde_json::to_string(&self)?;
+        Ok(Playlist::new(vec![(self, raw)]))
+    }
+
     // Streamable only when it's a single pre-muxed HTTP(S) file that yt-dlp can write to stdout
     // as-is. Such formats (e.g. YouTube progressive) are already faststart MP4, so Telegram plays
     // and seeks them. HLS/DASH and `+` merges are excluded: a pipe can't produce a seekable file.

@@ -1,8 +1,8 @@
 use std::{fmt::Write as _, future::Future};
 
 use proto::{
-    AUTHENTICATION_REQUIRED, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
-    LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
+    AUDIO_NOT_FOUND, AUTHENTICATION_REQUIRED, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
+    LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT, VIDEO_NOT_FOUND,
 };
 use rust_i18n::t;
 use serde::Deserialize;
@@ -167,6 +167,8 @@ fn rpc_reason(status: &Status, limit: u64, locale: &str) -> Option<String> {
         }
         (Code::Aborted, AUTHENTICATION_REQUIRED) => "download.auth",
         (Code::Aborted, GEO_RESTRICTED) => "download.geo",
+        (Code::NotFound, VIDEO_NOT_FOUND) => "download.video_missing",
+        (Code::NotFound, AUDIO_NOT_FOUND) => "download.audio_missing",
         (Code::NotFound, FORMAT_UNAVAILABLE) => "format.unavailable",
         (Code::InvalidArgument, LIVESTREAM_UNSUPPORTED) => "download.live",
         (Code::DeadlineExceeded, _) | (Code::Internal, DOWNLOAD_TIMEOUT) => "download.timeout",

@@ -1,9 +1,10 @@
 use crate::{
     config::GalleryDlConfig,
-    entities::{GalleryDlEntry, Playlist, Range, RawPhotoInfo},
+    entities::{is_photo_extension, GalleryDlEntry, MediaWithFormat, Playlist, Range, RawPhotoInfo},
     utils::{process_exit_error, ProcessGroup},
 };
 
+use proto::SLIDESHOW_FORMAT_PREFIX;
 use serde_json::{Map, Value};
 use std::{
     io,
@@ -213,6 +214,10 @@ fn parse_gallery_dl_posts(input: &[u8], request_url: &Url) -> Result<Vec<Gallery
     let Value::Array(events) = serde_json::from_slice(input)? else {
         return Err(ParseJsonErrorKind::UnexpectedRoot);
     };
+    posts_from_events(events, request_url)
+}
+
+fn posts_from_events(events: Vec<Value>, request_url: &Url) -> Result<Vec<GalleryDlPost>, ParseJsonErrorKind> {
     let mut posts: Vec<GalleryDlPost> = vec![];
     let mut current_metadata = None;
     for event in events {
@@ -356,6 +361,147 @@ fn merge_metadata(base: Option<&Value>, item: Value) -> Option<Value> {
 
 fn is_selected_by_range(index: i16, range: &Range) -> bool {
     index >= range.start && index <= range.count && (index - range.start) % range.step.abs() == 0
+}
+
+// A photo post is one video candidate. The photo playlist range must not truncate its slides.
+#[instrument(skip_all)]
+pub async fn get_slideshow(
+    url: &Url,
+    gallery_dl_cfg: &GalleryDlConfig,
+    timeout: u64,
+    cookie_path: Option<&Path>,
+    video_height: Option<i64>,
+) -> Result<Option<MediaWithFormat>, GetInfoErrorKind> {
+    // Request a second post to distinguish a collection from a single post, including short links.
+    // Instagram omits audio by default. "merged" requests a direct URL even when DASH is available.
+    let options = [
+        "--post-range",
+        "1-2",
+        "--child-range",
+        "1-2",
+        "-o",
+        "extractor.instagram.audio=merged",
+    ];
+    let GalleryDlOutput { stdout, logged_error } =
+        run_gallery_dl_json(url.as_str(), gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
+    if let Some(message) = logged_error {
+        return Err(GetInfoErrorKind::Extraction(message));
+    }
+    let Some(stdout) = stdout else { return Ok(None) };
+    Ok(slideshow_media(url, serde_json::from_slice(&stdout)?, video_height))
+}
+
+fn slideshow_media(url: &Url, events: Value, video_height: Option<i64>) -> Option<MediaWithFormat> {
+    let Value::Array(events) = events else { return None };
+    // Reject collections, unresolved children and partial results, even after valid files.
+    let (directory, files) = events.split_first()?;
+    if directory[0] != 2 || files.iter().any(|file| file[0] != 3) {
+        return None;
+    }
+    let file_count = files.len();
+    let [post]: [_; 1] = posts_from_events(events, url).ok()?.try_into().ok()?;
+    if post.media.len() != file_count {
+        return None;
+    }
+    let id = post.id?;
+    let (images, audio) = slideshow_files(&id, &post.media)?;
+    let metadata = audio.metadata.as_ref()?;
+    let duration = [
+        metadata.pointer("/music/preciseDuration/preciseDuration"),
+        metadata.get("audio_duration"),
+        metadata.get("duration"),
+        metadata.pointer("/music/duration"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|value| serde_json::from_value::<f32>(value.clone()).ok())
+    .find(|duration| duration.is_finite() && *duration > 0.0);
+    let ext = if video_height.is_some() { "mp4" } else { "m4a" };
+    let mut media = MediaWithFormat::direct(id, url, audio.file_url.clone(), ext);
+    media.description = (!post.text.trim().is_empty())
+        .then_some(post.text)
+        .or_else(|| metadata["desc"].as_str().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned));
+    media.title = metadata["title"]
+        .as_str()
+        .or_else(|| metadata["audio_title"].as_str())
+        .map(ToOwned::to_owned);
+    media.uploader = metadata["user"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .or(post.author_handle)
+        .or(post.author);
+    media.duration = duration;
+    if let Some(height) = video_height {
+        media.format_id = format!("{SLIDESHOW_FORMAT_PREFIX}{height}");
+        media.vcodec = Some("h264".to_owned());
+        media.acodec = Some("aac".to_owned());
+        media.height = Some(height);
+        // Round the 9:16 canvas width to an even number of pixels for yuv420p.
+        media.width = Some((height * 9 + 16) / 32 * 2);
+        media.slideshow_images = images;
+    } else {
+        media.vcodec = Some("none".to_owned());
+    }
+    Some(media)
+}
+
+fn slideshow_files<'a>(id: &str, files: &'a [GalleryDlEntry]) -> Option<(Vec<Url>, &'a GalleryDlEntry)> {
+    let first = files.first()?.metadata.as_ref()?;
+    if first["count"].as_u64().is_some_and(|count| count != files.len() as u64) {
+        return None;
+    }
+
+    let mut images = vec![];
+    let mut audio = None;
+    for entry in files {
+        let metadata = entry.metadata.as_ref()?;
+        // File ids can change within one post, in particular when the extractor reaches its soundtrack.
+        if ["category", "story_id", "post_id"].iter().any(|key| metadata[*key] != first[*key]) {
+            return None;
+        }
+        if metadata["story_id"].is_null() && metadata["post_id"].is_null() && entry.extract_post_id().as_deref() != Some(id) {
+            return None;
+        }
+        if entry.file_url.scheme() == "text" {
+            continue;
+        }
+        if !matches!(entry.file_url.scheme(), "http" | "https")
+            || !metadata["video_url"].is_null()
+            || matches!(metadata["type"].as_str(), Some("video" | "cover" | "thumbnail"))
+            || metadata["post_type"] == "video"
+        {
+            return None;
+        }
+        // A track can have a cover, and subsequent images can inherit the track's type and URL.
+        let ext = entry.extract_extension();
+        let is_audio = if let Some(audio_url) = metadata["audio_url"].as_str() {
+            audio_url == entry.file_url.as_str()
+        } else {
+            metadata["type"] == "audio" || matches!(ext.as_deref(), Some("mp3" | "m4a" | "aac" | "ogg" | "opus" | "flac" | "wav"))
+        };
+        if is_audio {
+            if audio.replace(entry).is_some() {
+                return None;
+            }
+        } else if matches!(metadata["type"].as_str(), Some("image" | "photo"))
+            || metadata["display_url"] == entry.file_url.as_str()
+            || ext.as_deref().is_some_and(is_photo_extension)
+        {
+            images.push(entry.file_url.clone());
+        } else {
+            return None;
+        }
+    }
+
+    if images.is_empty()
+        || first
+            .pointer("/imagePost/images")
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.len() != images.len())
+    {
+        return None;
+    }
+    Some((images, audio?))
 }
 
 #[instrument(skip_all)]
@@ -530,6 +676,58 @@ mod tests {
     use super::parse_gallery_dl_json;
     use serde_json::Value;
     use url::Url;
+
+    #[test]
+    fn distinguishes_the_soundtrack_from_its_cover_and_later_photos() {
+        use serde_json::json;
+
+        let url = Url::parse("https://example.test/entry").unwrap();
+        let first = "https://cdn.example.test/b.jpg";
+        let second = "https://cdn.example.test/a.jpg";
+        let track = "https://cdn.example.test/track.mp3";
+        let instagram = json!([
+            [2, {"category":"instagram", "type":"post", "post_id":"post", "description":"Caption", "audio_duration":9}],
+            [3, first, {"display_url":first}],
+            [3, second, {"display_url":second}],
+            [3, track, {"audio_url":track, "display_url":"https://cdn.example.test/cover.jpg"}],
+        ]);
+        let pin = json!([
+            [2, {"category":"pinterest", "id":"post", "description":"Caption"}],
+            [3, first, {"story_id":"story", "extension":"jpg"}],
+            [3, track, {"story_id":"story", "id":"track", "audio_url":track, "duration":9}],
+            [3, second, {"story_id":"story", "id":"track", "type":"audio", "audio_url":track, "extension":"jpg"}],
+        ]);
+        for events in [instagram, pin] {
+            let media = super::slideshow_media(&url, events, Some(720)).unwrap();
+            assert_eq!(media.id, "post");
+            assert_eq!(media.direct_url.unwrap().as_str(), track);
+            assert_eq!(media.slideshow_images, [Url::parse(first).unwrap(), Url::parse(second).unwrap()]);
+        }
+    }
+
+    #[test]
+    fn does_not_combine_mixed_or_incomplete_carousels_into_a_slideshow() {
+        use serde_json::json;
+
+        let url = Url::parse("https://example.test/p/post").unwrap();
+        let image = json!([3, "https://cdn.example.test/photo.jpg", {}]);
+        let audio = json!([3, "https://cdn.example.test/track.mp3", {}]);
+        let video = json!([3, "https://cdn.example.test/clip.mp4", {}]);
+        let post = json!([2, {"post_id":"post"}]);
+        for events in [
+            json!([post, image]),
+            json!([post, image, video, audio]),
+            json!([post, image, audio, audio]),
+            json!([post, [3, image[1], {"type":"cover"}], audio]),
+            json!([post, image, [3, audio[1], {"post_id":"other"}]]),
+            json!([post, image, [3, "invalid", {}], audio]),
+            json!([post, image, audio, [-1, {"error":"Incomplete"}]]),
+            json!([post, image, audio, post, image]),
+            json!([[2, {"post_id":"post", "count":3}], image, audio]),
+        ] {
+            assert!(super::slideshow_media(&url, events, Some(720)).is_none());
+        }
+    }
 
     #[test]
     fn uses_populated_native_text_after_empty_content() {

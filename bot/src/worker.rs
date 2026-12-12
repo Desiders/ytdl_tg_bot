@@ -358,6 +358,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     inline_message_id,
                     result_id,
                     prefetched: None,
+                    skip_slideshow: job.auto,
                     video_preferences: job.video_preferences,
                 }))
                 .await?
@@ -383,7 +384,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                 .await?;
                 return Ok(());
             }
-            auto::AutoResult::Failed => return Ok(()),
+            auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(()),
             auto::AutoResult::NoMedia => {
                 if Box::pin(display.execute(post::DisplayInput {
                     job,
@@ -415,6 +416,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
                         prefetched: None,
+                        skip_slideshow: job.auto,
                         selected_media: job.selected_media.as_ref(),
                         progress_message_id: job.progress_message_id,
                         video_preferences: job.video_preferences,
@@ -495,6 +497,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                             inline_message_id,
                             result_id,
                             prefetched: None,
+                            skip_slideshow: job.auto,
                             video_preferences: job.video_preferences,
                         })
                         .await?;

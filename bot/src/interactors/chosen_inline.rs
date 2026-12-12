@@ -139,6 +139,7 @@ pub struct DownloadInput<'a> {
     pub inline_message_id: &'a str,
     pub result_id: &'a str,
     pub prefetched: Option<GetMediaByURLKind>,
+    pub skip_slideshow: bool,
     pub video_preferences: VideoPreferences,
 }
 
@@ -230,6 +231,7 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
+                    skip_slideshow: input.skip_slideshow,
                     selected_media: None,
                     video_preferences: input.video_preferences,
                 })
@@ -511,6 +513,7 @@ where
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
                     overwrite_cache,
+                    skip_slideshow: false,
                     selected_media: None,
                     video_preferences: VideoPreferences::default(),
                 })
@@ -766,6 +769,7 @@ where
                     audio_language: &Language::default(),
                     sections: None,
                     overwrite_cache,
+                    skip_slideshow: true,
                     selected_media: None,
                     video_preferences: VideoPreferences::default(),
                 })
@@ -1033,9 +1037,10 @@ where
         )
         .await;
 
-        if prefetched.is_none() {
+        let Some(result) = &prefetched else {
             return Ok(auto::AutoResult::NoMedia);
-        }
+        };
+        let slideshow = auto::is_slideshow(result);
 
         let input = DownloadInput { prefetched, ..input };
         let sent = match media_type {
@@ -1043,10 +1048,12 @@ where
             MediaType::Audio => self.audio.execute(input).await?,
             MediaType::Photo => self.photo.execute(input).await?,
         };
-        Ok(if sent {
-            auto::AutoResult::SentInline
-        } else {
+        Ok(if !sent {
             auto::AutoResult::Failed
+        } else if slideshow {
+            auto::AutoResult::SentSlideshow
+        } else {
+            auto::AutoResult::SentInline
         })
     }
 }
