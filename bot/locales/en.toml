@@ -6,79 +6,79 @@ source_code_label = "source code"
 [help]
 commands = """
 <b>Commands</b>
-- <code>/vd</code> — download video. Use this command to track download progress; \
-otherwise, downloading happens in silent mode.
-- <code>/f</code> — set video preferences or choose a format for a link
+- <code>/vd</code> — download a video and track its progress. \
+In groups, sending just a link starts a download without progress updates.
+- <code>/f</code> — set video preferences or choose a format for a single link
 - <code>/ad</code> — download audio
-- <code>/pd</code> — download photo
-- <code>/rv</code>, <code>/ra</code> — random video or audio
-- <code>/shazam</code> — recognize a song from a replied voice, audio or video. \
-In private chats, just send a voice, audio, video or video message
-- <code>/add_ed</code> — exclude domain from downloads
-- <code>/rm_ed</code> — re-include domain in downloads
-- <code>/change_link_visibility</code> — show or hide the link in media captions
+- <code>/pd</code> — download photos
+- <code>/rv</code>, <code>/ra</code> — get a random video or audio track
+- <code>/shazam</code> — identify a song. Reply to a voice message, audio file, video or video message with this command. \
+In a private chat, just send the recording.
+- <code>/add_ed</code> — turn off automatic downloads for a domain
+- <code>/rm_ed</code> — turn automatic downloads back on for a domain
+- <code>/change_link_visibility</code> — show or hide the source link in captions (private chats only)
 - <code>/stats</code> — usage statistics
-- <code>/lang</code> — switch interface language\
+- <code>/lang</code> — change the interface language\
 """
 inline = """
-<b>Inline Mode</b>
-- <code>@%{username} &lt;url&gt;</code> — download by link
+<b>Inline mode</b>
+- <code>@%{username} &lt;link&gt;</code> — download from a link
 - <code>@%{username} &lt;title&gt;</code> — search on YouTube\
 """
 guest = """
-<b>Guest Mode</b>
-Use the bot in chats where it isn't a member:
-- Send <code>&lt;url&gt; @%{username}</code> as a message.
-- Or reply to a message containing a link with <code>@%{username}</code>.
+<b>Guest mode</b>
+You can use the bot even in chats it hasn’t joined.
+- Send <code>&lt;link&gt; @%{username}</code>.
+- Or send <code>@%{username}</code> in reply to a message with a link.
 
-Command arguments and your private-chat settings aren't applied.\
+Guest mode ignores command arguments and your private chat settings.\
 """
 arguments = """
 <b>Arguments</b>
 For <code>/vd</code> and <code>/ad</code>:
-  - lang: preferred audio language, example: <code>/vd [lang=ru]</code>
-  - items: playlist download, <code>start:end:step</code> \
-(default: 1 for each, max 10 files per command), \
-example: <code>/vd [items=1:3:1]</code>
-  - overwrite: force re-download and replace cached media, \
-example: <code>/vd [overwrite=true]</code>
-  - crop: download a specific time range, format <code>start-end</code>, \
-supports <code>hh:mm:ss</code> (default: 0 for start, empty for end), \
-example: <code>/vd [crop=00:01:30-]</code>
+  - lang: preferred audio language, e.g. <code>/vd [lang=en]</code>
+  - items: select playlist entries with <code>start:end:step</code>. \
+The default is the first entry. You can download up to 10 files per command. \
+For the first three, use <code>/vd [items=1:3:1]</code>
+  - overwrite: download a fresh copy and replace the cached file. \
+Use <code>/vd [overwrite=true]</code>
+  - crop: download a clip. Enter <code>start-end</code> in <code>hh:mm:ss</code> format. \
+Leave the end blank to download the rest. \
+To start at 1 min 30 s, use <code>/vd [crop=00:01:30-]</code>
 For <code>/rv</code> and <code>/ra</code>:
-  - domains: sources separated by <code>|</code>, example: <code>/rv [domains=youtube.com|youtu.be]</code>
+  - domains: separate domains with <code>|</code> as in <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Notes</b>
-- Arguments go in square brackets, separated by commas: <code>[arg=value,arg2=value]</code>;
-- All arguments are optional;
-- Thousands of websites are supported;
-- Inline mode supports <code>lang</code> and <code>overwrite</code>, but not <code>items</code>;
-- Add <code>yv2t_bot=false</code> to any link to have the bot ignore it;
-- Media is downloaded in the best quality up to %{max_file_size_in_mb} MB;
-- This bot is open source: %{source_code}.\
+- Put arguments in square brackets after the command and separate them with commas, e.g. <code>[arg=value,arg2=value]</code>.
+- All arguments are optional.
+- The bot supports thousands of sites.
+- Inline mode supports <code>lang</code> and <code>overwrite</code>. To use <code>items</code>, send a command.
+- To skip automatic downloads in a group, add <code>yv2t_bot=false</code> to the link’s query string.
+- By default, the bot downloads videos at up to 1080p. The file size limit is %{max_file_size_in_mb} MB.
+- The bot is open source. View the %{source_code}.\
 """
 
 [link_visibility]
-changed_to_visible = "Link in caption is now <b>visible</b>"
-changed_to_hidden = "Link in caption is now <b>hidden</b>"
-error = "Failed to change link visibility"
-private_only = "Use this command in private chat"
+changed_to_visible = "Source links are now <b>visible</b> in captions."
+changed_to_hidden = "Source links are now <b>hidden</b> in captions."
+error = "Couldn't change link visibility."
+private_only = "Use this command in a private chat with the bot."
 
 [exclude_domain]
-already_in_list = "This domain is already in the exclude list"
-limit_reached = "Exclude list is full. Maximum is 15 domains."
-not_in_list = "Domain not found in the exclude list"
-add_error = "Failed to add domain"
-remove_error = "Failed to remove domain"
-current_list_header = "Current exclude list:"
+already_in_list = "This domain is already excluded."
+limit_reached = "You can exclude up to 15 domains. Remove one before adding another."
+not_in_list = "This domain isn't on the list."
+add_error = "Couldn't add the domain."
+remove_error = "Couldn't remove the domain."
+current_list_header = "Excluded domains"
 added_template = """
-Domain %{domain} has been added to the exclude list.
-Links from this host won't be downloaded in silent mode.
-To remove it, use the <code>/rm_exclude_domain</code> command.\
+Added %{domain} to the list of excluded domains.
+Send a download command to get files from this domain.
+To turn automatic downloads back on, use <code>/rm_exclude_domain</code>.\
 """
 removed_template = """
-Domain %{domain} has been removed from the exclude list.
-To add it back, use the <code>/add_exclude_domain</code> command.\
+Removed %{domain} from the list of excluded domains.
+To exclude it again, use <code>/add_exclude_domain</code>.\
 """
 
 [stats]
@@ -87,11 +87,15 @@ body = """
 - Total chats: %{chats_count}
 - By type:
 %{chat_types}\
-- Downloads over 1/7/30 days / all time: %{d1}/%{d7}/%{d30}/%{total}
-- Nodes:
+- Downloads
+  - Last 24 hours: %{d1}
+  - Last 7 days: %{d7}
+  - Last 30 days: %{d30}
+  - All time: %{total}
+- Download servers (active jobs / capacity)
 %{nodes}- Queue:
   - Waiting: %{queue_waiting}
-  - Pending (unacknowledged): %{queue_pending}
+  - Awaiting confirmation: %{queue_pending}
 - Most popular domains:
 %{top_domains}\
 """
@@ -101,8 +105,8 @@ chat_type_group = "Group"
 chat_type_supergroup = "Supergroup"
 chat_type_channel = "Channel"
 chat_type_unknown = "Unknown"
-node_line = "%{name}. (%{active}/%{max})"
-node_unavailable = "%{name}. Unavailable (load unknown)"
+node_line = "%{name} (%{active}/%{max})"
+node_unavailable = "%{name} — unavailable (load unknown)"
 queue_unavailable = "Unavailable"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
@@ -112,84 +116,84 @@ sending = "Sending..."
 downloading = "Downloading..."
 downloading_playlist = "Downloading playlist... %{current}/%{total}"
 media_progress = "Download progress: %{progress}"
-error_downloading = "Error while downloading :("
-error_downloading_some = "Some files failed to download :("
-download_retries = "Download retries: %{count}"
-media_download_retries = "%{n}. %{url} (retries: %{count}):"
+error_downloading = "Download failed."
+error_downloading_some = "Some files couldn't be downloaded."
+download_retries = "Errors: %{count}"
+media_download_retries = "%{n}. %{url} (errors: %{count})"
 
 [download]
-upload_failed_resend = "The upload was not retried. Please resend the link manually after any indicated cooldown."
-execution_unknown = "The download stopped or its final state is unknown. It will not be retried automatically. You can send the link again."
+upload_failed_resend = "The bot won't retry automatically. Send the link again after the wait time shown, if any."
+execution_unknown = "The download stopped or its status is unknown. The bot won't retry automatically. You can send the link again."
 error_queue = "Couldn't queue your download. Please try again later."
 preparing = "Preparing download..."
-playlist_empty = "Playlist is empty"
+playlist_empty = "The playlist is empty."
 no_media_found = "No media found"
-error_parse_range = "Sorry, an error to parse range"
-error_parse_sections = "Sorry, an error to parse sections"
-error_get_info = "Sorry, an error to get info"
-error_get_media = "Sorry, an error to get media"
-error_send_media = "Sorry, an error to send media"
-error_send_message = "Failed to send message"
-error_send_playlist = "Sorry, an error to send playlist"
-error_download_playlist = "Sorry, an error to download playlist"
-error_edit_message = "Sorry, an error to edit the message"
+error_parse_range = "Invalid playlist range. Check the items argument."
+error_parse_sections = "Invalid time range. Check the crop argument."
+error_get_info = "Couldn't get information about this link."
+error_get_media = "Couldn't retrieve the media."
+error_send_media = "Couldn't send the media."
+error_send_message = "Couldn't send the message."
+error_send_playlist = "Couldn't send the playlist."
+error_download_playlist = "Couldn't download the playlist."
+error_edit_message = "Couldn't edit the message."
 
 [shazam]
-no_audio = "Reply to a voice, audio or video message with /shazam, or send one with the /shazam caption."
-too_large = "This audio is too large to recognize. Try a short voice clip."
-recognizing = "Recognizing..."
-no_match = "Couldn't recognize this one. Try a clearer or longer clip."
-error = "Failed to recognize the audio :("
+no_audio = "Reply to a voice message, audio file, video or video message with /shazam. You can also send a file with /shazam in the caption."
+too_large = "The file is too large to identify the song. Try a shorter clip."
+recognizing = "Identifying the song..."
+no_match = "No match found. Try a clearer or longer clip."
+error = "Couldn't identify the song. Try again later."
 result = "<b>%{title}</b> — %{artist}"
 album = "%{album}"
 link = "<a href=\"%{url}\">Shazam</a>"
 
 [inline]
-no_name = "No name"
-download_auto = "Click to download (auto)"
-download_video = "Click to download video"
-download_audio = "Click to download audio"
-download_photo = "Click to download photo"
-error_search_media = "Sorry, an error to search media"
+no_name = "Untitled"
+download_auto = "Download (detect media type)"
+download_video = "Download video"
+download_audio = "Download audio"
+download_photo = "Download photo"
+error_search_media = "Couldn't search for media."
 
 [bot_commands]
-format = "Video preferences or format for a link"
-start = "Show help"
+format = "Set video preferences or choose a download format"
+start = "Open the main menu"
 vd = "Download video"
 ad = "Download audio"
 rv = "Random video"
 ra = "Random audio"
-add_ed = "Exclude domain"
-rm_ed = "Re-include domain"
-change_link_visibility = "Toggle link visibility"
-shazam = "Recognize a song"
+add_ed = "Turn off automatic downloads for a domain"
+rm_ed = "Turn automatic downloads back on for a domain"
+change_link_visibility = "Show or hide the source link in captions"
+shazam = "Identify a song"
 stats = "Statistics"
 lang = "Switch language"
 
 [lang]
-unknown = "Unknown language: <code>%{lang}</code>. Available languages: %{languages}."
+unknown = "Unknown language code <code>%{lang}</code>. Choose one of these codes: %{languages}."
 changed = "Language changed to <b>%{lang}</b>."
 error = "Failed to change language"
 name = "English"
 
 [menu]
 main = """
-Send me a link and I'll download it.
+Send me a link to download a video, audio file or photo.
 
-Choose a section below:\
+Choose an option below.\
 """
 settings = "<b>Settings</b>"
-group_settings = "<b>Settings</b>\nLanguage, video format and caption links are personal settings. Excluded domains apply to the whole chat."
+group_settings = "<b>Settings</b>\nLanguage, video format and caption links are personal. The list of excluded domains applies to everyone in this chat."
 language = "<b>Language</b>"
 help = "<b>Help</b>"
 domains = """
 <b>Excluded domains</b> (%{count}/%{limit})
-Links from these domains aren't downloaded without a command.\
+Use a download command for links from these domains.\
 """
 domain = "Domain %{domain} is excluded."
-domain_delete = "Remove %{domain} from the exclude list?"
-domain_add = "Send the domain or a link to exclude."
-domain_invalid = "No domain found in this message"
+domain_delete = "Remove %{domain} from the list of excluded domains?"
+domain_add = "Send a domain name or a link from the domain you want to exclude."
+domain_invalid = "I couldn't find a domain in that message."
 domain_added = "Domain %{domain} added"
 domain_removed = "Domain removed"
 not_owner = "Only the user who opened this menu can use it."
@@ -211,32 +215,32 @@ btn_add = "➕ Add"
 btn_delete = "🗑 Remove"
 btn_confirm_delete = "🗑 Yes, remove"
 btn_help_commands = "⌨️ Commands"
-btn_help_arguments = "🧩 Arguments"
+btn_help_arguments = "🧩 Command arguments"
 btn_help_inline = "🔎 Inline mode"
 btn_help_guest = "👋 Guest mode"
 
 [format]
 group_choose_format = "Choose one format. The file will be sent to the group."
 choose_format = "Choose one format to download."
-audio_output = "Audio is sent as M4A."
+audio_output = "Audio downloads are sent as M4A files."
 confirm = "Download"
-choice_changed = "Confirm the currently selected format."
+choice_changed = "The selected format has changed. Check your choice and tap Download again."
 video = "Video"
 audio = "Audio"
 best = "Best available"
 previous = "Previous"
 next = "Next"
-expired = "This choice has expired or was already used. Send /format again."
+expired = "This menu has expired. Send /format again with the link."
 unavailable = "No video or audio formats are available for this link."
 error = "Failed to get formats."
-single_item = "You can choose a format for one item at a time. Remove the items argument."
-usage = "Send /format with a link, or reply to a message containing one."
+single_item = "Choose a format for one file at a time. Remove the items argument and try again."
+usage = "Send /format with a link or as a reply to a message containing one."
 selected_unavailable = "The selected format is no longer available. Send /format again."
 
 [format.preferences]
 title = "Video format preferences"
-description = "Your choices are saved immediately. The bot prefers these settings when downloading video and uses an available format if it can't match them."
-resolution = "Preferred resolution limit"
+description = "Changes are saved immediately. If no format matches all your preferences, the bot chooses the closest match."
+resolution = "Preferred resolution"
 codec = "Video codec"
 container = "File format"
 automatic = "Auto"

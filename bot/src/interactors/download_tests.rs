@@ -22,6 +22,7 @@ use proto::{
     },
     FORMAT_UNAVAILABLE, TERMINAL_DOWNLOAD_STATUS_HEADER,
 };
+use rust_i18n::t;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use telers::fsm::{MemoryStorage, StorageKey};
 use testcontainers_modules::{
@@ -1170,7 +1171,7 @@ async fn rejected_upload_is_not_retried_and_tells_user_to_resend() {
             let edits = fixture.state.edits.lock().unwrap();
             let final_error = edits.last().unwrap();
             assert!(final_error.contains("retry after 2"));
-            assert!(final_error.contains("resend the link manually"));
+            assert!(final_error.contains(t!("download.upload_failed_resend", locale = "en").as_ref()));
         }
     }
 }
@@ -1528,7 +1529,8 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .unwrap_err();
         assert_eq!(error.to_string(), "Messenger error: Synthetic <delivery> failure & text token=...");
         let command_error = fixture.state.events.lock().unwrap().last().unwrap().clone();
-        assert!(command_error.starts_with("post text 1 reply=Some(9): Failed to send message\n"));
+        let error_title = t!("download.error_send_message", locale = "en");
+        assert!(command_error.starts_with(&format!("post text 1 reply=Some(9): {error_title}\n")));
         assert!(command_error
             .contains("<blockquote expandable>Messenger error: Synthetic &lt;delivery&gt; failure &amp; text token=...</blockquote>"));
         assert!(command_error.ends_with("</blockquote>\n\nhttps://example.test/playlist"));
@@ -1547,7 +1549,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             .await
             .is_err());
         let inline_error = fixture.state.events.lock().unwrap().last().unwrap().clone();
-        assert!(inline_error.starts_with("post edit inline:synthetic-inline caption=false: Failed to send message\n"));
+        assert!(inline_error.starts_with(&format!("post edit inline:synthetic-inline caption=false: {error_title}\n")));
         assert!(inline_error.contains("<blockquote expandable>Messenger error: Synthetic &lt;edit&gt; failure &amp; text</blockquote>"));
         assert!(inline_error.ends_with("</blockquote>\n\nhttps://example.test/playlist"));
 

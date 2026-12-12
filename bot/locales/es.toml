@@ -6,74 +6,74 @@ source_code_label = "código fuente"
 [help]
 commands = """
 <b>Comandos</b>
-- <code>/vd</code> — descarga un video. Usa este comando para ver el progreso. \
-Si envías solo el enlace, la descarga se hace en modo silencioso.
-- <code>/f</code> — configura las preferencias de video o elige el formato de un enlace
+- <code>/vd</code> — descarga un video y sigue el progreso. \
+En los grupos, si envías solo el enlace, el bot descarga el archivo sin mostrar el progreso.
+- <code>/f</code> — ajusta tus preferencias de video o elige un formato para una descarga
 - <code>/ad</code> — descarga audio
 - <code>/pd</code> — descarga fotos
 - <code>/rv</code>, <code>/ra</code> — descarga un video o audio al azar
-- <code>/shazam</code> — identifica una canción al responder a un mensaje de voz, audio o video. \
-En el chat privado, basta con enviar un mensaje de voz, un audio, un video o una nota de video
-- <code>/add_ed</code> — excluye un dominio de las descargas
-- <code>/rm_ed</code> — vuelve a incluir un dominio en las descargas
-- <code>/change_link_visibility</code> — muestra u oculta el enlace en los textos de los archivos multimedia
+- <code>/shazam</code> — identifica una canción. Responde con este comando a un mensaje de voz, un audio, un video o una nota de video. \
+En privado, basta con enviar la grabación.
+- <code>/add_ed</code> — desactiva las descargas automáticas de un dominio
+- <code>/rm_ed</code> — vuelve a activar las descargas automáticas de un dominio
+- <code>/change_link_visibility</code> — muestra u oculta el enlace de origen en la descripción (solo en privado)
 - <code>/stats</code> — muestra las estadísticas de uso
 - <code>/lang</code> — cambia el idioma de la interfaz\
 """
 inline = """
 <b>Modo en línea</b>
-- <code>@%{username} &lt;url&gt;</code> — descarga desde un enlace
-- <code>@%{username} &lt;title&gt;</code> — busca en YouTube\
+- <code>@%{username} &lt;enlace&gt;</code> — descarga el archivo
+- <code>@%{username} &lt;título&gt;</code> — busca en YouTube\
 """
 guest = """
 <b>Modo invitado</b>
-Usa el bot en chats de los que no forma parte:
-- Envía <code>&lt;url&gt; @%{username}</code> como mensaje.
-- O responde a un mensaje que contenga un enlace con <code>@%{username}</code>.
+También puedes usar el bot en chats donde no está presente.
+- Envía <code>&lt;enlace&gt; @%{username}</code>.
+- O envía <code>@%{username}</code> en respuesta a un mensaje que contenga un enlace.
 
 En este modo no se aplican los argumentos de los comandos ni tus ajustes del chat privado.\
 """
 arguments = """
 <b>Argumentos</b>
 Para <code>/vd</code> y <code>/ad</code>:
-  - lang: idioma preferido del audio. Ejemplo: <code>/vd [lang=ru]</code>
-  - items: descarga elementos de una lista de reproducción con <code>start:end:step</code> \
-(valor predeterminado: 1 para cada campo, máximo 10 archivos por comando). \
-Ejemplo: <code>/vd [items=1:3:1]</code>
+  - lang: idioma preferido del audio. Ejemplo: <code>/vd [lang=es]</code>
+  - items: elige qué elementos descargar de una lista con <code>inicio:fin:paso</code>. \
+De forma predeterminada se descarga el primero. El límite es de 10 archivos por comando. \
+Para descargar los tres primeros, usa <code>/vd [items=1:3:1]</code>
   - overwrite: vuelve a descargar y reemplaza el archivo en caché. \
 Ejemplo: <code>/vd [overwrite=true]</code>
-  - crop: descarga un fragmento con el formato <code>start-end</code>. \
-Admite <code>hh:mm:ss</code> (inicio predeterminado: 0, fin sin especificar). \
+  - crop: descarga un fragmento. Indica <code>inicio-fin</code> en formato <code>hh:mm:ss</code>. \
+Deja el final en blanco para descargar el resto. \
 Ejemplo: <code>/vd [crop=00:01:30-]</code>
 Para <code>/rv</code> y <code>/ra</code>:
-  - domains: sitios separados por <code>|</code>. Ejemplo: <code>/rv [domains=youtube.com|youtu.be]</code>
+  - domains: separa los dominios con <code>|</code>. Por ejemplo, <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Notas</b>
 - Escribe los argumentos entre corchetes y separados por comas: <code>[arg=value,arg2=value]</code>.
 - Todos los argumentos son opcionales.
 - El bot admite miles de sitios web.
 - El modo en línea admite <code>lang</code> y <code>overwrite</code>. Para usar <code>items</code>, envía un comando.
-- Añade <code>yv2t_bot=false</code> a un enlace para que el bot lo ignore.
-- Se descarga en la mejor calidad posible, con un límite de %{max_file_size_in_mb} MB.
+- Para que el bot ignore un enlace en un grupo, añade <code>yv2t_bot=false</code> a los parámetros del enlace.
+- La resolución de video predeterminada es de hasta 1080p. Cada archivo puede ocupar hasta %{max_file_size_in_mb} MB.
 - El bot es de código abierto: %{source_code}.\
 """
 
 [link_visibility]
-changed_to_visible = "El enlace ahora está <b>visible</b> en el texto del archivo"
-changed_to_hidden = "El enlace ahora está <b>oculto</b> en el texto del archivo"
+changed_to_visible = "El enlace de origen ahora está <b>visible</b> en la descripción."
+changed_to_hidden = "El enlace de origen ahora está <b>oculto</b> en la descripción."
 error = "No se pudo cambiar la visibilidad del enlace"
-private_only = "Usa este comando en el chat privado"
+private_only = "Usa este comando en un chat privado con el bot."
 
 [exclude_domain]
 already_in_list = "Este dominio ya está en la lista de exclusiones"
-limit_reached = "La lista de exclusiones está llena. El máximo es de 15 dominios."
+limit_reached = "Ya hay 15 dominios en la lista. Quita uno antes de añadir otro."
 not_in_list = "El dominio no está en la lista de exclusiones"
 add_error = "No se pudo excluir el dominio"
 remove_error = "No se pudo quitar el dominio de la lista"
 current_list_header = "Lista de exclusiones:"
 added_template = """
 Se añadió el dominio %{domain} a la lista de exclusiones.
-Los enlaces de este dominio no se descargarán en modo silencioso.
+Para descargar archivos de este dominio, usa un comando.
 Para quitar el dominio de la lista, usa <code>/rm_exclude_domain</code>.\
 """
 removed_template = """
@@ -87,8 +87,12 @@ body = """
 - Total de chats: %{chats_count}
 - Por tipo:
 %{chat_types}\
-- Descargas en 1, 7 y 30 días y en total: %{d1}/%{d7}/%{d30}/%{total}
-- Nodos:
+- Descargas
+  - Últimas 24 horas: %{d1}
+  - Últimos 7 días: %{d7}
+  - Últimos 30 días: %{d30}
+  - Total: %{total}
+- Servidores de descarga (tareas activas / capacidad)
 %{nodes}- Cola:
   - En espera: %{queue_waiting}
   - Pendientes de confirmación: %{queue_pending}
@@ -96,13 +100,13 @@ body = """
 %{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
-chat_type_private = "Privado"
-chat_type_group = "Grupo"
-chat_type_supergroup = "Supergrupo"
-chat_type_channel = "Canal"
+chat_type_private = "Chats privados"
+chat_type_group = "Grupos"
+chat_type_supergroup = "Supergrupos"
+chat_type_channel = "Canales"
 chat_type_unknown = "Desconocido"
-node_line = "%{name}. (%{active}/%{max})"
-node_unavailable = "%{name}. No disponible (carga desconocida)"
+node_line = "%{name} (%{active}/%{max})"
+node_unavailable = "%{name} — no disponible (carga desconocida)"
 queue_unavailable = "No disponible"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "No se pudieron obtener las estadísticas"
@@ -112,21 +116,21 @@ sending = "Enviando..."
 downloading = "Descargando..."
 downloading_playlist = "Descargando la lista de reproducción... %{current}/%{total}"
 media_progress = "Progreso de la descarga: %{progress}"
-error_downloading = "No se pudo completar la descarga :("
-error_downloading_some = "No se pudieron descargar algunos archivos :("
-download_retries = "Reintentos de descarga: %{count}"
-media_download_retries = "%{n}. %{url} (reintentos: %{count}):"
+error_downloading = "No se pudo completar la descarga."
+error_downloading_some = "No se pudieron descargar algunos archivos."
+download_retries = "Errores: %{count}"
+media_download_retries = "%{n}. %{url} (errores: %{count})"
 
 [download]
-upload_failed_resend = "No se volvió a intentar el envío. Vuelve a enviar el enlace una vez transcurrido el tiempo de espera que se indique."
-execution_unknown = "La descarga se detuvo o se desconoce su estado final. No se volverá a intentar automáticamente. Puedes enviar el enlace de nuevo."
+upload_failed_resend = "El bot no volverá a enviar el archivo automáticamente. Envía el enlace de nuevo una vez que pase el tiempo de espera, si lo hay."
+execution_unknown = "La descarga se interrumpió o se desconoce el resultado. El bot no lo intentará de nuevo por su cuenta. Puedes volver a enviar el enlace."
 error_queue = "No se pudo poner la descarga en cola. Inténtalo más tarde."
 preparing = "Preparando la descarga..."
 playlist_empty = "La lista de reproducción está vacía"
 no_media_found = "No se encontraron archivos multimedia"
-error_parse_range = "No se pudo interpretar el intervalo"
-error_parse_sections = "No se pudieron interpretar los tramos"
-error_get_info = "No se pudo obtener la información"
+error_parse_range = "El intervalo de la lista de reproducción no es válido. Revisa el argumento items."
+error_parse_sections = "El intervalo de tiempo no es válido. Revisa el argumento crop."
+error_get_info = "No se pudo obtener información sobre el enlace."
 error_get_media = "No se pudo obtener el archivo multimedia"
 error_send_media = "No se pudo enviar el archivo multimedia"
 error_send_message = "No se pudo enviar el mensaje"
@@ -135,60 +139,60 @@ error_download_playlist = "No se pudo descargar la lista de reproducción"
 error_edit_message = "No se pudo editar el mensaje"
 
 [shazam]
-no_audio = "Responde a un mensaje de voz, audio o video con /shazam, o envía uno con /shazam en el texto adjunto."
-too_large = "El audio es demasiado grande para identificarlo. Prueba con un fragmento corto."
+no_audio = "Responde con /shazam a un mensaje de voz, un audio, un video o una nota de video. También puedes enviar un archivo con /shazam en la descripción."
+too_large = "El archivo es demasiado grande. Prueba con un fragmento más corto."
 recognizing = "Identificando la canción..."
 no_match = "No se pudo identificar la canción. Prueba con un fragmento más claro o más largo."
-error = "No se pudo identificar el audio :("
+error = "No se pudo identificar la canción. Inténtalo más tarde."
 result = "<b>%{title}</b> — %{artist}"
 album = "%{album}"
 link = "<a href=\"%{url}\">Shazam</a>"
 
 [inline]
-no_name = "Sin nombre"
-download_auto = "Toca para descargar (automático)"
-download_video = "Toca para descargar el video"
-download_audio = "Toca para descargar el audio"
-download_photo = "Toca para descargar la foto"
+no_name = "Sin título"
+download_auto = "Descargar (detección automática)"
+download_video = "Descargar video"
+download_audio = "Descargar audio"
+download_photo = "Descargar foto"
 error_search_media = "No se pudo realizar la búsqueda"
 
 [bot_commands]
-format = "Preferencias de video o formato de un enlace"
-start = "Mostrar la ayuda"
+format = "Ajustar las preferencias de video o elegir un formato de descarga"
+start = "Abrir el menú principal"
 vd = "Descargar video"
 ad = "Descargar audio"
 rv = "Video al azar"
 ra = "Audio al azar"
-add_ed = "Excluir un dominio"
-rm_ed = "Volver a incluir un dominio"
-change_link_visibility = "Mostrar u ocultar el enlace"
+add_ed = "Desactivar las descargas automáticas de un dominio"
+rm_ed = "Reactivar las descargas automáticas de un dominio"
+change_link_visibility = "Mostrar u ocultar el enlace de origen"
 shazam = "Identificar una canción"
 stats = "Estadísticas"
 lang = "Cambiar de idioma"
 
 [lang]
-unknown = "Idioma desconocido: <code>%{lang}</code>. Idiomas disponibles: %{languages}."
+unknown = "Código de idioma desconocido: <code>%{lang}</code>. Códigos disponibles: %{languages}."
 changed = "Se cambió el idioma a <b>%{lang}</b>."
 error = "No se pudo cambiar el idioma"
 name = "Español"
 
 [menu]
 main = """
-Envíame un enlace y lo descargaré.
+Envíame un enlace para descargar un video, un audio o una foto.
 
 Elige una opción:\
 """
 settings = "<b>Ajustes</b>"
-group_settings = "<b>Ajustes</b>\nEl idioma, el formato de video y los enlaces en los textos de los archivos son ajustes personales. Los dominios excluidos se aplican a todo el chat."
+group_settings = "<b>Ajustes</b>\nEl idioma, el formato de video y la visibilidad del enlace son ajustes personales. La lista de exclusiones se aplica a todo el chat."
 language = "<b>Idioma</b>"
 help = "<b>Ayuda</b>"
 domains = """
 <b>Dominios excluidos</b> (%{count}/%{limit})
-Los enlaces de estos dominios solo se descargan si usas un comando.\
+Para descargar archivos de estos dominios, usa un comando.\
 """
 domain = "El dominio %{domain} está excluido."
 domain_delete = "¿Quitar %{domain} de la lista de exclusiones?"
-domain_add = "Envía el dominio o un enlace que quieras excluir."
+domain_add = "Envía el dominio que quieres excluir o un enlace de ese dominio."
 domain_invalid = "No se encontró ningún dominio en este mensaje"
 domain_added = "Se excluyó el dominio %{domain}"
 domain_removed = "Se quitó el dominio de la lista"
@@ -204,7 +208,7 @@ btn_source = "💻 Código fuente"
 btn_back = "◀️ Volver"
 btn_cancel = "❌ Cancelar"
 btn_refresh = "🔄 Actualizar"
-btn_link_visibility = "🔗 Enlace en el texto adjunto"
+btn_link_visibility = "🔗 Enlace en la descripción"
 btn_video_format = "🎞 Formato de video"
 btn_domains = "🚫 Dominios excluidos"
 btn_add = "➕ Añadir"
@@ -220,23 +224,23 @@ group_choose_format = "Elige un formato. El archivo se enviará al grupo."
 choose_format = "Elige un formato de descarga."
 audio_output = "El audio se envía en formato M4A."
 confirm = "Descargar"
-choice_changed = "Confirma el formato seleccionado."
+choice_changed = "El formato ha cambiado. Revisa tu selección y vuelve a pulsar «Descargar»."
 video = "Video"
 audio = "Audio"
-best = "El mejor disponible"
+best = "Mejor calidad"
 previous = "Anterior"
 next = "Siguiente"
-expired = "Esta selección caducó o ya se usó. Envía /format de nuevo."
+expired = "Este menú ya no está activo. Vuelve a enviar /format con el enlace."
 unavailable = "No hay formatos de video ni de audio disponibles para este enlace."
 error = "No se pudieron obtener los formatos."
-single_item = "Puedes elegir el formato de un elemento a la vez. Elimina el argumento items."
-usage = "Envía /format con un enlace o responde a un mensaje que lo contenga."
+single_item = "Solo puedes elegir el formato de un archivo a la vez. Quita el argumento items."
+usage = "Envía /format junto con un enlace o en respuesta a un mensaje que lo contenga."
 selected_unavailable = "El formato elegido ya no está disponible. Envía /format de nuevo."
 
 [format.preferences]
-title = "Preferencias de formato de video"
-description = "Tus preferencias se guardan al instante. El bot intenta aplicarlas al descargar videos y usa un formato disponible si no encuentra uno que coincida."
-resolution = "Límite de resolución preferido"
+title = "Preferencias de video"
+description = "Los cambios se guardan al instante. Si ningún formato coincide con todas tus preferencias, el bot elige el que más se ajuste."
+resolution = "Resolución preferida"
 codec = "Códec de video"
 container = "Formato de archivo"
 automatic = "Automático"
