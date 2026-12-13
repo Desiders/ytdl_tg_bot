@@ -9,7 +9,7 @@ use tracing::{error, info, instrument};
 use url::Url;
 
 use crate::{
-    entities::{ChatConfig, Params},
+    entities::{ChatConfig, MediaOptions, Params},
     handlers_utils::progress,
     interactors::{
         enqueue_download::{EnqueueCommandDownload, EnqueueCommandInput},
@@ -221,6 +221,7 @@ where
         if let Err(err) = self
             .enqueue_download
             .execute(EnqueueCommandInput {
+                media_options: MediaOptions::default(),
                 media_type: MediaType::Audio,
                 chat_id,
                 message_id: reply_to_message_id,

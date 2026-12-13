@@ -31,7 +31,10 @@ use crate::{
     interactors::{audio, auto, chosen_inline, format, menu::Fsm, photo, post, video, Interactor as _},
     services::{
         download::media::DownloadMediaErrorKind,
-        messenger::{telegram::TelegramMessenger, MessengerError},
+        messenger::{
+            telegram::{TelegramMessenger, MEDIA_OPTIONS},
+            MessengerError,
+        },
         node_router::NodeRouter,
         queue::{QueuedJob, RedisJobQueue},
     },
@@ -302,7 +305,13 @@ async fn finish(
 
 async fn run_job(container: Container, job: &DownloadJob, current_message: &watch::Sender<Option<(i64, i64)>>) -> Result<(), JobError> {
     let child = container.enter().with_scope(Request).build()?;
-    let result = Box::pin(run_in_scope(&child, job, current_message)).await;
+    let mut options = job.media_options;
+    if job.params.0.contains_key("crop") {
+        options.start_timestamp = None;
+    }
+    let result = MEDIA_OPTIONS
+        .scope(options, Box::pin(run_in_scope(&child, job, current_message)))
+        .await;
     // Clear the acknowledgment reaction once processing is done, on success or failure alike (the
     // handler only enqueued). No-op for inline jobs and links the reaction middleware ignored.
     if let JobTarget::Command { chat_id, message_id } = &job.target {

@@ -49,12 +49,15 @@ Untuk <code>/rv</code> dan <code>/ra</code>:
   - domains: pisahkan domain sumber dengan <code>|</code>. Contoh: <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Catatan</b>
+- Kutip tautan yang diinginkan saat membalas dengan <code>/vd</code> atau <code>/ad</code>. Jika tidak ada tautan dalam kutipan, bot memakai tautan pertama.
+- Dengan <code>?t=125</code> video lengkap diputar mulai dari 2:05.
+- Jika tautan ditandai sebagai spoiler, bot juga menyembunyikan foto, video, atau album.
 - Tulis argumen di dalam kurung siku dan pisahkan dengan koma: <code>[arg=value,arg2=value]</code>.
 - Semua argumen bersifat opsional.
 - Bot mendukung ribuan situs web.
 - Mode inline mendukung <code>lang</code> dan <code>overwrite</code>. Untuk menggunakan <code>items</code>, kirim perintah.
 - Agar bot mengabaikan tautan di grup, tambahkan <code>yv2t_bot=false</code> ke parameter tautan.
-- Secara default, bot mengunduh video hingga 1080p. Ukuran maksimal tiap file adalah %{max_file_size_in_mb} MB.
+- Secara default, bot mengutamakan 1080p. Jika hanya ada resolusi yang lebih tinggi, bot akan memilih salah satunya. Ukuran maksimal tiap file adalah %{max_file_size_in_mb} MB.
 - Bot ini bersifat open source. Lihat %{source_code}.\
 """
 

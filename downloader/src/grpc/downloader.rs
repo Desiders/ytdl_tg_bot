@@ -219,7 +219,7 @@ impl DownloaderService {
                             || preferences.container() != VideoContainer::Unspecified) =>
                 {
                     if preferences.max_height == Some(0) {
-                        return Err(Status::invalid_argument("Video resolution limit must be positive"));
+                        return Err(Status::invalid_argument("Preferred video resolution must be positive"));
                     }
                     FormatSelection::PreferredVideo(preferences)
                 }
@@ -486,10 +486,6 @@ async fn stream_download(
     let url = parse_url(&request.url)?;
     let section = parse_section(request.section);
     let effective_max_file_size = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
-    let max_height = request
-        .exact_format
-        .is_none()
-        .then(|| ytdl::video_height_limit(request.max_video_height.filter(|_| request.media_type == "video")));
     let host = url.host();
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
@@ -526,11 +522,7 @@ async fn stream_download(
     } else {
         (serde_json::from_str(&raw_info_json).map_err(invalid_info)?, None, None)
     };
-    if let Some(max_height) = max_height {
-        if media_with_format.vcodec.as_deref() != Some("none") {
-            check_video_height(media_with_format.height, max_height)?;
-        }
-    } else {
+    if request.exact_format.is_some() {
         let expected_host = url.host_str().map(|host| host.trim_start_matches("www."));
         let actual_host = media_with_format.webpage_url.host_str().map(|host| host.trim_start_matches("www."));
         if expected_host != actual_host {
@@ -543,15 +535,6 @@ async fn stream_download(
             .direct_url
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("Direct-fetch media is missing its URL"))?;
-        if let Some(max_height) =
-            max_height.filter(|_| media_with_format.height.is_none() && media_with_format.vcodec.as_deref() != Some("none"))
-        {
-            let source = probe_video(Path::new(direct_url.as_str()), FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
-            let height = source
-                .height
-                .ok_or_else(|| Status::failed_precondition("Could not determine video resolution"))?;
-            check_video_height(Some(height), max_height)?;
-        }
         if request.media_type == "audio" {
             return stream_direct_audio(
                 &media,
@@ -713,12 +696,6 @@ async fn stream_download(
         if probe_dimensions {
             width = probed.width.or(width);
             height = probed.height.or(height);
-            if height.is_none() {
-                return Err(Status::failed_precondition("Could not determine video resolution"));
-            }
-            if let Some(max_height) = max_height {
-                check_video_height(height, max_height)?;
-            }
         }
     }
 
@@ -746,13 +723,6 @@ async fn stream_download(
 
     stream_media_to_client(&url, &media_file_path, file_size, &tx).await?;
     drop(temp_dir);
-    Ok(())
-}
-
-fn check_video_height(height: Option<i64>, max_height: i64) -> Result<(), Status> {
-    if height.is_some_and(|height| height > max_height) {
-        return Err(Status::failed_precondition(format!("Video resolution exceeds {max_height}p")));
-    }
     Ok(())
 }
 
@@ -2394,7 +2364,60 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
     }
 
     #[tokio::test]
-    async fn high_resolution_requires_a_video_preference_or_an_exact_selection() {
+    async fn direct_album_video_keeps_its_dimensions_above_the_preference() {
+        use crate::entities::MediaWithFormat;
+        use tempfile::tempdir;
+        use tokio::process::Command;
+        use tokio_stream::StreamExt as _;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("portrait.mp4");
+        let status = Command::new(super::FFMPEG_PATH)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=1440x2560:rate=1",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+
+        let service = test_service("exit 1", 1);
+        let mut request = download_request();
+        let item = MediaWithFormat::direct(
+            "synthetic_album_1".into(),
+            &Url::parse(&request.get_ref().url).unwrap(),
+            Url::from_file_path(path).unwrap(),
+            "mp4",
+        );
+        request.get_mut().max_video_height = Some(720);
+        request.get_mut().format_id.clone_from(&item.format_id);
+        request.get_mut().raw_info_json = serde_json::to_string(&item).unwrap();
+        let mut stream = service.download_media_inner(request).unwrap().into_inner();
+        let mut dimensions = None;
+        let mut complete = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk.unwrap().payload {
+                Some(Payload::Meta(meta)) => dimensions = Some((meta.width, meta.height)),
+                Some(Payload::Complete(true)) => complete = true,
+                _ => {}
+            }
+        }
+        assert_eq!(dimensions, Some((Some(1440), Some(2560))));
+        assert!(complete);
+    }
+
+    #[tokio::test]
+    async fn high_resolution_formats_work_as_fallbacks_and_exact_selections() {
         use proto::downloader::{downloader_server::Downloader as _, ListMediaFormatsRequest};
         use tokio_stream::StreamExt as _;
         use tonic::Request;
@@ -2451,28 +2474,14 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         assert_eq!(video.vcodec.as_deref(), Some("av01.0.12M.08"));
         assert_eq!(audio.acodec.as_deref(), Some("aac"));
 
-        for (media_type, max_video_height, expected_limit) in
-            [("video", None, 1080), ("video", Some(1440), 1440), ("audio", Some(2160), 1080)]
-        {
-            let mut request = download_request();
-            request.get_mut().format_id.clone_from(&video.format_id);
-            request.get_mut().raw_info_json = source.to_string();
-            request.get_mut().media_type = media_type.to_owned();
-            request.get_mut().max_video_height = max_video_height;
-            let mut stream = service.download_media_inner(request).unwrap().into_inner();
-            let error = stream.next().await.unwrap().unwrap_err();
-            assert_eq!(error.code(), Code::FailedPrecondition);
-            assert_eq!(error.message(), format!("Video resolution exceeds {expected_limit}p"));
-        }
-
-        for (format_id, protocol) in [("video+audio", None), ("progressive", Some("https"))] {
+        for (format_id, protocol, preferred_height) in [("video+audio", None, None), ("progressive", Some("https"), Some(720))] {
             let mut source = source.clone();
             source["format_id"] = format_id.into();
             source["protocol"] = serde_json::json!(protocol);
             let mut request = download_request();
             request.get_mut().format_id = format_id.into();
             request.get_mut().raw_info_json = source.to_string();
-            request.get_mut().max_video_height = Some(2160);
+            request.get_mut().max_video_height = preferred_height;
             let mut stream = service.download_media_inner(request).unwrap().into_inner();
             assert!(matches!(
                 stream.next().await.unwrap().unwrap().payload,

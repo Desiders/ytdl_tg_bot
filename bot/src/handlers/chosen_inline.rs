@@ -1,5 +1,5 @@
 use crate::{
-    entities::{ChatConfig, OwnChatConfig, Params},
+    entities::{ChatConfig, MediaOptions, OwnChatConfig, Params},
     interactors::{enqueue_download, Interactor as _},
     services::messenger::MessengerPort,
     value_objects::{video_preferences::VideoPreferences, MediaType},
@@ -18,6 +18,7 @@ use url::Url;
 pub async fn download_auto<Messenger>(
     params: Params,
     url_option: Option<Extension<Url>>,
+    media_options: Option<Extension<MediaOptions>>,
     Extension(chat_cfg): Extension<ChatConfig>,
     Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     ChosenInlineResult {
@@ -38,6 +39,7 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
+            media_options: media_options.map(|options| options.0).unwrap_or_default(),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -54,6 +56,7 @@ where
 pub async fn download_video<Messenger>(
     params: Params,
     url_option: Option<Extension<Url>>,
+    media_options: Option<Extension<MediaOptions>>,
     Extension(chat_cfg): Extension<ChatConfig>,
     Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     ChosenInlineResult {
@@ -74,6 +77,7 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
+            media_options: media_options.map(|options| options.0).unwrap_or_default(),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -90,6 +94,7 @@ where
 pub async fn download_audio<Messenger>(
     params: Params,
     url_option: Option<Extension<Url>>,
+    media_options: Option<Extension<MediaOptions>>,
     Extension(chat_cfg): Extension<ChatConfig>,
     Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     ChosenInlineResult {
@@ -110,6 +115,7 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
+            media_options: media_options.map(|options| options.0).unwrap_or_default(),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),

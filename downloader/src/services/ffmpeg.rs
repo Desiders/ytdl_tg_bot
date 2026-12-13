@@ -107,6 +107,8 @@ pub async fn remux_copy(url: &str, output_file_path: &Path, executable_path: &st
         "error",
         "-i",
         url,
+        "-map_metadata",
+        "0",
         "-c",
         "copy",
         "-movflags",
@@ -210,7 +212,7 @@ pub async fn extract_audio(
     timeout: u64,
 ) -> Result<(), ConvertErrorKind> {
     let output_file_path = output_file_path.to_string_lossy();
-    let mut args = vec!["-y", "-hide_banner", "-loglevel", "error", "-i", url, "-vn"];
+    let mut args = vec!["-y", "-hide_banner", "-loglevel", "error", "-i", url, "-vn", "-map_metadata", "0"];
     let start = section.and_then(|section| section.start).map(|start| start.to_string());
     let end = section.and_then(|section| section.end).map(|end| end.to_string());
     if let Some(start) = start.as_deref() {
@@ -253,5 +255,57 @@ async fn run_ffmpeg(args: &[&str], executable_path: &str, timeout: u64) -> Resul
         }
         Ok(Err(err)) => Err(err.into()),
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "Ffmpeg timed out").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn direct_video_and_audio_keep_the_source_creation_time() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source.mp4");
+        let video = dir.path().join("video.mp4");
+        let audio = dir.path().join("audio.m4a");
+        let ffmpeg = "/usr/bin/ffmpeg";
+        run_ffmpeg(
+            &[
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=16x16:rate=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg4",
+                "-metadata",
+                "creation_time=2020-03-04T05:06:07Z",
+                source.to_str().unwrap(),
+            ],
+            ffmpeg,
+            10,
+        )
+        .await
+        .unwrap();
+        remux_copy(source.to_str().unwrap(), &video, ffmpeg, 10).await.unwrap();
+        extract_audio(source.to_str().unwrap(), None, &audio, ffmpeg, 10).await.unwrap();
+        for path in [video, audio] {
+            let probe = Command::new("/usr/bin/ffprobe")
+                .args(["-v", "error", "-show_entries", "format_tags=creation_time"])
+                .arg(path)
+                .output()
+                .await
+                .unwrap();
+            assert!(probe.status.success());
+            assert!(String::from_utf8_lossy(&probe.stdout).contains("creation_time=2020-03-04T05:06:07"));
+        }
     }
 }

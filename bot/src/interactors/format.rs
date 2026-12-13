@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     database::TxManager,
-    entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, Params},
+    entities::{language::Language, CachedMedia, CachedMediaFormat, ChatConfig, DownloadJob, JobTarget, MediaOptions, Params},
     errors::ErrorKind,
     handlers_utils::progress,
     interactors::{menu::Fsm, Interactor},
@@ -212,6 +212,7 @@ async fn send_rich_menu(
 pub struct OpenInput<'a> {
     pub access: MenuAccessInput<'a>,
     pub message_id: i64,
+    pub media_options: MediaOptions,
     pub url: Option<&'a Url>,
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
@@ -254,7 +255,7 @@ where
         let Some(url) = url else {
             return Ok(());
         };
-        let job = DownloadJob::new(
+        let mut job = DownloadJob::new(
             MediaType::Video,
             Some(url.clone()),
             input.params.clone(),
@@ -265,6 +266,7 @@ where
                 message_id: input.message_id,
             },
         );
+        job.media_options = input.media_options;
         self.show(job, target, input.fsm, input.params.get_bool("overwrite")).await
     }
 }
@@ -297,7 +299,7 @@ where
             };
             target
         };
-        let job = DownloadJob::new(
+        let mut refreshed = DownloadJob::new(
             MediaType::Video,
             job.url.clone(),
             job.params.clone(),
@@ -305,7 +307,8 @@ where
             job.link_is_visible,
             job.target.clone(),
         );
-        self.show(job, target, fsm, true).await
+        refreshed.media_options = job.media_options;
+        self.show(refreshed, target, fsm, true).await
     }
 
     async fn show(&self, job: DownloadJob, target: MenuMessage, fsm: &Fsm, overwrite: bool) -> Result<(), HandlerError> {

@@ -1,4 +1,5 @@
 use crate::{
+    entities::MediaOptions,
     interactors::{enqueue_download, Interactor as _},
     locale::Locale,
     services::messenger::MessengerPort,
@@ -17,6 +18,7 @@ use url::Url;
 pub async fn download<Messenger>(
     update: UpdateGuestMessage,
     Extension(url): Extension<Url>,
+    Extension(media_options): Extension<MediaOptions>,
     Inject(interactor): Inject<enqueue_download::EnqueueGuestDownload<Messenger>>,
 ) -> HandlerResult
 where
@@ -30,6 +32,7 @@ where
     interactor
         .execute(enqueue_download::EnqueueGuestInput {
             query_id,
+            media_options,
             url: &url,
             locale,
         })

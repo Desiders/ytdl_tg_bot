@@ -134,7 +134,7 @@ message DownloadRequest {
   uint64 max_file_size = 7;
   // Resolves the selected format from fresh source metadata instead of using raw_info_json.
   ExactFormat exact_format = 8;
-  // Raises the ordinary video height limit, up to 2160p.
+  // Compatibility hint for older nodes. New nodes apply preferences in GetMediaInfo only.
   optional uint32 max_video_height = 9;
   // Request numeric yt-dlp progress fields as JSON instead of its English display string.
   bool structured_progress = 10;

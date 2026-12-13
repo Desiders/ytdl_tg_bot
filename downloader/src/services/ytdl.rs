@@ -63,10 +63,10 @@ impl FormatStrategy {
             Self::VideoAndAudio => &[
                 "bv*[height<=?{max_height}]+ba",
                 "b[height<=?{max_height}]",
-                // Known heights already have their own fallbacks. `<=?0` includes videos with no reported height.
-                "w[height<=?{max_height}]/wv[height<=?0]+ba",
+                // Keep a full-size source available even when every rendition is above the preference.
+                "w/wv+ba/wv",
             ],
-            Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]"],
+            Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]/w"],
         }
     }
 
@@ -367,14 +367,7 @@ fn build_formats_string(
         }
     }
 
-    // Keep the ordinary fallback for sources with no format within a lower preferred resolution.
-    let max_height = heights
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(MAX_DEFAULT_VIDEO_HEIGHT)
-        .max(MAX_DEFAULT_VIDEO_HEIGHT)
-        .to_string();
+    let max_height = heights.iter().copied().max().unwrap_or(MAX_DEFAULT_VIDEO_HEIGHT).to_string();
     formats.extend(fallbacks.iter().map(|fallback| fallback.replace("{max_height}", &max_height)));
 
     formats.join(",")
@@ -406,10 +399,6 @@ fn preferred_video_height(preferred_height: Option<u32>) -> i64 {
     preferred_height
         .map_or(MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
         .min(MAX_PREFERRED_VIDEO_HEIGHT)
-}
-
-pub fn video_height_limit(preferred_height: Option<u32>) -> i64 {
-    preferred_video_height(preferred_height).max(MAX_DEFAULT_VIDEO_HEIGHT)
 }
 
 fn preferred_video_format_args(preferences: &VideoPreferences, audio_language: &Language) -> (String, String) {
@@ -445,9 +434,7 @@ fn sort_preferred_video_formats(playlist: &mut Playlist, preferences: &VideoPref
     let codec = preferences.codec();
     let container = preferences.container();
     let preferred_height = preferred_video_height(preferences.max_height);
-    let max_height = video_height_limit(preferences.max_height);
     for (_, formats) in &mut playlist.inner {
-        formats.retain(|(format, _)| format.height.is_none_or(|height| height <= max_height));
         formats.sort_by_key(|(format, _)| {
             let vcodec = format.vcodec.as_deref().unwrap_or_default();
             let matches_codec = match codec {
@@ -468,8 +455,9 @@ fn sort_preferred_video_formats(playlist: &mut Playlist, preferences: &VideoPref
             };
             let compatible_container = container != VideoContainer::Unspecified && matches!(format.ext.as_str(), "mp4" | "webm");
             Reverse((
-                format.height.is_some_and(|height| height <= preferred_height),
-                format.height,
+                // First take the highest match at or below the preference, then the smallest larger source.
+                format.height.filter(|height| *height <= preferred_height),
+                format.height.map(Reverse),
                 matches_codec,
                 matches_container,
                 compatible_container,
@@ -696,9 +684,15 @@ pub async fn download_media(
         &format_id,
     ];
 
+    // FFmpeg drops creation_time on an implicit metadata copy. Keep the source
+    // container's tag through each remux without guessing from the upload date.
+    args.extend(["--postprocessor-args", "Metadata+ffmpeg_o:-map_metadata 0"]);
     if let Some(audio_ext) = audio_ext {
+        args.extend(["--postprocessor-args", "ExtractAudio+ffmpeg_o:-map_metadata 0"]);
         args.push("--extract-audio");
         args.extend(["--audio-format", audio_ext]);
+    } else if !loop_video {
+        args.extend(["--postprocessor-args", "Merger+ffmpeg_o:-map_metadata 0"]);
     }
 
     args.push("--extractor-args");
@@ -1230,7 +1224,7 @@ mod tests {
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1250,7 +1244,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba[language^=ru]/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1263,7 +1257,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1278,7 +1272,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba,ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba,ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1294,7 +1288,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1310,7 +1304,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1324,16 +1318,16 @@ mod tests {
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
             bv[vcodec!=none][vcodec!*=av01][height<=480]+ba/b[vcodec!*=av01][height<=480],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
     #[test]
-    fn preferred_video_selectors_include_higher_tiers_only_with_opt_in() {
-        for (preferred_height, ceiling) in [
+    fn preferred_video_selectors_keep_an_unrestricted_fallback() {
+        for (preferred_height, target) in [
             (None, 1080),
-            (Some(360), 1080),
-            (Some(720), 1080),
+            (Some(360), 360),
+            (Some(720), 720),
             (Some(1440), 1440),
             (Some(2160), 2160),
             (Some(4320), 2160),
@@ -1346,13 +1340,14 @@ mod tests {
                 },
                 &Language::default(),
             );
-            assert!(selector.contains(&format!("bv*[height<=?{ceiling}]+ba")));
+            assert!(selector.contains(&format!("bv*[height<=?{target}]+ba")));
+            assert!(selector.ends_with(",w/wv+ba/wv"));
             assert!(selector.contains("[vcodec!*=av01]"));
             if let Some(height) = preferred_height {
                 assert!(selector.contains(&format!("[height<={}]", height.min(2160))));
             }
-            assert_eq!(selector.contains("[height<=1440]"), ceiling >= 1440);
-            assert_eq!(selector.contains("[height<=2160]"), ceiling >= 2160);
+            assert_eq!(selector.contains("[height<=1440]"), target >= 1440);
+            assert_eq!(selector.contains("[height<=2160]"), target >= 2160);
             assert!(!selector.contains("[height<=4320]"));
             assert_eq!(
                 selector.contains("[height<=1080]"),
@@ -1403,7 +1398,9 @@ mod tests {
     fn preferred_video_ranks_height_before_codec_and_output_container() {
         let rows = [
             ("lower", 480, "vp09.02", "webm"),
+            ("high", 2160, "vp09.02", "webm"),
             ("above-preference", 1080, "vp09.02", "webm"),
+            ("higher", 1440, "vp09.02", "webm"),
             ("other-codec", 720, "vp8", "webm"),
             ("mixed-container", 720, "vp9", "mkv"),
             ("other-container", 720, "vp9", "mp4"),
@@ -1452,7 +1449,9 @@ mod tests {
                 "other-mov",
                 "hevc-mov",
                 "lower",
-                "above-preference"
+                "above-preference",
+                "higher",
+                "high"
             ]
         );
 

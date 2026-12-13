@@ -10,7 +10,7 @@ use url::Url;
 use super::menu::{callback_access_input, message_access_input};
 
 use crate::{
-    entities::{OwnChatConfig, Params},
+    entities::{MediaOptions, OwnChatConfig, Params},
     interactors::{
         format::{self, preferences},
         menu::Fsm,
@@ -25,6 +25,7 @@ pub async fn open<Messenger>(
     message: Message,
     params: Params,
     url: Option<Extension<Url>>,
+    media_options: Option<Extension<MediaOptions>>,
     Extension(OwnChatConfig(chat_cfg)): Extension<OwnChatConfig>,
     fsm: Fsm,
     Inject(interactor): Inject<format::Open<Messenger>>,
@@ -40,6 +41,7 @@ where
             access: message_access_input(&message),
             message_id: message.message_id(),
             url: url.as_ref().map(|url| &url.0),
+            media_options: media_options.map(|options| options.0).unwrap_or_default(),
             params: &params,
             chat_cfg: &chat_cfg,
             fsm: &fsm,

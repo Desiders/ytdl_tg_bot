@@ -49,12 +49,15 @@ Dùng với <code>/rv</code> và <code>/ra</code>:
   - domains: phân tách các tên miền nguồn bằng <code>|</code>. Ví dụ: <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Lưu ý</b>
+- Trích dẫn liên kết bạn muốn khi trả lời bằng <code>/vd</code> hoặc <code>/ad</code>. Nếu không có liên kết trong trích dẫn, bot sẽ dùng liên kết đầu tiên.
+- Với <code>?t=125</code>, video đầy đủ sẽ phát từ 2:05.
+- Nếu bạn ẩn liên kết bằng tính năng spoiler, bot cũng sẽ ẩn ảnh, video hoặc album.
 - Đặt các tham số trong ngoặc vuông và phân tách bằng dấu phẩy: <code>[arg=value,arg2=value]</code>.
 - Bạn có thể bỏ qua tất cả các tham số.
 - Bot hỗ trợ hàng nghìn trang web.
 - Chế độ nội tuyến hỗ trợ <code>lang</code> và <code>overwrite</code>. Để dùng <code>items</code>, hãy gửi lệnh.
 - Để bot bỏ qua một liên kết trong nhóm, thêm <code>yv2t_bot=false</code> vào phần tham số của liên kết.
-- Theo mặc định, bot tải video có độ phân giải tối đa 1080p. Mỗi tệp có dung lượng tối đa %{max_file_size_in_mb} MB.
+- Theo mặc định, bot ưu tiên 1080p. Nếu chỉ có các độ phân giải cao hơn, bot sẽ chọn một trong số đó. Mỗi tệp có dung lượng tối đa %{max_file_size_in_mb} MB.
 - Bot này có mã nguồn mở: %{source_code}.\
 """
 

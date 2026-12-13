@@ -1,6 +1,6 @@
 use crate::{
     config::TimeoutsConfig,
-    entities::{MediaByteStream, MediaForUpload},
+    entities::{MediaByteStream, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
@@ -58,6 +58,16 @@ use super::{
     SendMenuRequest, SendRichMenuRequest, SendTextRequest, SentMessage, TextFormat, UploadAudioRequest, UploadPhotoRequest,
     UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest, UploadedMedia,
 };
+
+// All sends and edits for a download run in the worker's task. The messenger
+// itself is shared across jobs, and non-download requests use default options.
+tokio::task_local! {
+    pub(crate) static MEDIA_OPTIONS: MediaOptions;
+}
+
+fn media_options() -> MediaOptions {
+    MEDIA_OPTIONS.try_with(|options| *options).unwrap_or_default()
+}
 
 #[derive(Clone)]
 pub struct TelegramMessenger {
@@ -416,12 +426,18 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_label,
         } = request;
+        let options = media_options();
+        let start_timestamp = options
+            .start_timestamp
+            .filter(|&start| duration.is_none_or(|length| length <= 0 || start < length));
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
         let caption = upload_caption(target, None, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
+                .has_spoiler_option(options.has_spoiler.then_some(true))
+                .start_timestamp_option(start_timestamp)
                 .width_option(width)
                 .height_option(height)
                 .supports_streaming(true)
@@ -432,6 +448,8 @@ impl MessengerPort for TelegramMessenger {
             self.edit_upload(chat_id, message_id, media.into(), deadline).await?
         } else {
             let method = methods::SendVideo::new(video)
+                .has_spoiler_option(options.has_spoiler.then_some(true))
+                .start_timestamp_option(start_timestamp)
                 .chat_id(target.chat_id())
                 .disable_notification(true)
                 .reply_parameters_option(upload_reply_parameters(target))
@@ -541,6 +559,8 @@ impl MessengerPort for TelegramMessenger {
         let message = with_retries(
             self,
             methods::SendVideo::new(InputFile::id(request.remote_id))
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
+                .start_timestamp_option(media_options().start_timestamp)
                 .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
@@ -596,6 +616,7 @@ impl MessengerPort for TelegramMessenger {
         let message = with_retries(
             self,
             methods::SendPhoto::new(InputFile::id(request.remote_id))
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
                 .chat_id(request.chat_id)
                 .reply_parameters_option(
                     request
@@ -622,6 +643,8 @@ impl MessengerPort for TelegramMessenger {
     async fn edit_video_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         let method = methods::EditMessageMedia::new(
             InputMediaVideo::new(InputFile::id(request.remote_id))
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
+                .start_timestamp_option(media_options().start_timestamp)
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
@@ -661,6 +684,7 @@ impl MessengerPort for TelegramMessenger {
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
         let method = methods::EditMessageMedia::new(
             InputMediaPhoto::new(InputFile::id(request.remote_id))
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
                 .caption_option(caption_with_link(
                     request.caption,
                     request.description,
@@ -717,10 +741,12 @@ impl MessengerPort for TelegramMessenger {
                     let file = InputFile::id(item.file_id.clone());
                     match item.media_type {
                         MediaType::Photo => InputMediaPhoto::new(file)
+                            .has_spoiler_option(media_options().has_spoiler.then_some(true))
                             .caption_option(caption)
                             .parse_mode(ParseMode::HTML)
                             .into(),
                         MediaType::Video => InputMediaVideo::new(file)
+                            .has_spoiler_option(media_options().has_spoiler.then_some(true))
                             .caption_option(caption)
                             .parse_mode(ParseMode::HTML)
                             .into(),
@@ -750,10 +776,14 @@ impl TelegramMessenger {
         deadline: Instant,
     ) -> Result<Message, MessengerError> {
         if let UploadTarget::Edit { chat_id, message_id } = target {
-            let media = InputMediaPhoto::new(photo).caption_option(caption).parse_mode(ParseMode::HTML);
+            let media = InputMediaPhoto::new(photo)
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
+                .caption_option(caption)
+                .parse_mode(ParseMode::HTML);
             self.edit_upload(chat_id, message_id, media.into(), deadline).await
         } else {
             let method = methods::SendPhoto::new(photo)
+                .has_spoiler_option(media_options().has_spoiler.then_some(true))
                 .chat_id(target.chat_id())
                 .disable_notification(true)
                 .reply_parameters_option(upload_reply_parameters(target))
@@ -1365,15 +1395,21 @@ mod rate_limit_tests {
             webpage_url: Some(Url::parse("https://example.test/post").unwrap()),
             description: Some("Synthetic <caption>".into()),
         });
-        let sent = messenger
-            .send_media_group(SendMediaGroupRequest {
-                shared_caption: true,
-                chat_id: 1,
-                reply_to_message_id: Some(7),
-                items: &items,
-                link_label: Some("Link"),
-                caption: None,
-            })
+        let sent = MEDIA_OPTIONS
+            .scope(
+                MediaOptions {
+                    has_spoiler: true,
+                    start_timestamp: Some(4),
+                },
+                messenger.send_media_group(SendMediaGroupRequest {
+                    shared_caption: true,
+                    chat_id: 1,
+                    reply_to_message_id: Some(7),
+                    items: &items,
+                    link_label: Some("Link"),
+                    caption: None,
+                }),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -1382,6 +1418,9 @@ mod rate_limit_tests {
         assert!(request.contains("/sendMediaGroup "));
         let media = request.split_once("name=\"media\"\r\n\r\n").unwrap().1;
         let media: serde_json::Value = serde_json::from_str(media.split_once("\r\n--").unwrap().0).unwrap();
+        assert_eq!(media[0]["has_spoiler"], true);
+        assert_eq!(media[1]["has_spoiler"], true);
+        assert!(media[0].get("start_timestamp").is_none());
         assert_eq!(media[0]["type"], "video");
         assert_eq!(media[0]["media"], "file-1");
         assert!(media[0]["caption"]
@@ -1495,37 +1534,81 @@ mod rate_limit_tests {
         let server = reply_once("200 OK", &response.to_string()).await;
         let temp_dir = TempDir::new().unwrap();
         let url = Url::parse("https://example.test/video").unwrap();
-        let uploaded = test_messenger(server.address, &fixture)
-            .upload_video(UploadVideoRequest {
-                target: UploadTarget::Edit {
-                    chat_id: 321,
-                    message_id: 7,
+        let uploaded = MEDIA_OPTIONS
+            .scope(
+                MediaOptions {
+                    has_spoiler: true,
+                    start_timestamp: Some(4),
                 },
-                media_for_upload: MediaForUpload {
-                    path: temp_dir.path().join("media.mp4"),
-                    thumb_stream: Some(MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic thumbnail"))]))),
-                    temp_dir,
-                    stream: MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic media"))])),
-                    deadline: Instant::now() + Duration::from_secs(10),
-                },
-                name: "Synthetic video",
-                width: Some(640),
-                height: Some(360),
-                duration: Some(8),
-                description: Some("**Description**"),
-                webpage_url: &url,
-                link_label: None,
-            })
+                test_messenger(server.address, &fixture).upload_video(UploadVideoRequest {
+                    target: UploadTarget::Edit {
+                        chat_id: 321,
+                        message_id: 7,
+                    },
+                    media_for_upload: MediaForUpload {
+                        path: temp_dir.path().join("media.mp4"),
+                        thumb_stream: Some(MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic thumbnail"))]))),
+                        temp_dir,
+                        stream: MediaByteStream::new(stream::iter([Ok(Bytes::from_static(b"synthetic media"))])),
+                        deadline: Instant::now() + Duration::from_secs(10),
+                    },
+                    name: "Synthetic video",
+                    width: Some(640),
+                    height: Some(360),
+                    duration: Some(8),
+                    description: Some("**Description**"),
+                    webpage_url: &url,
+                    link_label: None,
+                }),
+            )
             .await
             .unwrap();
         assert_eq!(uploaded.remote_id.as_ref(), "video-id");
         assert_eq!(uploaded.message.unwrap().message_id, 7);
         let request = server.request.await.unwrap();
         assert!(request.contains("/editMessageMedia "));
+        assert!(request.contains(r#""start_timestamp":4"#));
+        assert!(request.contains(r#""has_spoiler":true"#));
         assert!(request.contains("synthetic media") && request.contains("synthetic thumbnail"));
         assert_eq!(request.matches("attach://").count(), 2);
         assert!(request.contains("<blockquote expandable><b>Description</b></blockquote>"));
         assert!(!request.contains(url.as_str()));
+    }
+
+    #[tokio::test]
+    async fn cached_video_options_apply_only_to_the_current_job() {
+        let fixture = Fixture::new().await;
+        let response = json!({"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}});
+        for enabled in [true, false] {
+            let server = reply_once("200 OK", &response.to_string()).await;
+            let messenger = test_messenger(server.address, &fixture);
+            let send = messenger.send_video_by_id(SendMediaByIdRequest {
+                chat_id: 1,
+                reply_to_message_id: None,
+                remote_id: "synthetic-video",
+                webpage_url: None,
+                link_label: None,
+                caption: None,
+                description: None,
+            });
+            if enabled {
+                MEDIA_OPTIONS
+                    .scope(
+                        MediaOptions {
+                            has_spoiler: true,
+                            start_timestamp: Some(125),
+                        },
+                        send,
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                send.await.unwrap();
+            }
+            let request = server.request.await.unwrap();
+            assert_eq!(request.contains("name=\"start_timestamp\"\r\n\r\n125"), enabled);
+            assert_eq!(request.contains("name=\"has_spoiler\"\r\n\r\ntrue"), enabled);
+        }
     }
 
     #[tokio::test]
