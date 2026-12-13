@@ -57,7 +57,6 @@ pub struct DownloadMediaInput<'a> {
     media: &'a Media,
     sections: Option<&'a Sections>,
     formats: Vec<(MediaFormat, Option<RawMediaWithFormat>)>,
-    pub max_video_height: Option<u32>,
     err_sender: mpsc::UnboundedSender<DownloadErrorKind>,
     progress_sender: Option<mpsc::UnboundedSender<String>>,
 }
@@ -79,7 +78,6 @@ impl<'a> DownloadMediaInput<'a> {
                 media,
                 sections,
                 formats,
-                max_video_height: None,
                 err_sender,
                 progress_sender: Some(progress_sender),
             },
@@ -113,7 +111,6 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
             media,
             sections,
             formats,
-            max_video_height,
             err_sender,
             progress_sender,
         }: DownloadMediaInput<'_>,
@@ -124,7 +121,6 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
         for (format, raw) in formats {
             let request = DownloadRequest {
                 media_type: "video".to_owned(),
-                max_video_height: if raw.is_some() { max_video_height } else { None },
                 ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
@@ -190,7 +186,6 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
             formats,
             err_sender,
             progress_sender,
-            ..
         }: DownloadMediaInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(Self::Err::TempDir)?;
@@ -280,7 +275,6 @@ fn download_request(
             end: sections.end,
         }),
         max_file_size,
-        structured_progress: true,
         exact_format,
         ..Default::default()
     }
@@ -439,7 +433,11 @@ mod tests {
         sender.send(Ok(Bytes::from_static(b"media"))).await.unwrap();
         tokio::time::timeout(
             Duration::from_secs(1),
-            handle_download_event(DownloadEvent::Progress("Synthetic progress".into()), &sender, None),
+            handle_download_event(
+                DownloadEvent::Progress(serde_json::json!({"downloaded_bytes": 5}).to_string()),
+                &sender,
+                None,
+            ),
         )
         .await
         .unwrap()

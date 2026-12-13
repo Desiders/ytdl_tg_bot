@@ -55,8 +55,7 @@ message MediaFormatEntry {
   optional int64 height = 4;
   optional float aspect_ratio = 5;
   optional uint64 filesize_approx = 6;
-  // Filled only by an older downloader.
-  string raw_info_json = 7;
+  reserved 7;
   string raw_format_json = 8;
 }
 
@@ -134,10 +133,7 @@ message DownloadRequest {
   uint64 max_file_size = 7;
   // Resolves the selected format from fresh source metadata instead of using raw_info_json.
   ExactFormat exact_format = 8;
-  // Compatibility hint for older nodes. New nodes apply preferences in GetMediaInfo only.
-  optional uint32 max_video_height = 9;
-  // Request numeric yt-dlp progress fields as JSON instead of its English display string.
-  bool structured_progress = 10;
+  reserved 9, 10;
 }
 
 message ExactFormat {
@@ -178,6 +174,7 @@ message DownloadMeta {
 message DownloadChunk {
   oneof payload {
     DownloadMeta meta = 1;
+    // JSON containing numeric download progress fields.
     string progress = 2;
     bytes data = 3;
     bytes thumbnail_data = 4;

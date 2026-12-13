@@ -672,15 +672,9 @@ fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetIn
             let formats = entry
                 .formats
                 .into_iter()
-                .map(|mut format| {
-                    // An older downloader sends the full info JSON per format and no shared keys.
-                    let raw = if entry.raw_info_json.is_empty() {
-                        std::mem::take(&mut format.raw_info_json)
-                    } else {
-                        merge_info_json(&entry.raw_info_json, &format.raw_format_json)
-                            .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?
-                    };
-
+                .map(|format| {
+                    let raw = merge_info_json(&entry.raw_info_json, &format.raw_format_json)
+                        .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?;
                     Ok((format.into(), raw))
                 })
                 .collect::<Result<_, GetInfoErrorKind>>()?;
@@ -733,10 +727,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_full_info_json_from_older_downloader() {
+    fn rejects_missing_shared_info_json() {
         let format = MediaFormatEntry {
             format_id: "1".to_owned(),
-            raw_info_json: r#"{"id":"id", "format_id":"1"}"#.to_owned(),
+            raw_format_json: serde_json::json!({"format_id": "1"}).to_string(),
             ..Default::default()
         };
         let response = MediaInfoResponse {
@@ -750,8 +744,9 @@ mod tests {
             ..Default::default()
         };
 
-        let playlist = playlist_from_response(response).unwrap();
-
-        assert_eq!(playlist.inner[0].1[0].1, r#"{"id":"id", "format_id":"1"}"#);
+        assert!(matches!(
+            playlist_from_response(response),
+            Err(super::GetInfoErrorKind::InvalidResponse(_))
+        ));
     }
 }

@@ -295,9 +295,8 @@ where
                         }
                         continue;
                     }
-                    let (mut download_input, mut err_receiver, mut progress_receiver) =
+                    let (download_input, mut err_receiver, mut progress_receiver) =
                         media::DownloadMediaInput::new_with_progress(input.outcome, download_url, &media, sections.as_ref(), formats);
-                    download_input.max_video_height = input.video_preferences.max_height;
                     let download_res = Box::pin(progress::with_optional_updates(
                         self.media_downloader.execute(download_input),
                         async {
@@ -739,9 +738,8 @@ where
                         }
                         continue;
                     }
-                    let (mut download_input, mut err_receiver, _) =
+                    let (download_input, mut err_receiver, _) =
                         media::DownloadMediaInput::new_with_progress(ctx.outcome, ctx.url, &media, ctx.sections, formats);
-                    download_input.max_video_height = ctx.video_preferences.max_height;
                     let result = self.media_downloader.execute(download_input).await;
                     while let Some(err) = err_receiver.recv().await {
                         error!(%err, "Download candidate error");

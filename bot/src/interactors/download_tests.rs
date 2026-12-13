@@ -190,7 +190,7 @@ impl Downloader for FakeNode {
             let ext = ext.clone();
             async move {
                 let payload = match index {
-                    0 => Payload::Progress("50%".into()),
+                    0 => Payload::Progress(serde_json::json!({"downloaded_bytes": 1_000_000, "total_bytes": 2_000_000}).to_string()),
                     1 => {
                         if state.block_optional_edits {
                             state.optional_edit_started.notified().await;
@@ -1080,7 +1080,7 @@ async fn fatal_download_error_is_rendered_once_and_not_deleted() {
 #[tokio::test]
 async fn format_catalog_error_shows_escaped_details_and_original_link() {
     let fixture = Fixture::new(State {
-        catalog_error: Some(Status::internal(
+        catalog_error: Some(Status::unimplemented(
             "Synthetic <extractor> & detail for https://source.invalid/media?a=1&b=2",
         )),
         ..Default::default()
@@ -1159,6 +1159,7 @@ async fn playlist_progress_names_the_current_item() {
 
         let progress_edits = fixture.state.progress_edits.lock().unwrap();
         assert_eq!(progress_edits.len(), 2);
+        assert!(progress_edits.iter().all(|edit| edit.contains("50% · 1.0 / 2.0 MB")));
         assert!(progress_edits[0].contains("Downloading playlist... 1/2\nhttps://example.test/watch?v=0&list=synthetic\n"));
         assert!(progress_edits[1].contains("Downloading playlist... 2/2\nhttps://example.test/watch?v=1&list=synthetic\n"));
     }
@@ -1723,12 +1724,13 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             id: source_id.into(),
             webpage_url: fixture.url.to_string(),
             playlist_index: 1,
+            raw_info_json: serde_json::json!({"id": source_id}).to_string(),
             formats: vec![MediaFormatEntry {
                 format_id: "preferred".into(),
                 ext: "mp4".into(),
                 width: Some(2560),
                 height: Some(1440),
-                raw_info_json: serde_json::json!({"vcodec": "avc1", "acodec": "mp4a"}).to_string(),
+                raw_format_json: serde_json::json!({"vcodec": "avc1", "acodec": "mp4a"}).to_string(),
                 ..Default::default()
             }],
             ..Default::default()
@@ -1774,7 +1776,10 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         let [request] = requests.as_slice() else {
             panic!("Expected one request for the preferred rendition");
         };
-        assert_eq!(request.max_video_height, Some(1440));
+        assert_eq!(request.format_id, "preferred");
+        let info: serde_json::Value = serde_json::from_str(&request.raw_info_json).unwrap();
+        assert_eq!(info["id"], source_id);
+        assert_eq!(info["vcodec"], "avc1");
         assert!(request.exact_format.is_none());
     }
     let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
@@ -1902,11 +1907,12 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
                 webpage_url: fixture.url.to_string(),
                 direct_url: Some(format!("https://example.test/{index}")),
                 playlist_index: index,
+                raw_info_json: serde_json::json!({}).to_string(),
                 formats: vec![MediaFormatEntry {
                     format_id: if photo { proto::PHOTO_FORMAT_ID } else { "direct" }.into(),
                     ext: if photo { "jpg" } else { "mp4" }.into(),
                     width: photo.then_some(800),
-                    raw_info_json: serde_json::json!({}).to_string(),
+                    raw_format_json: serde_json::json!({}).to_string(),
                     ..Default::default()
                 }],
                 ..Default::default()

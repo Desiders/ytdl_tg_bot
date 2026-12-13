@@ -153,7 +153,7 @@ impl<Messenger> Open<Messenger> {
         .await?;
         let response = match response {
             Ok(response) => response,
-            Err(GetMediaInfoErrorKind::Rpc(status)) if matches!(status.code(), Code::NotFound | Code::Unimplemented) => return Ok(None),
+            Err(GetMediaInfoErrorKind::Rpc(status)) if status.code() == Code::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };
         let Some(media) = cached_media(response, url, audio_language, max_file_size) else {

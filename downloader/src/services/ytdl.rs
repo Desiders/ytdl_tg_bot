@@ -25,6 +25,8 @@ use tracing::{debug, error, instrument, trace, warn};
 pub const MAX_DEFAULT_VIDEO_HEIGHT: i64 = 1080;
 
 const MAX_PREFERRED_VIDEO_HEIGHT: i64 = 2160;
+const PROGRESS_TEMPLATE: &str = "download-progress:%(progress.downloaded_bytes)s/%(progress.fragment_index)s|\
+    %(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j";
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const NO_MEDIA_ERRORS: [&str; 3] = ["Unsupported URL", "No video formats found", "There is no video in this post"];
 const DEFAULT_VIDEO_HEIGHTS: [i64; 6] = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
@@ -632,8 +634,7 @@ pub async fn download_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
-    structured_progress: bool,
-    progress_sender: Option<&mpsc::UnboundedSender<String>>,
+    progress_sender: &mpsc::UnboundedSender<String>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::BufReader;
 
@@ -663,7 +664,7 @@ pub async fn download_media(
         "4",
         "--newline",
         "--progress-template",
-        progress_template(structured_progress),
+        PROGRESS_TEMPLATE,
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -759,9 +760,7 @@ pub async fn download_media(
                     let Some(progress) = advanced_progress(&line, &mut position) else {
                         continue;
                     };
-                    if let Some(progress_sender) = progress_sender {
-                        let _ = progress_sender.send(progress.to_owned());
-                    }
+                    let _ = progress_sender.send(progress.to_owned());
                 }
                 size_limit_reached
             },
@@ -790,7 +789,6 @@ pub async fn stream_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
-    structured_progress: bool,
     item_sender: mpsc::Sender<StreamItem>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::{AsyncReadExt as _, BufReader};
@@ -811,7 +809,7 @@ pub async fn stream_media(
         "0",
         "--newline",
         "--progress-template",
-        progress_template(structured_progress),
+        PROGRESS_TEMPLATE,
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -909,20 +907,10 @@ pub async fn stream_media(
     }
 }
 
-fn progress_template(structured: bool) -> &'static str {
-    if structured {
-        "download-progress:%(progress.downloaded_bytes)s/%(progress.fragment_index)s|%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j"
-    } else {
-        "download-progress:%(progress._default_template)s"
-    }
-}
-
 fn advanced_progress<'a>(line: &'a str, last_position: &mut Option<String>) -> Option<&'a str> {
     let text = line.strip_prefix("download-progress:")?;
     // Speed and ETA changes alone must not extend queue liveness.
-    let (position, text) = text
-        .split_once('|')
-        .unwrap_or_else(|| (text.split_once(" at ").map_or(text, |(position, _)| position).trim(), text));
+    let (position, text) = text.split_once('|')?;
     if last_position.as_deref() == Some(position) {
         return None;
     }
@@ -1105,13 +1093,7 @@ mod tests {
     #[test]
     fn speed_or_eta_changes_are_not_reported_as_new_progress() {
         let mut last = None;
-        assert!(advanced_progress("download-progress:10% of 1MiB at 1MiB/s ETA 00:10", &mut last).is_some());
-        assert_eq!(
-            advanced_progress("download-progress:10% of 1MiB at 2MiB/s ETA 00:20", &mut last),
-            None
-        );
-        assert!(advanced_progress("download-progress:20% of 1MiB at 2MiB/s ETA 00:20", &mut last).is_some());
-
+        assert_eq!(advanced_progress("download-progress:invalid", &mut last), None);
         let data = serde_json::json!({"downloaded_bytes": 100, "eta": 10}).to_string();
         assert_eq!(
             advanced_progress(&format!("download-progress:100/1|{data}"), &mut last),
@@ -1134,18 +1116,7 @@ mod tests {
         let config = fake_config("for i in 1 2 3 4 5 6 7 8; do printf x; sleep 0.2; done");
         let (sender, mut receiver) = mpsc::channel(4);
         let started = Instant::now();
-        let run = stream_media(
-            "synthetic",
-            1024,
-            Path::new("unused"),
-            &config,
-            "unused",
-            1,
-            None,
-            None,
-            false,
-            sender,
-        );
+        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();
@@ -1168,18 +1139,7 @@ mod tests {
     async fn hard_limit_terminates_the_process_leader_and_descendant() {
         let config = fake_config("sleep 60 & echo $$ $!; wait");
         let (sender, mut receiver) = mpsc::channel(4);
-        let run = stream_media(
-            "synthetic",
-            1024,
-            Path::new("unused"),
-            &config,
-            "unused",
-            1,
-            None,
-            None,
-            false,
-            sender,
-        );
+        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();

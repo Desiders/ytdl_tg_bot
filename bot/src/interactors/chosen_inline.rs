@@ -310,9 +310,8 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (mut download_input, mut err_receiver, mut progress_receiver) =
+            let (download_input, mut err_receiver, mut progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
-            download_input.max_video_height = input.video_preferences.max_height;
 
             let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
                 while let Some(progress_str) = progress_receiver.recv().await {

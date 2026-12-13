@@ -385,11 +385,8 @@ fn megabytes(bytes: f64) -> String {
     format!("{:.1}", bytes / 1_000_000.0)
 }
 
-fn progress_line(progress: &str) -> String {
-    let Ok(data) = serde_json::from_str::<DownloadProgress>(progress) else {
-        // Older nodes send a human-readable yt-dlp progress line.
-        return progress.to_owned();
-    };
+fn progress_line(progress: &str) -> Option<String> {
+    let data = serde_json::from_str::<DownloadProgress>(progress).ok()?;
     let mut fields = vec![];
     if let Some(done) = data.downloaded_bytes {
         let amount = megabytes(done);
@@ -408,7 +405,7 @@ fn progress_line(progress: &str) -> String {
     if let Some(seconds) = data.eta.filter(|seconds| *seconds > 0) {
         fields.push(format!("ETA {seconds}s"));
     }
-    fields.join(" · ")
+    (!fields.is_empty()).then(|| fields.join(" · "))
 }
 
 pub struct PlaylistItem<'a> {
@@ -426,6 +423,9 @@ pub async fn is_downloading_with_progress(
     locale: &str,
     base: Option<&str>,
 ) -> Result<(), MessengerError> {
+    let Some(progress_line) = progress_line(&progress) else {
+        return Ok(());
+    };
     let PlaylistItem {
         current_media_index,
         playlist_len,
@@ -444,9 +444,6 @@ pub async fn is_downloading_with_progress(
     } else {
         t!("progress.downloading", locale = locale).into_owned()
     };
-    // With a base text the message is HTML, so escape the dynamic progress value.
-    let progress = progress_line(&progress);
-    let progress_line = if base.is_some() { html_quote(&progress) } else { progress };
     let text = prefixed(base, &format!("{header}\n\n{progress_line}"));
     messenger
         .edit_text(EditTextRequest {
@@ -469,7 +466,9 @@ pub async fn is_downloading_with_progress_in_chosen_inline(
     locale: &str,
 ) -> Result<(), MessengerError> {
     let header = t!("progress.downloading", locale = locale);
-    let progress_line = progress_line(&progress);
+    let Some(progress_line) = progress_line(&progress) else {
+        return Ok(());
+    };
     let text = format!("{header}\n\n{progress_line}");
     messenger
         .edit_text(EditTextRequest {
@@ -575,13 +574,21 @@ mod tests {
     use crate::value_objects::MediaType;
 
     #[test]
-    fn progress_shows_estimated_and_unknown_totals_and_preserves_legacy_lines() {
+    fn progress_shows_estimated_and_unknown_totals() {
         let mut progress =
             serde_json::json!({"downloaded_bytes": 7_800_000, "total_bytes_estimate": 18_500_000, "speed": 2_100_000, "eta": 5});
-        assert_eq!(progress_line(&progress.to_string()), "42% · 7.8 / ≈18.5 MB · 2.1 MB/s · ETA 5s");
+        assert_eq!(
+            progress_line(&progress.to_string()).unwrap(),
+            "42% · 7.8 / ≈18.5 MB · 2.1 MB/s · ETA 5s"
+        );
         progress["total_bytes_estimate"] = serde_json::Value::Null;
-        assert_eq!(progress_line(&progress.to_string()), "7.8 MB · 2.1 MB/s · ETA 5s");
-        assert_eq!(progress_line("42% at 2MiB/s"), "42% at 2MiB/s");
+        assert_eq!(progress_line(&progress.to_string()).unwrap(), "7.8 MB · 2.1 MB/s · ETA 5s");
+    }
+
+    #[test]
+    fn ignores_invalid_or_empty_progress() {
+        assert!(progress_line("not-json").is_none());
+        assert!(progress_line(&serde_json::json!({}).to_string()).is_none());
     }
 
     #[test]
