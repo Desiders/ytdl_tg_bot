@@ -63,6 +63,7 @@ where
         let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale());
         send_rich_menu(
             self.messenger.as_ref(),
+            None,
             input.access.chat_id,
             input.chat_cfg,
             input.reply_to_message_id,
@@ -144,7 +145,11 @@ where
             }
         };
         self.messenger
-            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .edit_rich_menu(EditRichMenuRequest {
+                outcome: None,
+                target,
+                blocks: &blocks,
+            })
             .await?;
         Ok(())
     }

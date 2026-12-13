@@ -1,3 +1,4 @@
+use downloader_client::outcome::ExecutionOutcome;
 use rust_i18n::t;
 use std::sync::Arc;
 use telers::errors::HandlerError;
@@ -7,7 +8,7 @@ use url::Url;
 
 use crate::{
     config::Config,
-    entities::{language::Language, ChatConfig, Media, MediaInPlaylist, Params, Range},
+    entities::{language::Language, ChatConfig, Media, MediaInPlaylist, MediaOptions, Params, Range},
     handlers_utils::progress,
     interactors::Interactor,
     services::{
@@ -68,6 +69,8 @@ pub struct DownloadInput<'a> {
     pub url: &'a Url,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub prefetched: Option<GetMediaByURLKind>,
 }
 
@@ -88,6 +91,7 @@ where
 
         let progress_message = match progress::new(
             self.messenger.as_ref(),
+            Some(input.outcome),
             t!("download.preparing", locale = locale.as_str()).as_ref(),
             input.chat_id,
             Some(input.message_id),
@@ -112,6 +116,7 @@ where
                     let text = progress::range_error(&err, locale.as_str());
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -131,6 +136,7 @@ where
             None => {
                 self.get_media
                     .execute(get_media::GetMediaByURLInput {
+                        outcome: input.outcome,
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
@@ -152,6 +158,8 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
+                        outcome: input.outcome,
+                        media_options: input.media_options,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: Some(progress_message_id),
@@ -168,6 +176,7 @@ where
                     let text = progress::send_error(&err, locale.as_str(), &self.error_formatter, false).render(Some(input.url), None);
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -187,7 +196,15 @@ where
                 let target = send_media::upload::target(single, playlist_len, self.cfg.chat.receiver_chat_id);
                 let mut downloaded_playlist = cached;
 
-                let _ = progress::is_sending(self.messenger.as_ref(), input.chat_id, progress_message_id, locale.as_str(), None).await;
+                let _ = progress::is_sending(
+                    self.messenger.as_ref(),
+                    input.outcome,
+                    input.chat_id,
+                    progress_message_id,
+                    locale.as_str(),
+                    None,
+                )
+                .await;
                 for (media, _formats) in uncached {
                     let Some(photo_url) = media.direct_url.as_ref() else {
                         failed_media.push(progress::FailedMedia::new(
@@ -203,9 +220,15 @@ where
                         &self.upload_media,
                         &self.add_downloaded_media,
                         &media,
-                        target,
-                        photo_url,
-                        target.link_label(input.link_is_visible, &link),
+                        send_media::upload::SendPhotoUrlInput {
+                            target,
+                            photo_url,
+                            link_label: target.link_label(input.link_is_visible, &link),
+                            description: media.description.as_deref(),
+                            webpage_url: &media.webpage_url,
+                            media_options: input.media_options,
+                            outcome: input.outcome,
+                        },
                         overwrite_cache,
                     )
                     .await
@@ -237,6 +260,8 @@ where
                 let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        outcome: input.outcome,
+                        media_options: input.media_options,
                         shared_caption: false,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
@@ -260,6 +285,7 @@ where
                     let text = message.render(Some(input.url), None);
                     if let Err(err) = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -271,7 +297,7 @@ where
                         error!(err = %self.error_formatter.format(&err), "Report playlist failure");
                     }
                 } else if playlist_len > 1 {
-                    let _ = progress::delete(self.messenger.as_ref(), input.chat_id, progress_message_id).await;
+                    let _ = progress::delete(self.messenger.as_ref(), input.outcome, input.chat_id, progress_message_id).await;
                 }
                 sent_message = result.ok().flatten();
             }
@@ -279,6 +305,7 @@ where
                 warn!("No media");
                 let _ = progress::is_error_in_progress(
                     self.messenger.as_ref(),
+                    Some(input.outcome),
                     input.chat_id,
                     progress_message_id,
                     &t!("download.no_media_found", locale = locale.as_str()),
@@ -299,6 +326,7 @@ where
                 .render(Some(input.url), None);
                 let _ = progress::is_error_in_progress(
                     self.messenger.as_ref(),
+                    Some(input.outcome),
                     input.chat_id,
                     progress_message_id,
                     &text,
@@ -317,20 +345,10 @@ pub(super) async fn upload<Messenger: MessengerPort>(
     sender: &send_media::upload::SendPhotoUrl<Messenger>,
     cache: &downloaded_media::AddPhoto,
     media: &Media,
-    target: UploadTarget,
-    photo_url: &Url,
-    link_label: Option<&str>,
+    input: send_media::upload::SendPhotoUrlInput<'_>,
     overwrite_cache: bool,
 ) -> Result<UploadedMedia, MessengerError> {
-    let uploaded = sender
-        .execute(send_media::upload::SendPhotoUrlInput {
-            target,
-            photo_url,
-            description: media.description.as_deref(),
-            webpage_url: &media.webpage_url,
-            link_label,
-        })
-        .await?;
+    let uploaded = sender.execute(input).await?;
     if let Err(err) = cache
         .execute(downloaded_media::AddMediaInput {
             file_id: uploaded.remote_id.to_string(),

@@ -82,7 +82,7 @@ where
             error!(%err, "Enqueue download job error");
             let text = t!("download.error_queue", locale = input.chat_cfg.locale().as_str());
             let text = progress::with_link(&text, input.url, None);
-            let _ = progress::new(self.messenger.as_ref(), &text, input.chat_id, Some(input.message_id), None).await;
+            let _ = progress::new(self.messenger.as_ref(), None, &text, input.chat_id, Some(input.message_id), None).await;
         }
 
         Ok(())
@@ -150,6 +150,7 @@ where
             let _ = self
                 .messenger
                 .edit_text(EditTextRequest {
+                    outcome: None,
                     is_progress: false,
                     target: EditTarget::InlineMessage {
                         inline_message_id: input.inline_message_id,

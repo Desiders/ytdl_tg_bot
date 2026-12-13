@@ -2,6 +2,7 @@ pub mod preferences;
 
 use std::{collections::HashSet, convert::Infallible, str::FromStr as _, sync::Arc, time::Duration};
 
+use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{ListMediaFormatsRequest, MediaFormatCatalog};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,38 @@ struct FormatSelection {
     choice: Option<Choice>,
 }
 
+impl FormatSelection {
+    fn into_job(
+        self,
+        chat_cfg: &ChatConfig,
+        media: CachedMedia,
+        media_type: MediaType,
+        format: Option<(i64, SelectedFormat)>,
+    ) -> Result<DownloadJob, HandlerError> {
+        let Self { mut job, target, .. } = self;
+        job.media_type = media_type;
+        job.chat_cfg.clone_from(chat_cfg);
+        job.link_is_visible = chat_cfg.link_is_visible;
+        job.selected_media = if let Some((id, format)) = format {
+            Some(SelectedMedia {
+                media_format_id: id,
+                source_id: media.source_id,
+                source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
+                title: media.title,
+                description: media.description,
+                uploader: media.uploader,
+                format,
+            })
+        } else {
+            None
+        };
+        if let MenuMessage::ChatMessage { message_id, .. } = target {
+            job.progress_message_id = Some(message_id);
+        }
+        Ok(job)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum LoadMediaError {
     #[error(transparent)]
@@ -85,7 +118,13 @@ impl<Messenger> Open<Messenger> {
         }
     }
 
-    async fn load_media(&self, url: &Url, language: &Language, overwrite: bool) -> Result<Option<CachedMedia>, LoadMediaError> {
+    async fn load_media(
+        &self,
+        outcome: &ExecutionOutcome,
+        url: &Url,
+        language: &Language,
+        overwrite: bool,
+    ) -> Result<Option<CachedMedia>, LoadMediaError> {
         let max_file_size = i64::try_from(self.node_router.max_file_size()).unwrap_or(i64::MAX);
         let audio_language = language.language.as_deref().unwrap_or_default();
         if !overwrite {
@@ -102,6 +141,7 @@ impl<Messenger> Open<Messenger> {
             Duration::from_secs(180),
             list_media_formats(
                 &self.node_router,
+                outcome,
                 url.domain(),
                 ListMediaFormatsRequest {
                     url: url.to_string(),
@@ -174,6 +214,7 @@ fn rich_target(access: &MenuAccessInput<'_>, chat_cfg: &ChatConfig, message_id: 
 
 async fn send_rich_menu(
     messenger: &impl MessengerPort,
+    outcome: Option<&ExecutionOutcome>,
     chat_id: i64,
     chat_cfg: &ChatConfig,
     reply_to_message_id: Option<i64>,
@@ -186,6 +227,7 @@ async fn send_rich_menu(
     });
     match messenger
         .send_rich_menu(SendRichMenuRequest {
+            outcome,
             chat_id,
             ephemeral,
             reply_to_message_id,
@@ -197,6 +239,7 @@ async fn send_rich_menu(
         Err(MessengerError::AdministratorRequired(_)) if ephemeral.is_some() => {
             progress::new(
                 messenger,
+                outcome,
                 &t!("menu.bot_admin_required", locale = chat_cfg.locale().as_str()),
                 chat_id,
                 reply_to_message_id,
@@ -242,6 +285,7 @@ where
         )];
         let Some(target) = send_rich_menu(
             self.messenger.as_ref(),
+            None,
             chat_id,
             input.chat_cfg,
             (input.message_id > 0).then_some(input.message_id),
@@ -267,7 +311,14 @@ where
             },
         );
         job.media_options = input.media_options;
-        self.show(job, target, input.fsm, input.params.get_bool("overwrite")).await
+        self.show(
+            &ExecutionOutcome::default(),
+            job,
+            target,
+            input.fsm,
+            input.params.get_bool("overwrite"),
+        )
+        .await
     }
 }
 
@@ -275,7 +326,7 @@ impl<Messenger> Open<Messenger>
 where
     Messenger: MessengerPort,
 {
-    pub async fn refresh(&self, job: &DownloadJob, fsm: &Fsm) -> Result<(), HandlerError> {
+    pub async fn refresh(&self, job: &DownloadJob, fsm: &Fsm, outcome: &ExecutionOutcome) -> Result<(), HandlerError> {
         let JobTarget::Command { chat_id, message_id } = job.target else {
             return Ok(());
         };
@@ -287,6 +338,7 @@ where
             )];
             let Some(target) = send_rich_menu(
                 self.messenger.as_ref(),
+                Some(outcome),
                 chat_id,
                 &job.chat_cfg,
                 (message_id > 0).then_some(message_id),
@@ -308,10 +360,17 @@ where
             job.target.clone(),
         );
         refreshed.media_options = job.media_options;
-        self.show(refreshed, target, fsm, true).await
+        self.show(outcome, refreshed, target, fsm, true).await
     }
 
-    async fn show(&self, job: DownloadJob, target: MenuMessage, fsm: &Fsm, overwrite: bool) -> Result<(), HandlerError> {
+    async fn show(
+        &self,
+        outcome: &ExecutionOutcome,
+        job: DownloadJob,
+        target: MenuMessage,
+        fsm: &Fsm,
+        overwrite: bool,
+    ) -> Result<(), HandlerError> {
         let (Some(url), JobTarget::Command { message_id, .. }) = (job.url.as_ref(), &job.target) else {
             return Ok(());
         };
@@ -321,14 +380,14 @@ where
             .0
             .get("lang")
             .map_or_else(Language::default, |lang| Language::from_str(lang).unwrap());
-        let media = self.load_media(url, &language, overwrite).await;
+        let media = self.load_media(outcome, url, &language, overwrite).await;
         let Ok(Some(media)) = media else {
             let text = if let Err(err) = media {
                 self.load_error_text(err, url, locale)
             } else {
                 t!("format.unavailable", locale = locale.as_str()).into_owned()
             };
-            return edit_notice(self.messenger.as_ref(), target, &text, url).await;
+            return edit_notice(self.messenger.as_ref(), Some(outcome), target, &text, url).await;
         };
         let view = View::default();
         // Ephemeral IDs can be reused. Order overlapping requests by their original commands.
@@ -336,7 +395,7 @@ where
             |active| matches!(active.job.target, JobTarget::Command { message_id: id, .. } if *message_id > 0 && id > *message_id),
         ) {
             let text = t!("format.expired", locale = locale.as_str());
-            return edit_notice(self.messenger.as_ref(), target, &text, url).await;
+            return edit_notice(self.messenger.as_ref(), Some(outcome), target, &text, url).await;
         }
         let selection = FormatSelection {
             target,
@@ -350,7 +409,11 @@ where
         fsm.set_value(SELECTION_KEY, selection).await?;
         let blocks = render(&media, view, None, target, locale);
         self.messenger
-            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .edit_rich_menu(EditRichMenuRequest {
+                outcome: Some(outcome),
+                target,
+                blocks: &blocks,
+            })
             .await?;
         Ok(())
     }
@@ -433,7 +496,10 @@ where
                     input.fsm.remove_data().await?;
                     let _ = self.answer(callback_id, locale, None).await;
                 }
-                return self.open.show(selection.job, target, input.fsm, true).await;
+                return self
+                    .open
+                    .show(&ExecutionOutcome::default(), selection.job, target, input.fsm, true)
+                    .await;
             }
             Err(err) => {
                 error!(%err, "Read cached media error");
@@ -441,7 +507,14 @@ where
                     return self.answer(callback_id, locale, Some("format.error")).await;
                 }
                 if let Some(url) = &selection.job.url {
-                    edit_notice(self.messenger.as_ref(), target, &t!("format.error", locale = locale.as_str()), url).await?;
+                    edit_notice(
+                        self.messenger.as_ref(),
+                        None,
+                        target,
+                        &t!("format.error", locale = locale.as_str()),
+                        url,
+                    )
+                    .await?;
                 }
                 return Ok(());
             }
@@ -462,26 +535,8 @@ where
                 if let Some((media_type, format)) =
                     resolve_choice(&media, choice).filter(|_| is_choice_visible(&media, selection.view, choice))
                 {
-                    selection.job.media_type = media_type;
-                    selection.job.chat_cfg.clone_from(input.chat_cfg);
-                    selection.job.link_is_visible = input.chat_cfg.link_is_visible;
-                    selection.job.selected_media = if let Some((id, format)) = format {
-                        Some(SelectedMedia {
-                            media_format_id: id,
-                            source_id: media.source_id,
-                            source_url: Url::parse(&media.source_url).map_err(HandlerError::new)?,
-                            title: media.title,
-                            description: media.description,
-                            uploader: media.uploader,
-                            format,
-                        })
-                    } else {
-                        None
-                    };
-                    if let MenuMessage::ChatMessage { message_id, .. } = target {
-                        selection.job.progress_message_id = Some(message_id);
-                    }
-                    return self.enqueue(target, &selection.job).await;
+                    let job = selection.into_job(input.chat_cfg, media, media_type, format)?;
+                    return self.enqueue(target, &job).await;
                 }
                 selection.choice = None;
             }
@@ -492,7 +547,11 @@ where
             let _ = self.answer(callback_id, locale, None).await;
         }
         self.messenger
-            .edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks })
+            .edit_rich_menu(EditRichMenuRequest {
+                outcome: None,
+                target,
+                blocks: &blocks,
+            })
             .await
             .map_err(HandlerError::new)
     }
@@ -509,7 +568,11 @@ where
         )];
         let _ = tokio::join!(
             self.answer(callback_id, locale, None),
-            self.messenger.edit_rich_menu(EditRichMenuRequest { target, blocks: &blocks }),
+            self.messenger.edit_rich_menu(EditRichMenuRequest {
+                outcome: None,
+                target,
+                blocks: &blocks
+            }),
         );
         Ok(())
     }
@@ -520,6 +583,7 @@ where
             if let Some(url) = &job.url {
                 edit_notice(
                     self.messenger.as_ref(),
+                    None,
                     target,
                     &t!("download.error_queue", locale = job.chat_cfg.locale().as_str()),
                     url,
@@ -568,9 +632,16 @@ fn resolve_choice(media: &CachedMedia, choice: Choice) -> Option<(MediaType, Opt
     }
 }
 
-async fn edit_notice(messenger: &impl MessengerPort, target: MenuMessage, text: &str, url: &Url) -> Result<(), HandlerError> {
+async fn edit_notice(
+    messenger: &impl MessengerPort,
+    outcome: Option<&ExecutionOutcome>,
+    target: MenuMessage,
+    text: &str,
+    url: &Url,
+) -> Result<(), HandlerError> {
     messenger
         .edit_menu(EditMenuRequest {
+            outcome,
             target,
             text: &progress::with_optional_link(text, Some(url), Some(TextFormat::Html)),
             keyboard: &Keyboard { rows: vec![] },

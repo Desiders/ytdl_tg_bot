@@ -42,6 +42,7 @@ where
     let text = t!("link_visibility.private_only", locale = chat_cfg.locale().as_str()).into_owned();
     let _ = messenger
         .send_text(SendTextRequest {
+            outcome: None,
             chat_id: message.chat().id(),
             text: &text,
             reply_to_message_id: Some(message.message_id()),

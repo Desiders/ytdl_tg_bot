@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{MediaInfoRequest, PostEntry};
 use rust_i18n::t;
 use telers::{
@@ -29,6 +30,7 @@ pub struct Display<Messenger> {
 }
 
 pub struct DisplayInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
     pub job: &'a DownloadJob,
     pub message: Option<&'a SentMessage>,
     pub has_media: bool,
@@ -69,6 +71,7 @@ where
             POST_INFO_TIMEOUT,
             get_media_info(
                 &self.node_router,
+                input.outcome,
                 url.domain(),
                 MediaInfoRequest {
                     url: url.to_string(),
@@ -103,6 +106,7 @@ where
                     let Some(message) = input.message else { return Ok(false) };
                     self.messenger
                         .edit_caption(EditCaptionRequest {
+                            outcome: Some(input.outcome),
                             target: EditTarget::ChatMessage {
                                 chat_id: *chat_id,
                                 message_id: message.message_id,
@@ -115,6 +119,7 @@ where
                 } else {
                     self.messenger
                         .send_text(SendTextRequest {
+                            outcome: Some(input.outcome),
                             chat_id: *chat_id,
                             reply_to_message_id: Some(*message_id),
                             text: &text,
@@ -131,6 +136,7 @@ where
                 if input.has_media {
                     self.messenger
                         .edit_caption(EditCaptionRequest {
+                            outcome: Some(input.outcome),
                             target,
                             text: &text,
                             format: Some(TextFormat::Html),
@@ -140,6 +146,7 @@ where
                 } else {
                     self.messenger
                         .edit_text(EditTextRequest {
+                            outcome: Some(input.outcome),
                             is_progress: false,
                             target,
                             text: &text,
@@ -164,12 +171,20 @@ where
                     match &job.target {
                         JobTarget::Command { chat_id, message_id } => {
                             let text = progress::with_link(&text, url, Some(TextFormat::Html));
-                            let _ =
-                                progress::new(self.messenger.as_ref(), &text, *chat_id, Some(*message_id), Some(TextFormat::Html)).await;
+                            let _ = progress::new(
+                                self.messenger.as_ref(),
+                                Some(input.outcome),
+                                &text,
+                                *chat_id,
+                                Some(*message_id),
+                                Some(TextFormat::Html),
+                            )
+                            .await;
                         }
                         JobTarget::Inline { inline_message_id, .. } => {
                             let _ = progress::is_error_in_chosen_inline(
                                 self.messenger.as_ref(),
+                                Some(input.outcome),
                                 inline_message_id,
                                 &text,
                                 url,

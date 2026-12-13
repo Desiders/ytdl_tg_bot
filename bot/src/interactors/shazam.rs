@@ -95,6 +95,7 @@ where
 
         let placeholder = progress::new(
             self.messenger.as_ref(),
+            None,
             &t!("shazam.recognizing", locale = locale),
             chat_id,
             Some(reply_to_message_id),
@@ -113,6 +114,7 @@ where
         if let Err(err) = self
             .messenger
             .edit_text(EditTextRequest {
+                outcome: None,
                 is_progress: false,
                 target: EditTarget::ChatMessage {
                     chat_id,
@@ -244,6 +246,7 @@ where
     async fn reply(&self, chat_id: i64, reply_to_message_id: i64, text: &str) {
         if let Err(err) = progress::new(
             self.messenger.as_ref(),
+            None,
             text,
             chat_id,
             Some(reply_to_message_id),

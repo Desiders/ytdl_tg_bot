@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use downloader_client::outcome::ExecutionOutcome;
 use futures_util::Stream;
 use proto::{
     downloader::{DownloadMeta, DownloadRequest, ExactFormat, Section},
@@ -51,6 +52,7 @@ impl From<DownloadErrorKind> for DownloadMediaErrorKind {
 }
 
 pub struct DownloadMediaInput<'a> {
+    outcome: &'a ExecutionOutcome,
     url: &'a Url,
     media: &'a Media,
     sections: Option<&'a Sections>,
@@ -62,6 +64,7 @@ pub struct DownloadMediaInput<'a> {
 
 impl<'a> DownloadMediaInput<'a> {
     pub fn new_with_progress(
+        outcome: &'a ExecutionOutcome,
         url: &'a Url,
         media: &'a Media,
         sections: Option<&'a Sections>,
@@ -71,6 +74,7 @@ impl<'a> DownloadMediaInput<'a> {
         let (progress_sender, progress_receiver) = mpsc::unbounded_channel();
         (
             Self {
+                outcome,
                 url,
                 media,
                 sections,
@@ -104,6 +108,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
     async fn execute(
         self,
         DownloadMediaInput {
+            outcome,
             url,
             media,
             sections,
@@ -123,16 +128,16 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                 ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
-            match prepare_download(
+            match start_download(
+                outcome,
                 self.node_router.as_ref(),
                 url.domain(),
                 request,
-                temp_dir.path(),
-                &format,
                 progress_sender.as_ref(),
                 &mut deadline,
             )
             .await
+            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
                 Ok(PreparedDownload {
                     path,
@@ -178,6 +183,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
     async fn execute(
         self,
         DownloadMediaInput {
+            outcome,
             url,
             media,
             sections,
@@ -197,16 +203,16 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                 ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
-            match prepare_download(
+            match start_download(
+                outcome,
                 self.node_router.as_ref(),
                 url.domain(),
                 request,
-                temp_dir.path(),
-                &format,
                 progress_sender.as_ref(),
                 &mut deadline,
             )
             .await
+            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
                 Ok(PreparedDownload {
                     path,
@@ -280,15 +286,14 @@ fn download_request(
     }
 }
 
-async fn prepare_download(
+async fn start_download(
+    outcome: &ExecutionOutcome,
     node_router: &NodeRouter,
     domain: Option<&str>,
     request: DownloadRequest,
-    output_dir: &Path,
-    base_format: &MediaFormat,
     progress_sender: Option<&mpsc::UnboundedSender<String>>,
     deadline: &mut Instant,
-) -> Result<PreparedDownload, DownloadMediaErrorKind> {
+) -> Result<DownloadSession, DownloadMediaErrorKind> {
     if Instant::now() >= *deadline {
         // Earlier format attempts have ended; no new RPC may begin after the budget.
         return Err(DownloadErrorKind::MediaTimeout.into());
@@ -302,8 +307,9 @@ async fn prepare_download(
             let _ = sender.send(progress);
         }
     };
-    let session = download_media(node_router, domain, request, on_progress, deadline).await?;
-    Ok(build_downloaded_media(session, output_dir, base_format))
+    download_media(node_router, outcome, domain, request, on_progress, deadline)
+        .await
+        .map_err(Into::into)
 }
 
 fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_format: &MediaFormat) -> PreparedDownload {

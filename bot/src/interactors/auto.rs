@@ -1,6 +1,6 @@
 use std::{str::FromStr as _, sync::Arc};
 
-use downloader_client::outcome::current_execution_outcome;
+use downloader_client::outcome::ExecutionOutcome;
 use proto::SLIDESHOW_FORMAT_PREFIX;
 use telers::errors::HandlerError;
 use tokio::sync::watch;
@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::{
     config::{AudioFirstConfig, Config},
-    entities::{language::Language, ChatConfig, MediaInPlaylist, Params, Range, Sections},
+    entities::{language::Language, ChatConfig, MediaInPlaylist, MediaOptions, Params, Range, Sections},
     interactors::{photo, Interactor},
     services::{
         download::media,
@@ -40,6 +40,8 @@ pub struct FulfillCtx<'a> {
     pub message_id: i64,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub link_label: &'a str,
     pub sections: Option<&'a Sections>,
     pub audio_language: &'a Language,
@@ -92,6 +94,8 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
@@ -116,7 +120,7 @@ where
                 let mut downloaded_playlist = cached;
                 for (media, formats) in uncached {
                     let (download_input, mut err_receiver, _) =
-                        media::DownloadMediaInput::new_with_progress(ctx.url, &media, ctx.sections, formats);
+                        media::DownloadMediaInput::new_with_progress(ctx.outcome, ctx.url, &media, ctx.sections, formats);
                     let result = self.media_downloader.execute(download_input).await;
                     while let Some(err) = err_receiver.recv().await {
                         error!(%err, "Download candidate error");
@@ -132,6 +136,7 @@ where
                     let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendAudioInput {
+                            outcome: ctx.outcome,
                             target,
                             audio,
                             media_id: &media.id,
@@ -145,7 +150,7 @@ where
                         Ok(val) => val,
                         Err(err) => {
                             error!(err = %self.error_formatter.format(&err), "Send error");
-                            if current_execution_outcome().is_some_and(|outcome| outcome.is_uncertain()) {
+                            if ctx.outcome.is_uncertain() {
                                 break;
                             }
                             continue;
@@ -186,6 +191,8 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         shared_caption: false,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
@@ -248,6 +255,8 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
@@ -280,9 +289,15 @@ where
                         &self.upload_media,
                         &self.add_downloaded_media,
                         &media,
-                        target,
-                        photo_url,
-                        target.link_label(ctx.link_is_visible, ctx.link_label),
+                        send_media::upload::SendPhotoUrlInput {
+                            target,
+                            photo_url,
+                            link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
+                            description: media.description.as_deref(),
+                            webpage_url: &media.webpage_url,
+                            media_options: ctx.media_options,
+                            outcome: ctx.outcome,
+                        },
                         ctx.overwrite_cache,
                     )
                     .await
@@ -310,6 +325,8 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         shared_caption: false,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
@@ -372,6 +389,8 @@ pub struct AutoQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub link_label: &'a str,
     pub video_preferences: VideoPreferences,
 }
@@ -418,6 +437,8 @@ where
             message_id: input.message_id,
             url: input.url,
             link_is_visible: input.link_is_visible,
+            media_options: input.media_options,
+            outcome: input.outcome,
             link_label: input.link_label,
             sections: sections.as_ref(),
             audio_language: &audio_language,
@@ -427,6 +448,7 @@ where
 
         // Same classification as the loud `Auto`, then send silently via the type's fulfiller.
         let (media_type, result) = classify(
+            input.outcome,
             self.get_video.as_ref(),
             self.get_audio.as_ref(),
             self.get_photo.as_ref(),
@@ -462,6 +484,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn classify(
+    outcome: &ExecutionOutcome,
     get_video: &get_media::GetVideoByURL,
     get_audio: &get_media::GetAudioByURL,
     get_photo: &get_media::GetPhotoByURL,
@@ -474,141 +497,82 @@ pub(crate) async fn classify(
     audio_first: bool,
     allow_mixed_album: bool,
 ) -> (MediaType, Option<GetMediaByURLKind>) {
+    let input = get_media::GetMediaByURLInput {
+        outcome,
+        allow_mixed_album,
+        url,
+        playlist_range: range,
+        cache_search: url.as_str(),
+        domain: url.domain(),
+        audio_language,
+        sections,
+        overwrite_cache,
+        skip_slideshow: false,
+        selected_media: None,
+        video_preferences,
+    };
     if audio_first {
-        if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
-            return (media_type, Some(result));
+        if let Some(result) = probe_audio(get_audio, input).await {
+            return (MediaType::Audio, Some(result));
         }
     }
-    if let Some((media_type, result)) = probe_video(
-        get_video,
-        url,
-        range,
-        sections,
-        audio_language,
-        overwrite_cache,
-        video_preferences,
-        allow_mixed_album,
-    )
-    .await
-    {
-        return (media_type, Some(result));
+    if let Some(result) = probe_video(get_video, input).await {
+        return (MediaType::Video, Some(result));
     }
     if !audio_first {
-        if let Some((media_type, result)) = probe_audio(get_audio, url, range, sections, audio_language, overwrite_cache).await {
-            return (media_type, Some(result));
+        if let Some(result) = probe_audio(get_audio, input).await {
+            return (MediaType::Audio, Some(result));
         }
     }
-    if let Some((media_type, result)) = probe_photo(
-        get_photo,
-        url,
-        range,
-        overwrite_cache,
-        allow_mixed_album,
-        audio_language,
-        video_preferences,
-    )
-    .await
-    {
+    if let Some((media_type, result)) = probe_photo(get_photo, input).await {
         return (media_type, Some(result));
     }
     (MediaType::Video, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn probe_video(
-    get_video: &get_media::GetVideoByURL,
-    url: &Url,
-    range: &Range,
-    sections: Option<&Sections>,
-    audio_language: &Language,
-    overwrite_cache: bool,
-    video_preferences: VideoPreferences,
-    allow_mixed_album: bool,
-) -> Option<(MediaType, GetMediaByURLKind)> {
-    match get_video
-        .execute(get_media::GetMediaByURLInput {
-            allow_mixed_album,
-            url,
-            playlist_range: range,
-            cache_search: url.as_str(),
-            domain: url.domain(),
-            audio_language,
-            sections,
-            overwrite_cache,
-            skip_slideshow: false,
-            selected_media: None,
-            video_preferences,
-        })
-        .await
-        .ok()?
-    {
-        SingleCached(file_id, description) => Some((MediaType::Video, SingleCached(file_id, description))),
-        Playlist { cached, uncached, skipped } if has_video_stream(&cached, &uncached) => {
-            Some((MediaType::Video, Playlist { cached, uncached, skipped }))
-        }
+async fn probe_video(get_video: &get_media::GetVideoByURL, input: get_media::GetMediaByURLInput<'_>) -> Option<GetMediaByURLKind> {
+    let result = get_video.execute(input).await.ok()?;
+    match &result {
+        SingleCached(..) => Some(result),
+        Playlist { cached, uncached, .. } if has_video_stream(cached, uncached) => Some(result),
         _ => None,
     }
 }
 
-async fn probe_audio(
-    get_audio: &get_media::GetAudioByURL,
-    url: &Url,
-    range: &Range,
-    sections: Option<&Sections>,
-    audio_language: &Language,
-    overwrite_cache: bool,
-) -> Option<(MediaType, GetMediaByURLKind)> {
-    match get_audio
+async fn probe_audio(get_audio: &get_media::GetAudioByURL, input: get_media::GetMediaByURLInput<'_>) -> Option<GetMediaByURLKind> {
+    let result = get_audio
         .execute(get_media::GetMediaByURLInput {
             allow_mixed_album: false,
-            url,
-            playlist_range: range,
-            cache_search: url.as_str(),
-            domain: url.domain(),
-            audio_language,
-            sections,
-            overwrite_cache,
             skip_slideshow: true,
-            selected_media: None,
             video_preferences: VideoPreferences::default(),
-        })
-        .await
-        .ok()?
-    {
-        Empty => None,
-        Playlist { uncached, .. } if !has_audio_stream(&uncached) => None,
-        result => Some((MediaType::Audio, result)),
-    }
-}
-
-async fn probe_photo(
-    get_photo: &get_media::GetPhotoByURL,
-    url: &Url,
-    range: &Range,
-    overwrite_cache: bool,
-    allow_mixed_album: bool,
-    audio_language: &Language,
-    video_preferences: VideoPreferences,
-) -> Option<(MediaType, GetMediaByURLKind)> {
-    let result = get_photo
-        .execute(get_media::GetMediaByURLInput {
-            allow_mixed_album,
-            url,
-            playlist_range: range,
-            cache_search: url.as_str(),
-            domain: url.domain(),
-            audio_language,
-            sections: None,
-            overwrite_cache,
-            skip_slideshow: true,
-            selected_media: None,
-            video_preferences,
+            ..input
         })
         .await
         .ok()?;
     match &result {
         Empty => None,
-        Playlist { cached, uncached, .. } if allow_mixed_album && has_video_stream(cached, uncached) => Some((MediaType::Video, result)),
+        Playlist { uncached, .. } if !has_audio_stream(uncached) => None,
+        _ => Some(result),
+    }
+}
+
+async fn probe_photo(
+    get_photo: &get_media::GetPhotoByURL,
+    input: get_media::GetMediaByURLInput<'_>,
+) -> Option<(MediaType, GetMediaByURLKind)> {
+    let result = get_photo
+        .execute(get_media::GetMediaByURLInput {
+            sections: None,
+            skip_slideshow: true,
+            ..input
+        })
+        .await
+        .ok()?;
+    match &result {
+        Empty => None,
+        Playlist { cached, uncached, .. } if input.allow_mixed_album && has_video_stream(cached, uncached) => {
+            Some((MediaType::Video, result))
+        }
         _ => Some((MediaType::Photo, result)),
     }
 }
@@ -687,38 +651,6 @@ impl<Messenger> Auto<Messenger> {
     }
 }
 
-impl<Messenger> Auto<Messenger> {
-    // First-success probe over video -> audio -> photo. Reports no media so the worker can try
-    // post text before falling back to the video extractor's error.
-    #[allow(clippy::too_many_arguments)]
-    async fn classify(
-        &self,
-        url: &Url,
-        range: &Range,
-        sections: Option<&Sections>,
-        audio_language: &Language,
-        overwrite_cache: bool,
-        video_preferences: VideoPreferences,
-        audio_first: bool,
-        allow_mixed_album: bool,
-    ) -> (MediaType, Option<GetMediaByURLKind>) {
-        classify(
-            self.get_video.as_ref(),
-            self.get_audio.as_ref(),
-            self.get_photo.as_ref(),
-            url,
-            range,
-            sections,
-            audio_language,
-            overwrite_cache,
-            video_preferences,
-            audio_first,
-            allow_mixed_album,
-        )
-        .await
-    }
-}
-
 pub struct AutoInput<'a> {
     pub current_message: &'a watch::Sender<Option<(i64, i64)>>,
     pub message_id: i64,
@@ -727,6 +659,8 @@ pub struct AutoInput<'a> {
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub video_preferences: VideoPreferences,
 }
 
@@ -756,18 +690,21 @@ where
             .unwrap_or_default();
         let overwrite_cache = input.params.get_bool("overwrite");
 
-        let (media_type, prefetched) = self
-            .classify(
-                input.url,
-                &playlist_range,
-                sections.as_ref(),
-                &audio_language,
-                overwrite_cache,
-                input.video_preferences,
-                is_audio_first(&self.audio_first, input.url),
-                !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
-            )
-            .await;
+        let (media_type, prefetched) = classify(
+            input.outcome,
+            self.get_video.as_ref(),
+            self.get_audio.as_ref(),
+            self.get_photo.as_ref(),
+            input.url,
+            &playlist_range,
+            sections.as_ref(),
+            &audio_language,
+            overwrite_cache,
+            input.video_preferences,
+            is_audio_first(&self.audio_first, input.url),
+            !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
+        )
+        .await;
 
         let Some(result) = &prefetched else {
             return Ok(AutoResult::NoMedia);
@@ -785,6 +722,8 @@ where
                     url: input.url,
                     chat_cfg: input.chat_cfg,
                     link_is_visible: input.link_is_visible,
+                    media_options: input.media_options,
+                    outcome: input.outcome,
                     prefetched,
                     skip_slideshow: false,
                     selected_media: None,
@@ -802,6 +741,8 @@ where
                     url: input.url,
                     chat_cfg: input.chat_cfg,
                     link_is_visible: input.link_is_visible,
+                    media_options: input.media_options,
+                    outcome: input.outcome,
                     progress_message_id: None,
                     base_text: None,
                     prefetched,
@@ -818,6 +759,8 @@ where
                     url: input.url,
                     chat_cfg: input.chat_cfg,
                     link_is_visible: input.link_is_visible,
+                    media_options: input.media_options,
+                    outcome: input.outcome,
                     prefetched,
                 }))
                 .await

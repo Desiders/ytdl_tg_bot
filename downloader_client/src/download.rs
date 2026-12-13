@@ -6,7 +6,7 @@ use tracing::{debug, info};
 
 use crate::{
     authenticated_request,
-    outcome::{current_execution_outcome, mark_execution_uncertain, record_execution_progress, ExecutionOutcome},
+    outcome::ExecutionOutcome,
     retry::{with_node_failover, NodeFailoverError},
     DownloadErrorKind, NodeAttemptErrorKind, NodeRouter,
 };
@@ -20,7 +20,7 @@ pub enum DownloadEvent {
 pub struct DownloadSession {
     meta: DownloadMeta,
     stream: tonic::Streaming<DownloadChunk>,
-    outcome: Option<ExecutionOutcome>,
+    outcome: ExecutionOutcome,
     complete: bool,
 }
 
@@ -43,28 +43,16 @@ impl DownloadSession {
         let chunk = match self.stream.message().await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => return Err(self.invalid_stream()),
-            Err(status) => {
-                let error = stream_error(status);
-                if error.is_execution_uncertain() {
-                    if let Some(outcome) = &self.outcome {
-                        outcome.mark_uncertain();
-                    }
-                }
-                return Err(error);
-            }
+            Err(status) => return Err(stream_error(status, &self.outcome)),
         };
         match chunk.payload {
             Some(Payload::Progress(progress)) => {
-                if let Some(outcome) = &self.outcome {
-                    outcome.record_progress();
-                }
+                self.outcome.record_progress();
                 Ok(Some(DownloadEvent::Progress(progress)))
             }
             Some(Payload::Data(data)) => {
                 if !data.is_empty() {
-                    if let Some(outcome) = &self.outcome {
-                        outcome.record_progress();
-                    }
+                    self.outcome.record_progress();
                 }
                 Ok(Some(DownloadEvent::Data(Bytes::from(data))))
             }
@@ -78,9 +66,7 @@ impl DownloadSession {
     }
 
     fn invalid_stream(&self) -> DownloadErrorKind {
-        if let Some(outcome) = &self.outcome {
-            outcome.mark_uncertain();
-        }
+        self.outcome.mark_uncertain();
         DownloadErrorKind::InvalidStream
     }
 }
@@ -99,6 +85,7 @@ impl DownloadSession {
 /// built, the RPC fails, or the stream sends an invalid chunk sequence.
 pub async fn download_media(
     router: &NodeRouter,
+    outcome: &ExecutionOutcome,
     domain: Option<&str>,
     request: DownloadRequest,
     on_progress: impl Fn(String) + Sync,
@@ -122,35 +109,35 @@ pub async fn download_media(
                         let response = client
                             .download_media(authenticated_request(request, &node.token)?)
                             .await
-                            .map_err(start_error)?;
+                            .map_err(|status| start_error(status, outcome))?;
                         let mut stream = response.into_inner();
 
                         loop {
-                            let chunk = stream.message().await.map_err(stream_error)?;
+                            let chunk = stream.message().await.map_err(|status| stream_error(status, outcome))?;
                             let Some(chunk) = chunk else {
-                                mark_execution_uncertain();
+                                outcome.mark_uncertain();
                                 return Err(DownloadErrorKind::InvalidStream);
                             };
                             let Some(payload) = chunk.payload else {
-                                mark_execution_uncertain();
+                                outcome.mark_uncertain();
                                 return Err(DownloadErrorKind::InvalidStream);
                             };
                             match payload {
                                 Payload::Progress(progress) => {
-                                    record_execution_progress();
+                                    outcome.record_progress();
                                     on_progress(progress);
                                 }
                                 Payload::Meta(meta) => {
-                                    record_execution_progress();
+                                    outcome.record_progress();
                                     return Ok::<_, DownloadErrorKind>(DownloadSession {
                                         meta,
                                         stream,
-                                        outcome: current_execution_outcome(),
+                                        outcome: outcome.clone(),
                                         complete: false,
                                     });
                                 }
                                 Payload::Data(_) | Payload::ThumbnailData(_) | Payload::Complete(_) => {
-                                    mark_execution_uncertain();
+                                    outcome.mark_uncertain();
                                     return Err(DownloadErrorKind::InvalidStream);
                                 }
                             }
@@ -161,12 +148,9 @@ pub async fn download_media(
             ),
         )
         .await;
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => {
-                mark_execution_uncertain();
-                return Err(DownloadErrorKind::MediaTimeout);
-            }
+        let Ok(result) = result else {
+            outcome.mark_uncertain();
+            return Err(DownloadErrorKind::MediaTimeout);
         };
         if matches!(result, Err(NodeFailoverError::AllNodesBusy | NodeFailoverError::NodeUnavailable)) {
             // No node admitted this request. Keep the same operation/delivery and
@@ -176,7 +160,7 @@ pub async fn download_media(
                 waiting_for_capacity = true;
             }
             let waiting_since = Instant::now();
-            if !NodeRouter::wait_for_status_change(&mut capacity).await {
+            if !NodeRouter::wait_for_status_change(&mut capacity, outcome).await {
                 return Err(DownloadErrorKind::NodeUnavailable);
             }
             *deadline += waiting_since.elapsed();
@@ -189,22 +173,22 @@ pub async fn download_media(
     }
 }
 
-fn start_error(status: tonic::Status) -> DownloadErrorKind {
+fn start_error(status: tonic::Status, outcome: &ExecutionOutcome) -> DownloadErrorKind {
     match status.code() {
         // The request may have reached the node before the connection failed.
         Code::Unavailable | Code::Unknown | Code::Cancelled | Code::DeadlineExceeded | Code::Internal => {
-            mark_execution_uncertain();
+            outcome.mark_uncertain();
             DownloadErrorKind::ExecutionUncertain
         }
         Code::ResourceExhausted if status.message() != proto::NODE_CAPACITY_REJECTION_MESSAGE => {
-            mark_execution_uncertain();
+            outcome.mark_uncertain();
             DownloadErrorKind::ExecutionUncertain
         }
         _ => DownloadErrorKind::Rpc(status),
     }
 }
 
-fn stream_error(status: tonic::Status) -> DownloadErrorKind {
+fn stream_error(status: tonic::Status, outcome: &ExecutionOutcome) -> DownloadErrorKind {
     if status
         .metadata()
         .get(proto::TERMINAL_DOWNLOAD_STATUS_HEADER)
@@ -214,7 +198,7 @@ fn stream_error(status: tonic::Status) -> DownloadErrorKind {
     } else {
         // Tonic can also produce INTERNAL for an HTTP/2 failure; the code alone
         // does not prove that a prior remote execution has ended.
-        mark_execution_uncertain();
+        outcome.mark_uncertain();
         DownloadErrorKind::ExecutionUncertain
     }
 }
@@ -240,7 +224,6 @@ fn classify_download_error(err: &DownloadErrorKind) -> NodeAttemptErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::outcome::track_execution;
     use futures_util::{stream, Stream};
     use proto::downloader::{
         downloader_server::{Downloader, DownloaderServer},
@@ -354,9 +337,10 @@ mod tests {
         let (first, first_task) = fake_node(service.clone()).await;
         let (second, second_task) = fake_node(service.clone()).await;
         let (router, capacity) = NodeRouter::with_test_nodes(vec![first, second]);
-        let ((), outcome) = track_execution(async {
+        let outcome = ExecutionOutcome::default();
+        {
             let mut deadline = Instant::now() + Duration::from_secs(5);
-            let download = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline);
+            let download = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline);
             tokio::pin!(download);
             assert!(tokio::time::timeout(Duration::from_secs(1), &mut download).await.is_err());
             assert_eq!(service.calls.load(Ordering::Relaxed), 2);
@@ -365,8 +349,7 @@ mod tests {
             let mut session = tokio::time::timeout(Duration::from_secs(3), download).await.unwrap().unwrap();
             assert!(matches!(session.next_event().await.unwrap(), Some(DownloadEvent::Data(data)) if data == [42][..]));
             assert_eq!(service.calls.load(Ordering::Relaxed), 3);
-        })
-        .await;
+        };
         assert!(!outcome.is_uncertain());
         first_task.abort();
         second_task.abort();
@@ -378,8 +361,9 @@ mod tests {
         let (node, server) = fake_node(service.clone()).await;
         node.mark_unavailable();
         let (router, capacity) = NodeRouter::with_test_nodes(vec![node.clone()]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(1);
-        let download = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline);
+        let download = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline);
         tokio::pin!(download);
         tokio::select! {
             _ = &mut download => panic!("Unavailable node unexpectedly completed"),
@@ -405,8 +389,9 @@ mod tests {
         let (first, first_task) = fake_node(service.clone()).await;
         let (second, second_task) = fake_node(service.clone()).await;
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(5);
-        let (result, outcome) = track_execution(download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)).await;
+        let result = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
         assert!(matches!(result, Err(DownloadErrorKind::ExecutionUncertain)));
         assert!(outcome.is_uncertain());
         assert_eq!(service.calls.load(Ordering::Relaxed), 1);
@@ -433,8 +418,9 @@ mod tests {
         // The larger advertised capacity makes the rejecting node the deterministic first choice.
         first.update_remote_status(0, 2);
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(5);
-        let session = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)
+        let session = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline)
             .await
             .unwrap();
         assert_eq!(session.meta(), &accepted.meta);
@@ -455,8 +441,9 @@ mod tests {
         let (second, second_task) = fake_node(other.clone()).await;
         first.update_remote_status(0, 2);
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(2);
-        let (result, outcome) = track_execution(download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)).await;
+        let result = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
         assert!(matches!(result, Err(DownloadErrorKind::MediaTimeout)));
         assert!(outcome.is_uncertain());
         assert_eq!(stalled.calls.load(Ordering::Relaxed), 1);
@@ -476,8 +463,9 @@ mod tests {
         let (second, second_task) = fake_node(other.clone()).await;
         first.update_remote_status(0, 2);
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(2);
-        let (result, outcome) = track_execution(download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)).await;
+        let result = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
         assert!(matches!(result, Err(DownloadErrorKind::InvalidStream)));
         assert!(outcome.is_uncertain());
         assert_eq!(invalid.calls.load(Ordering::Relaxed), 1);
@@ -495,15 +483,15 @@ mod tests {
             };
             let (node, server) = fake_node(service).await;
             let (router, _) = NodeRouter::with_test_nodes(vec![node]);
+            let outcome = ExecutionOutcome::default();
             let mut deadline = Instant::now() + Duration::from_secs(2);
-            let (result, outcome) = track_execution(async {
-                let mut session = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)
+            let result = {
+                let mut session = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline)
                     .await
                     .unwrap();
                 assert!(matches!(session.next_event().await.unwrap(), Some(DownloadEvent::Data(_))));
                 session.next_event().await
-            })
-            .await;
+            };
             if missing_completion {
                 assert!(matches!(result, Err(DownloadErrorKind::InvalidStream)));
                 assert!(outcome.is_uncertain());
@@ -523,16 +511,16 @@ mod tests {
         };
         let (node, server) = fake_node(service).await;
         let (router, _) = NodeRouter::with_test_nodes(vec![node]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(2);
-        let (result, outcome) = track_execution(async {
-            let mut session = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)
+        let result = {
+            let mut session = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline)
                 .await
                 .unwrap();
             assert!(matches!(session.next_event().await.unwrap(), Some(DownloadEvent::Data(_))));
             assert!(session.next_event().await.unwrap().is_none());
             session.next_event().await
-        })
-        .await;
+        };
         assert!(matches!(result, Ok(None)));
         assert!(!outcome.is_uncertain());
         server.abort();
@@ -549,8 +537,9 @@ mod tests {
         let (second, second_task) = fake_node(other.clone()).await;
         first.update_remote_status(0, 2);
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(5);
-        let (result, outcome) = track_execution(download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)).await;
+        let result = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
         assert!(matches!(result, Err(DownloadErrorKind::ExecutionUncertain)));
         assert!(outcome.is_uncertain());
         assert_eq!(failed.calls.load(Ordering::Relaxed), 1);
@@ -574,8 +563,9 @@ mod tests {
         let (second, second_task) = fake_node(other.clone()).await;
         first.update_remote_status(0, 2);
         let (router, _) = NodeRouter::with_test_nodes(vec![first, second]);
+        let outcome = ExecutionOutcome::default();
         let mut deadline = Instant::now() + Duration::from_secs(5);
-        let result = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
+        let result = download_media(&router, &outcome, None, DownloadRequest::default(), |_| {}, &mut deadline).await;
         assert!(matches!(result, Err(DownloadErrorKind::Rpc(ref status)) if status.code() == Code::Internal));
         assert_eq!(failed.calls.load(Ordering::Relaxed), 1);
         assert_eq!(other.calls.load(Ordering::Relaxed), 0);
@@ -583,16 +573,16 @@ mod tests {
         second_task.abort();
     }
 
-    #[tokio::test]
-    async fn established_stream_capacity_error_is_not_an_admission_rejection() {
-        let (error, outcome) =
-            track_execution(async { stream_error(tonic::Status::resource_exhausted("Synthetic stream exhaustion")) }).await;
+    #[test]
+    fn established_stream_capacity_error_is_not_an_admission_rejection() {
+        let outcome = ExecutionOutcome::default();
+        let error = stream_error(tonic::Status::resource_exhausted("Synthetic stream exhaustion"), &outcome);
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ExecutionUncertain);
         assert!(outcome.is_uncertain());
     }
 
-    #[tokio::test]
-    async fn transport_codes_are_uncertain_in_both_rpc_phases() {
+    #[test]
+    fn transport_codes_are_uncertain_in_both_rpc_phases() {
         for code in [
             Code::Unavailable,
             Code::Unknown,
@@ -601,73 +591,82 @@ mod tests {
             Code::Internal,
         ] {
             for classify in [start_error, stream_error] {
-                let (error, outcome) = track_execution(async { classify(tonic::Status::new(code, "Synthetic transport failure")) }).await;
+                let outcome = ExecutionOutcome::default();
+                let error = classify(tonic::Status::new(code, "Synthetic transport failure"), &outcome);
                 assert!(error.is_execution_uncertain(), "{code:?}");
                 assert!(outcome.is_uncertain(), "{code:?}");
             }
         }
     }
 
-    #[tokio::test]
-    async fn confirmed_terminal_stream_errors_do_not_mark_execution_uncertain() {
+    #[test]
+    fn confirmed_terminal_stream_errors_do_not_mark_execution_uncertain() {
         for code in [Code::Aborted, Code::Internal, Code::InvalidArgument, Code::NotFound] {
-            let (error, outcome) = track_execution(async {
+            let outcome = ExecutionOutcome::default();
+            let error = {
                 let mut status = tonic::Status::new(code, "Synthetic terminal failure");
                 status
                     .metadata_mut()
                     .insert(proto::TERMINAL_DOWNLOAD_STATUS_HEADER, MetadataValue::from_static("true"));
-                stream_error(status)
-            })
-            .await;
+                stream_error(status, &outcome)
+            };
             assert!(matches!(error, DownloadErrorKind::Rpc(ref status) if status.code() == code));
             assert!(!outcome.is_uncertain(), "{code:?}");
         }
     }
 
-    #[tokio::test]
-    async fn admission_rejection_does_not_mark_execution_uncertain() {
-        let (error, outcome) =
-            track_execution(async { start_error(tonic::Status::resource_exhausted(proto::NODE_CAPACITY_REJECTION_MESSAGE)) }).await;
+    #[test]
+    fn admission_rejection_does_not_mark_execution_uncertain() {
+        let outcome = ExecutionOutcome::default();
+        let error = start_error(tonic::Status::resource_exhausted(proto::NODE_CAPACITY_REJECTION_MESSAGE), &outcome);
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ResourceExhausted);
         assert!(!outcome.is_uncertain());
     }
 
     #[test]
     fn transport_failure_does_not_permit_cross_node_execution() {
-        let error = start_error(tonic::Status::unavailable("synthetic transport loss"));
+        let outcome = ExecutionOutcome::default();
+        let error = start_error(tonic::Status::unavailable("synthetic transport loss"), &outcome);
         assert!(matches!(error, DownloadErrorKind::ExecutionUncertain));
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ExecutionUncertain);
     }
 
-    #[tokio::test]
-    async fn uncertain_start_result_is_retained_by_the_worker_outcome() {
-        let (error, outcome) = track_execution(async { start_error(tonic::Status::unavailable("synthetic transport loss")) }).await;
+    #[test]
+    fn uncertain_start_result_is_retained_by_the_worker_outcome() {
+        let outcome = ExecutionOutcome::default();
+        let error = start_error(tonic::Status::unavailable("synthetic transport loss"), &outcome);
         assert!(error.is_execution_uncertain());
         assert!(outcome.is_uncertain());
     }
 
     #[test]
     fn initial_capacity_rejection_remains_safe_to_fail_over() {
-        let error = start_error(tonic::Status::resource_exhausted("synthetic full node"));
+        let outcome = ExecutionOutcome::default();
+        let error = start_error(tonic::Status::resource_exhausted("synthetic full node"), &outcome);
         assert!(error.is_execution_uncertain());
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ExecutionUncertain);
     }
 
     #[test]
     fn only_the_downloader_admission_response_allows_capacity_failover() {
-        let error = start_error(tonic::Status::resource_exhausted(proto::NODE_CAPACITY_REJECTION_MESSAGE));
+        let outcome = ExecutionOutcome::default();
+        let error = start_error(tonic::Status::resource_exhausted(proto::NODE_CAPACITY_REJECTION_MESSAGE), &outcome);
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ResourceExhausted);
 
         let mut later_error = tonic::Status::resource_exhausted(proto::NODE_CAPACITY_REJECTION_MESSAGE);
         later_error
             .metadata_mut()
             .insert(proto::TERMINAL_DOWNLOAD_STATUS_HEADER, MetadataValue::from_static("true"));
-        assert_eq!(classify_download_error(&stream_error(later_error)), NodeAttemptErrorKind::Fatal);
+        assert_eq!(
+            classify_download_error(&stream_error(later_error, &outcome)),
+            NodeAttemptErrorKind::Fatal
+        );
     }
 
     #[test]
     fn deadline_after_stream_start_is_an_uncertain_execution() {
-        let error = stream_error(tonic::Status::deadline_exceeded("synthetic timeout"));
+        let outcome = ExecutionOutcome::default();
+        let error = stream_error(tonic::Status::deadline_exceeded("synthetic timeout"), &outcome);
         assert!(error.is_execution_uncertain());
         assert_eq!(classify_download_error(&error), NodeAttemptErrorKind::ExecutionUncertain);
     }

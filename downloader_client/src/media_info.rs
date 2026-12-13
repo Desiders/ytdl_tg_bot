@@ -7,8 +7,8 @@ use tonic::{transport::Channel, Code, Request, Response, Status};
 use tracing::info;
 
 use crate::{
-    authenticated_request, outcome::record_execution_progress, with_node_failover, GetMediaInfoErrorKind, NodeAttemptErrorKind,
-    NodeFailoverError, NodeRouter,
+    authenticated_request, outcome::ExecutionOutcome, with_node_failover, GetMediaInfoErrorKind, NodeAttemptErrorKind, NodeFailoverError,
+    NodeRouter,
 };
 
 const MAX_DECODING_MESSAGE_SIZE: usize = 30 * 1024 * 1024;
@@ -21,10 +21,11 @@ const MAX_DECODING_MESSAGE_SIZE: usize = 30 * 1024 * 1024;
 /// built, or the RPC fails.
 pub async fn get_media_info(
     router: &NodeRouter,
+    outcome: &ExecutionOutcome,
     domain: Option<&str>,
     request: MediaInfoRequest,
 ) -> Result<MediaInfoResponse, GetMediaInfoErrorKind> {
-    fetch_media_info(router, domain, request, |mut client, request| async move {
+    fetch_media_info(router, outcome, domain, request, |mut client, request| async move {
         client.get_media_info(request).await
     })
     .await
@@ -38,10 +39,11 @@ pub async fn get_media_info(
 /// built, or the RPC fails.
 pub async fn list_media_formats(
     router: &NodeRouter,
+    outcome: &ExecutionOutcome,
     domain: Option<&str>,
     request: ListMediaFormatsRequest,
 ) -> Result<MediaFormatCatalog, GetMediaInfoErrorKind> {
-    fetch_media_info(router, domain, request, |mut client, request| async move {
+    fetch_media_info(router, outcome, domain, request, |mut client, request| async move {
         client.list_media_formats(request).await
     })
     .await
@@ -49,6 +51,7 @@ pub async fn list_media_formats(
 
 async fn fetch_media_info<T, U, Fut>(
     router: &NodeRouter,
+    outcome: &ExecutionOutcome,
     domain: Option<&str>,
     request: T,
     call: impl Fn(DownloaderClient<Channel>, Request<T>) -> Fut,
@@ -70,7 +73,7 @@ where
                 async move {
                     let client = DownloaderClient::new(node.channel.clone()).max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE);
                     let response = call(client, authenticated_request(request, &node.token)?).await?;
-                    record_execution_progress();
+                    outcome.record_progress();
                     Ok::<_, GetMediaInfoErrorKind>(response.into_inner())
                 }
             },
@@ -86,7 +89,7 @@ where
             info!("No node can fetch media information; waiting for a status change");
             waiting_for_node = true;
         }
-        if !NodeRouter::wait_for_status_change(&mut capacity).await {
+        if !NodeRouter::wait_for_status_change(&mut capacity, outcome).await {
             return Err(GetMediaInfoErrorKind::NodeUnavailable);
         }
     }

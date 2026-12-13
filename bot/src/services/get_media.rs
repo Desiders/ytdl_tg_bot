@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
 use serde::Deserialize;
@@ -58,7 +59,9 @@ pub enum GetMediaByURLErrorKind {
     Resolve(#[from] ClientResolveSourceErrorKind),
 }
 
+#[derive(Clone, Copy)]
 pub struct GetMediaByURLInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
     pub url: &'a Url,
     pub playlist_range: &'a Range,
     pub cache_search: &'a str,
@@ -256,6 +259,7 @@ async fn get_media_by_url(
     media_type: MediaType,
     tx_manager: &dyn TxManager,
     GetMediaByURLInput {
+        outcome,
         url,
         playlist_range,
         cache_search,
@@ -358,7 +362,7 @@ async fn get_media_by_url(
     // An album/playlist resolves to several URLs; the `items` range selects among them, like it
     // selects entries of a regular playlist on the node.
     let resolved_urls = if matches!(media_type, MediaType::Audio) {
-        resolve_to_drm_free(router, url)
+        resolve_to_drm_free(router, outcome, url)
             .await?
             .map(|urls| select_by_range(urls, *playlist_range))
     } else {
@@ -414,6 +418,7 @@ async fn get_media_by_url(
             for (position, url) in urls {
                 let response = get_media_info(
                     router,
+                    outcome,
                     url.domain(),
                     MediaInfoRequest {
                         url: url.as_str().to_owned(),
@@ -454,6 +459,7 @@ async fn get_media_by_url(
         }
         _ => get_media_info(
             router,
+            outcome,
             domain,
             MediaInfoRequest {
                 url: url.as_str().to_owned(),

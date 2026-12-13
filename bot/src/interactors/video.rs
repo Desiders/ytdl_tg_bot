@@ -1,6 +1,6 @@
 use std::{str::FromStr as _, sync::Arc};
 
-use downloader_client::outcome::current_execution_outcome;
+use downloader_client::outcome::ExecutionOutcome;
 use rust_i18n::t;
 use telers::errors::HandlerError;
 use tokio::sync::watch;
@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::{
     config::Config,
-    entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, Params, Range, Sections},
+    entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
     interactors::{auto::FulfillCtx, photo, Interactor},
     services::{
@@ -80,6 +80,8 @@ pub struct DownloadInput<'a> {
     pub url: &'a Url,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub prefetched: Option<GetMediaByURLKind>,
     pub skip_slideshow: bool,
     pub selected_media: Option<&'a SelectedMedia>,
@@ -103,11 +105,20 @@ where
         let link_label = input.link_is_visible.then_some(link.as_ref());
 
         let progress_message_id = if let Some(message_id) = input.progress_message_id {
-            let _ = progress::is_preparing(self.messenger.as_ref(), input.chat_id, message_id, locale.as_str(), None).await;
+            let _ = progress::is_preparing(
+                self.messenger.as_ref(),
+                input.outcome,
+                input.chat_id,
+                message_id,
+                locale.as_str(),
+                None,
+            )
+            .await;
             message_id
         } else {
             let progress_message = match progress::new(
                 self.messenger.as_ref(),
+                Some(input.outcome),
                 t!("download.preparing", locale = locale.as_str()).as_ref(),
                 input.chat_id,
                 Some(input.message_id),
@@ -133,6 +144,7 @@ where
                     let text = progress::range_error(&err, locale.as_str());
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -154,6 +166,7 @@ where
                     let text = t!("download.error_parse_sections", locale = locale.as_str());
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -178,6 +191,7 @@ where
             None => {
                 self.get_media
                     .execute(get_media::GetMediaByURLInput {
+                        outcome: input.outcome,
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
@@ -199,6 +213,8 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
+                        outcome: input.outcome,
+                        media_options: input.media_options,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: Some(progress_message_id),
@@ -215,6 +231,7 @@ where
                     let text = progress::send_error(&err, locale.as_str(), &self.error_formatter, false).render(Some(input.url), None);
                     let _ = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -243,9 +260,15 @@ where
                             &self.upload_photo,
                             &self.add_photo,
                             &media,
-                            target,
-                            photo_url,
-                            target.link_label(input.link_is_visible, &link),
+                            send_media::upload::SendPhotoUrlInput {
+                                target,
+                                photo_url,
+                                link_label: target.link_label(input.link_is_visible, &link),
+                                description: media.description.as_deref(),
+                                webpage_url: &media.webpage_url,
+                                media_options: input.media_options,
+                                outcome: input.outcome,
+                            },
                             overwrite_cache,
                         )
                         .await
@@ -273,7 +296,7 @@ where
                         continue;
                     }
                     let (mut download_input, mut err_receiver, mut progress_receiver) =
-                        media::DownloadMediaInput::new_with_progress(download_url, &media, sections.as_ref(), formats);
+                        media::DownloadMediaInput::new_with_progress(input.outcome, download_url, &media, sections.as_ref(), formats);
                     download_input.max_video_height = input.video_preferences.max_height;
                     let download_res = Box::pin(progress::with_optional_updates(
                         self.media_downloader.execute(download_input),
@@ -281,8 +304,11 @@ where
                             while let Some(progress_str) = progress_receiver.recv().await {
                                 if progress::is_downloading_with_progress(
                                     self.messenger.as_ref(),
-                                    input.chat_id,
-                                    progress_message_id,
+                                    input.outcome,
+                                    EditTarget::ChatMessage {
+                                        chat_id: input.chat_id,
+                                        message_id: progress_message_id,
+                                    },
                                     progress_str,
                                     progress::PlaylistItem {
                                         current_media_index: if shared_caption {
@@ -348,6 +374,8 @@ where
 
                     let uploaded = match Box::pin(progress::while_sending(
                         Box::pin(self.upload_media.execute(send_media::upload::SendVideoInput {
+                            outcome: input.outcome,
+                            media_options: input.media_options,
                             target,
                             media_for_upload,
                             name: media.title.as_deref().unwrap_or(media.id.as_ref()),
@@ -359,6 +387,7 @@ where
                             link_label: target.link_label(input.link_is_visible, &link),
                         })),
                         self.messenger.as_ref(),
+                        input.outcome,
                         EditTarget::ChatMessage {
                             chat_id: input.chat_id,
                             message_id: progress_message_id,
@@ -375,7 +404,7 @@ where
                                 media,
                                 progress::send_error(&err, locale.as_str(), &self.error_formatter, playlist_len == 1),
                             ));
-                            if current_execution_outcome().is_some_and(|outcome| outcome.is_uncertain()) {
+                            if input.outcome.is_uncertain() {
                                 break;
                             }
                             continue;
@@ -418,6 +447,8 @@ where
                 let result = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        outcome: input.outcome,
+                        media_options: input.media_options,
                         shared_caption,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),
@@ -441,6 +472,7 @@ where
                     let text = message.render(Some(input.url), None);
                     if let Err(err) = progress::is_error_in_progress(
                         self.messenger.as_ref(),
+                        Some(input.outcome),
                         input.chat_id,
                         progress_message_id,
                         &text,
@@ -452,7 +484,7 @@ where
                         error!(err = %self.error_formatter.format(&err), "Report playlist failure");
                     }
                 } else if playlist_len > 1 {
-                    let _ = progress::delete(self.messenger.as_ref(), input.chat_id, progress_message_id).await;
+                    let _ = progress::delete(self.messenger.as_ref(), input.outcome, input.chat_id, progress_message_id).await;
                 }
                 sent_message = result.ok().flatten();
             }
@@ -460,6 +492,7 @@ where
                 warn!("Empty playlist");
                 let _ = progress::is_error_in_progress(
                     self.messenger.as_ref(),
+                    Some(input.outcome),
                     input.chat_id,
                     progress_message_id,
                     &t!("download.playlist_empty", locale = locale.as_str()),
@@ -480,6 +513,7 @@ where
                 .render(Some(input.url), None);
                 let _ = progress::is_error_in_progress(
                     self.messenger.as_ref(),
+                    Some(input.outcome),
                     input.chat_id,
                     progress_message_id,
                     &text,
@@ -543,6 +577,8 @@ pub struct DownloadQuietInput<'a> {
     pub params: &'a Params,
     pub url: &'a Url,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub link_label: &'a str,
     pub video_preferences: VideoPreferences,
 }
@@ -589,6 +625,8 @@ where
             message_id: input.message_id,
             url: input.url,
             link_is_visible: input.link_is_visible,
+            media_options: input.media_options,
+            outcome: input.outcome,
             link_label: input.link_label,
             sections: sections.as_ref(),
             audio_language: &audio_language,
@@ -599,6 +637,7 @@ where
         match self
             .get_media
             .execute(get_media::GetMediaByURLInput {
+                outcome: input.outcome,
                 allow_mixed_album: false,
                 url: input.url,
                 playlist_range: &playlist_range,
@@ -637,6 +676,8 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
@@ -667,9 +708,15 @@ where
                             &self.upload_photo,
                             &self.add_photo,
                             &media,
-                            target,
-                            photo_url,
-                            target.link_label(ctx.link_is_visible, ctx.link_label),
+                            send_media::upload::SendPhotoUrlInput {
+                                target,
+                                photo_url,
+                                link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
+                                description: media.description.as_deref(),
+                                webpage_url: &media.webpage_url,
+                                media_options: ctx.media_options,
+                                outcome: ctx.outcome,
+                            },
                             ctx.overwrite_cache,
                         )
                         .await
@@ -693,7 +740,7 @@ where
                         continue;
                     }
                     let (mut download_input, mut err_receiver, _) =
-                        media::DownloadMediaInput::new_with_progress(ctx.url, &media, ctx.sections, formats);
+                        media::DownloadMediaInput::new_with_progress(ctx.outcome, ctx.url, &media, ctx.sections, formats);
                     download_input.max_video_height = ctx.video_preferences.max_height;
                     let result = self.media_downloader.execute(download_input).await;
                     while let Some(err) = err_receiver.recv().await {
@@ -710,6 +757,8 @@ where
                     let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendVideoInput {
+                            outcome: ctx.outcome,
+                            media_options: ctx.media_options,
                             target,
                             media_for_upload,
                             name: media.title.as_deref().unwrap_or(media.id.as_ref()),
@@ -725,7 +774,7 @@ where
                         Ok(val) => val,
                         Err(err) => {
                             error!(err = %self.error_formatter.format(&err), "Send error");
-                            if current_execution_outcome().is_some_and(|outcome| outcome.is_uncertain()) {
+                            if ctx.outcome.is_uncertain() {
                                 break;
                             }
                             continue;
@@ -768,6 +817,8 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        outcome: ctx.outcome,
+                        media_options: ctx.media_options,
                         shared_caption,
                         chat_id: ctx.chat_id,
                         reply_to_message_id: Some(ctx.message_id),
@@ -840,6 +891,8 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
+                        media_options: MediaOptions::default(),
+                        outcome: &ExecutionOutcome::default(),
                         shared_caption: false,
                         chat_id: input.chat_id,
                         reply_to_message_id: Some(input.message_id),

@@ -1,7 +1,8 @@
 pub mod format;
 pub mod telegram;
 
-use crate::entities::{MediaForUpload, MediaInPlaylist};
+use crate::entities::{MediaForUpload, MediaInPlaylist, MediaOptions};
+use downloader_client::outcome::ExecutionOutcome;
 
 use serde::{Deserialize, Serialize};
 use std::{future::Future, ops::Range};
@@ -49,6 +50,7 @@ pub struct SentMessage {
 }
 
 pub struct SendTextRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub chat_id: i64,
     pub text: &'a str,
     pub reply_to_message_id: Option<i64>,
@@ -63,6 +65,7 @@ pub enum EditTarget<'a> {
 }
 
 pub struct EditTextRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     /// Transient download progress may be skipped when Telegram is busy.
     pub is_progress: bool,
     pub target: EditTarget<'a>,
@@ -73,6 +76,7 @@ pub struct EditTextRequest<'a> {
 }
 
 pub struct EditCaptionRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub target: EditTarget<'a>,
     pub text: &'a str,
     pub format: Option<TextFormat>,
@@ -130,6 +134,7 @@ impl MenuMessage {
 }
 
 pub struct EditMenuRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub target: MenuMessage,
     pub text: &'a str,
     pub keyboard: &'a Keyboard,
@@ -151,6 +156,7 @@ pub enum RichBlock {
 }
 
 pub struct SendRichMenuRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub chat_id: i64,
     pub ephemeral: Option<EphemeralMessage>,
     pub reply_to_message_id: Option<i64>,
@@ -158,6 +164,7 @@ pub struct SendRichMenuRequest<'a> {
 }
 
 pub struct EditRichMenuRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub target: MenuMessage,
     pub blocks: &'a [RichBlock],
 }
@@ -167,7 +174,8 @@ pub struct AnswerCallbackRequest<'a> {
     pub text: Option<&'a str>,
 }
 
-pub struct DeleteMessageRequest {
+pub struct DeleteMessageRequest<'a> {
+    pub outcome: Option<&'a ExecutionOutcome>,
     pub chat_id: i64,
     pub message_id: i64,
 }
@@ -229,6 +237,8 @@ pub struct UploadedMedia {
 }
 
 pub struct UploadVideoRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
@@ -241,6 +251,7 @@ pub struct UploadVideoRequest<'a> {
 }
 
 pub struct UploadAudioRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
@@ -254,6 +265,8 @@ pub struct UploadAudioRequest<'a> {
 }
 
 pub struct UploadPhotoRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
@@ -263,6 +276,8 @@ pub struct UploadPhotoRequest<'a> {
 }
 
 pub struct UploadPhotoUrlRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub photo_url: &'a Url,
     pub description: Option<&'a str>,
@@ -271,6 +286,8 @@ pub struct UploadPhotoUrlRequest<'a> {
 }
 
 pub struct SendMediaByIdRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
     pub remote_id: &'a str,
@@ -281,6 +298,8 @@ pub struct SendMediaByIdRequest<'a> {
 }
 
 pub struct EditMediaByIdRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: EditTarget<'a>,
     pub remote_id: &'a str,
     pub webpage_url: Option<&'a Url>,
@@ -290,6 +309,8 @@ pub struct EditMediaByIdRequest<'a> {
 }
 
 pub struct SendMediaGroupRequest<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub shared_caption: bool,
     pub chat_id: i64,
     pub reply_to_message_id: Option<i64>,
@@ -309,7 +330,7 @@ pub trait MessengerPort: Send + Sync {
 
     fn edit_caption(&self, request: EditCaptionRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
-    fn delete_message(&self, request: DeleteMessageRequest) -> impl Future<Output = Result<(), MessengerError>> + Send;
+    fn delete_message(&self, request: DeleteMessageRequest<'_>) -> impl Future<Output = Result<(), MessengerError>> + Send;
 
     fn delete_ephemeral_message(
         &self,

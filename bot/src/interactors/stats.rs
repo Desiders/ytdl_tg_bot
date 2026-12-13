@@ -175,6 +175,7 @@ where
         if let Err(err) = self
             .messenger
             .send_text(SendTextRequest {
+                outcome: None,
                 chat_id: input.chat_id,
                 text: &text,
                 reply_to_message_id: input.reply_to_message_id,

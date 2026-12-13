@@ -111,6 +111,7 @@ where
         } else if let Some(target @ MenuMessage::EphemeralMessage { .. }) = notice_target {
             self.messenger
                 .edit_menu(EditMenuRequest {
+                    outcome: None,
                     target,
                     text: &html_quote(text),
                     keyboard: &Keyboard { rows: Vec::new() },
@@ -119,6 +120,7 @@ where
         } else {
             self.messenger
                 .send_text(SendTextRequest {
+                    outcome: None,
                     chat_id: user_id,
                     text,
                     reply_to_message_id: None,

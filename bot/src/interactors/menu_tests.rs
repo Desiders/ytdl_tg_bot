@@ -179,7 +179,7 @@ impl MessengerPort for RecordingMessenger {
         self.record(format!("ephemeral delete {chat_id}:{receiver_user_id}:{ephemeral_message_id}"));
         ready(Ok(()))
     }
-    async fn delete_message(&self, request: DeleteMessageRequest) -> Result<(), MessengerError> {
+    async fn delete_message(&self, request: DeleteMessageRequest<'_>) -> Result<(), MessengerError> {
         self.record(format!("delete {}:{}", request.chat_id, request.message_id));
         Err(MessengerError::new("Synthetic delete failure"))
     }
