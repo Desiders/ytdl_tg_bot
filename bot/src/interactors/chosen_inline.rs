@@ -605,7 +605,7 @@ where
                 errs.push(err);
             }
 
-            let (media_for_upload, _format, duration) = match download_res {
+            let (audio, _) = match download_res {
                 Ok(Some(val)) => val,
                 result => {
                     let message = progress::download_error(
@@ -632,12 +632,9 @@ where
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
                     },
-                    media_for_upload,
-                    name: media.title.as_deref().unwrap_or(media.id.as_ref()),
-                    title: media.title.as_deref(),
-                    performer: media.uploader.as_deref(),
+                    audio,
+                    media_id: &media.id,
                     caption: None,
-                    duration,
                     description: None,
                     webpage_url: &media.webpage_url,
                     link_label: Some(&link),

@@ -75,8 +75,10 @@ use crate::{
 struct State {
     events: Mutex<Vec<String>>,
     upload_targets: Mutex<Vec<UploadTarget>>,
+    audio_uploads: Mutex<Vec<(Option<String>, Option<String>)>>,
     replies: Mutex<VecDeque<Option<Status>>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
+    download_meta: DownloadMeta,
     catalog_error: Option<Status>,
     video_info: Mutex<Option<MediaInfoResponse>>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
@@ -194,7 +196,10 @@ impl Downloader for FakeNode {
                         if state.meta_waits_for_progress_edit {
                             state.progress_edit_recorded.notified().await;
                         }
-                        Payload::Meta(DownloadMeta { ext, ..Default::default() })
+                        Payload::Meta(DownloadMeta {
+                            ext,
+                            ..state.download_meta.clone()
+                        })
                     }
                     2..=9 => Payload::Data(vec![1; 1024]),
                     10 => Payload::Complete(true),
@@ -394,6 +399,14 @@ impl MessengerPort for RecordingMessenger {
     }
     async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         self.upload(request.media_for_upload).await?;
+        if let Some(title) = request.title {
+            assert_eq!(request.name, title);
+        }
+        self.0
+            .audio_uploads
+            .lock()
+            .unwrap()
+            .push((request.title.map(str::to_owned), request.performer.map(str::to_owned)));
         self.uploaded("audio", request.target, request.caption, request.description)
     }
     async fn send_video_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
@@ -779,9 +792,9 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                         display_id: None,
                         webpage_url: Url::parse(&format!("https://example.test/watch?v={index}&list=synthetic")).unwrap(),
                         direct_url: Some(Url::parse(&format!("https://example.test/{index}.jpg")).unwrap()),
-                        title: None,
+                        title: Some("Source title".into()),
                         language: None,
-                        uploader: None,
+                        uploader: Some("Source uploader".into()),
                         duration: None,
                         playlist_index: index + 1,
                         thumbnail: None,
@@ -910,6 +923,33 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
         let events = fixture.state.events.lock().unwrap();
         assert_eq!(events.iter().filter(|event| *event == "media edit rejected").count(), 2);
         assert!(!events.iter().any(|event| event == "delete" || event == "final command send"));
+    }
+}
+
+#[tokio::test]
+async fn audio_uploads_prefer_downloaded_tags_and_fall_back_per_field() {
+    for (title, artist, expected_title, expected_artist) in [
+        (Some("Track"), Some("Artist"), "Track", "Artist"),
+        (Some("Track"), None, "Track", "Source uploader"),
+        (None, Some("Artist"), "Source title", "Artist"),
+        (None, None, "Source title", "Source uploader"),
+    ] {
+        let fixture = Fixture::new(State {
+            download_meta: DownloadMeta {
+                audio_title: title.map(str::to_owned),
+                audio_artist: artist.map(str::to_owned),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+        assert!(fixture.command(true, 1).await.is_some());
+        assert!(fixture.quiet(true, 1).await.is_some());
+        assert!(fixture.inline(true).await);
+        assert_eq!(
+            *fixture.state.audio_uploads.lock().unwrap(),
+            vec![(Some(expected_title.to_owned()), Some(expected_artist.to_owned())); 3]
+        );
     }
 }
 

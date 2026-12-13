@@ -344,6 +344,9 @@ Proto file: [proto/proto/downloader.proto](proto/proto/downloader.proto)
 - `height`
 - `duration`
 - `has_thumbnail`
+- optional `audio_title` and `audio_artist`
+
+For audio, use the same yt-dlp data for the embedded tags and Telegram, including fresh metadata for exact format selections. Prefer the track name and artist credits, then the source title and creator or uploader. Use `release_year` or the year from `release_date` for the release year. Keep yt-dlp's native album and track number tags. Prefer the largest square thumbnail for artwork, followed by the primary thumbnail and existing fallbacks. If a node omits either audio field, the bot falls back to the original title or uploader for that field. Existing cached Telegram files keep their tags until a fresh download.
 
 `DownloadChunk` currently supports:
 

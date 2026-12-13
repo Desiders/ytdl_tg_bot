@@ -24,7 +24,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 
 - Auto media-type detection — send a link and the bot picks video / audio / photo for you
 - Video download
-- Audio download
+- Audio downloads with the track title, artist, album, release year, track number and cover art when available
 - Photo download
 - Playlist download
 - Post text and quote/reply context — added after automatic media delivery, with text-only posts supported where the source provides metadata

@@ -121,7 +121,7 @@ where
                     while let Some(err) = err_receiver.recv().await {
                         error!(%err, "Download candidate error");
                     }
-                    let (media_for_upload, _format, duration) = match result {
+                    let (audio, _) = match result {
                         Ok(Some(prepared)) => prepared,
                         Ok(None) => continue,
                         Err(err) => {
@@ -133,12 +133,9 @@ where
                         .upload_media
                         .execute(send_media::upload::SendAudioInput {
                             target,
-                            media_for_upload,
-                            name: media.title.as_deref().unwrap_or(media.id.as_ref()),
-                            title: media.title.as_deref(),
-                            performer: media.uploader.as_deref(),
+                            audio,
+                            media_id: &media.id,
                             caption: None,
-                            duration,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(ctx.link_is_visible, ctx.link_label),

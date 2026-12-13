@@ -263,7 +263,7 @@ where
                     while let Some(err) = err_receiver.recv().await {
                         candidate_errs.push(err);
                     }
-                    let (media_for_upload, format, duration) = match download_res {
+                    let (audio, format) = match download_res {
                         Ok(Some(prepared)) => prepared,
                         Err(err @ media::DownloadMediaErrorKind::FormatUnavailable) if input.selected_media.is_some() => {
                             return Err(HandlerError::new(err))
@@ -300,12 +300,9 @@ where
                     let uploaded = match progress::while_sending(
                         self.upload_media.execute(send_media::upload::SendAudioInput {
                             target,
-                            media_for_upload,
-                            name: media.title.as_deref().unwrap_or(media.id.as_ref()),
-                            title: media.title.as_deref(),
-                            performer: media.uploader.as_deref(),
+                            audio,
+                            media_id: &media.id,
                             caption: input.base_text,
-                            duration,
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),

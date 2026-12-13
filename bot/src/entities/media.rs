@@ -318,6 +318,14 @@ impl fmt::Debug for MediaByteStream {
 }
 
 #[derive(Debug)]
+pub struct AudioForUpload {
+    pub file: MediaForUpload,
+    pub title: Option<String>,
+    pub performer: Option<String>,
+    pub duration: Option<i64>,
+}
+
+#[derive(Debug)]
 pub struct MediaForUpload {
     pub path: PathBuf,
     pub thumb_stream: Option<MediaByteStream>,

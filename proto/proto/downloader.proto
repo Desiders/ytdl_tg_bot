@@ -171,6 +171,8 @@ message DownloadMeta {
   optional int64 height = 3;
   optional int64 duration = 4;
   bool has_thumbnail = 5;
+  optional string audio_title = 6;
+  optional string audio_artist = 7;
 }
 
 message DownloadChunk {

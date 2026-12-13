@@ -267,6 +267,7 @@ mod tests {
         error_after_completion: bool,
         stall_before_meta: bool,
         invalid_first_chunk: bool,
+        meta: DownloadMeta,
     }
 
     #[tonic::async_trait]
@@ -305,7 +306,7 @@ mod tests {
             }
             let mut chunks = vec![
                 Ok(DownloadChunk {
-                    payload: Some(Payload::Meta(DownloadMeta::default())),
+                    payload: Some(Payload::Meta(self.meta.clone())),
                 }),
                 Ok(DownloadChunk {
                     payload: Some(Payload::Data(vec![42])),
@@ -419,7 +420,14 @@ mod tests {
             aborted: true,
             ..FakeDownloader::default()
         };
-        let accepted = FakeDownloader::default();
+        let accepted = FakeDownloader {
+            meta: DownloadMeta {
+                audio_title: Some("Song".into()),
+                audio_artist: Some("Performer".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let (first, first_task) = fake_node(rejected.clone()).await;
         let (second, second_task) = fake_node(accepted.clone()).await;
         // The larger advertised capacity makes the rejecting node the deterministic first choice.
@@ -429,7 +437,7 @@ mod tests {
         let session = download_media(&router, None, DownloadRequest::default(), |_| {}, &mut deadline)
             .await
             .unwrap();
-        assert_eq!(session.meta(), &DownloadMeta::default());
+        assert_eq!(session.meta(), &accepted.meta);
         assert_eq!(rejected.calls.load(Ordering::Relaxed), 1);
         assert_eq!(accepted.calls.load(Ordering::Relaxed), 1);
         first_task.abort();

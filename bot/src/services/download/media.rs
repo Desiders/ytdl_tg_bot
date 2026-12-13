@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use futures_util::Stream;
 use proto::{
-    downloader::{DownloadRequest, ExactFormat, Section},
+    downloader::{DownloadMeta, DownloadRequest, ExactFormat, Section},
     FORMAT_UNAVAILABLE,
 };
 use std::{
@@ -19,7 +19,7 @@ use tracing::instrument;
 use url::Url;
 
 use crate::{
-    entities::{Media, MediaByteStream, MediaForUpload, MediaFormat, RawMediaWithFormat, Sections},
+    entities::{AudioForUpload, Media, MediaByteStream, MediaForUpload, MediaFormat, RawMediaWithFormat, Sections},
     interactors::Interactor,
     services::node_router::{download_media, DownloadErrorKind, DownloadEvent, DownloadSession, NodeRouter},
 };
@@ -138,7 +138,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                     path,
                     thumb_stream,
                     format,
-                    duration,
+                    meta,
                     stream,
                 }) => {
                     let media_for_upload = MediaForUpload {
@@ -148,7 +148,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                         stream,
                         deadline,
                     };
-                    return Ok(Some((media_for_upload, format, duration)));
+                    return Ok(Some((media_for_upload, format, meta.duration)));
                 }
                 Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
                 Err(err) => return Err(err),
@@ -171,7 +171,7 @@ impl DownloadAudio {
 }
 
 impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
-    type Output = Option<(MediaForUpload, MediaFormat, Option<i64>)>;
+    type Output = Option<(AudioForUpload, MediaFormat)>;
     type Err = DownloadMediaErrorKind;
 
     #[instrument(skip_all)]
@@ -212,17 +212,23 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                     path,
                     thumb_stream,
                     format,
-                    duration,
+                    meta,
                     stream,
                 }) => {
-                    let media_for_upload = MediaForUpload {
+                    let file = MediaForUpload {
                         path,
                         thumb_stream,
                         temp_dir,
                         stream,
                         deadline,
                     };
-                    return Ok(Some((media_for_upload, format, duration)));
+                    let audio = AudioForUpload {
+                        file,
+                        title: meta.audio_title.or_else(|| media.title.clone()),
+                        performer: meta.audio_artist.or_else(|| media.uploader.clone()),
+                        duration: meta.duration,
+                    };
+                    return Ok(Some((audio, format)));
                 }
                 Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
                 Err(err) => return Err(err),
@@ -237,7 +243,7 @@ struct PreparedDownload {
     path: PathBuf,
     thumb_stream: Option<MediaByteStream>,
     format: MediaFormat,
-    duration: Option<i64>,
+    meta: DownloadMeta,
     stream: MediaByteStream,
 }
 
@@ -306,7 +312,7 @@ fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_form
     let (media_sender, media_receiver) = mpsc::channel(MEDIA_STREAM_CHANNEL_CAPACITY);
     let (thumb_sender, thumb_receiver) = mpsc::unbounded_channel();
     let mut format = base_format.clone();
-    format.ext = meta.ext;
+    format.ext.clone_from(&meta.ext);
     format.width = meta.width;
     format.height = meta.height;
 
@@ -325,7 +331,7 @@ fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_form
         path,
         thumb_stream,
         format,
-        duration: meta.duration,
+        meta,
         stream,
     }
 }

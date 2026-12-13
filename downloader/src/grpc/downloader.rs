@@ -19,6 +19,7 @@ use proto::{
     AUDIO_NOT_FOUND, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
     VIDEO_NOT_FOUND,
 };
+use serde::Deserialize as _;
 use tempfile::TempDir;
 use tokio::{
     fs::File,
@@ -493,7 +494,7 @@ async fn stream_download(
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
     let user_agent = user_agents.resolve(&url);
-    let raw_info_json = if let Some(exact_format) = request.exact_format.as_ref() {
+    let mut raw_info_json = if let Some(exact_format) = request.exact_format.as_ref() {
         if request.format_id.trim().is_empty()
             || exact_format.media_id.trim().is_empty()
             || exact_format.ext.trim().is_empty()
@@ -515,8 +516,16 @@ async fn stream_download(
     } else {
         request.raw_info_json
     };
-    let media_with_format: MediaWithFormat =
-        serde_json::from_str(&raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid info file error: {err}")))?;
+    let invalid_info = |err| Status::invalid_argument(format!("Invalid info file error: {err}"));
+    let (media_with_format, audio_title, audio_artist) = if request.media_type == "audio" {
+        let mut info = serde_json::from_str(&raw_info_json).map_err(invalid_info)?;
+        let media = MediaWithFormat::deserialize(&info).map_err(invalid_info)?;
+        let (title, artist) = ytdl::prepare_audio_metadata(&mut info);
+        raw_info_json = info.to_string();
+        (media, title, artist)
+    } else {
+        (serde_json::from_str(&raw_info_json).map_err(invalid_info)?, None, None)
+    };
     if let Some(max_height) = max_height {
         if media_with_format.vcodec.as_deref() != Some("none") {
             check_video_height(media_with_format.height, max_height)?;
@@ -626,7 +635,10 @@ async fn stream_download(
 
     let media_file_path = output_dir_path.join(format!("media.{ext}"));
     let thumb_file_path = output_dir_path.join("media.jpg");
-    let thumb_urls = media.get_thumb_urls(format.aspect_ratio_kind());
+    let thumb_urls = match strategy {
+        FormatStrategy::AudioOnly { .. } => media.get_audio_thumb_urls(format.aspect_ratio_kind()),
+        FormatStrategy::VideoAndAudio => media.get_thumb_urls(format.aspect_ratio_kind()),
+    };
 
     debug!(
         url = %url,
@@ -719,6 +731,8 @@ async fn stream_download(
                 height,
                 duration,
                 has_thumbnail: thumbnail_downloaded,
+                audio_title,
+                audio_artist,
             })),
         },
     )
@@ -890,6 +904,7 @@ async fn stream_piped_download(
                                         height: format.height,
                                         duration,
                                         has_thumbnail: thumbnail_downloaded,
+                                        ..Default::default()
                                     })),
                                 },
                             )
@@ -969,6 +984,7 @@ async fn stream_direct_audio(
                 height: None,
                 duration: resolve_download_duration(probed.duration.or(media.duration), None),
                 has_thumbnail: thumbnail_downloaded,
+                ..Default::default()
             })),
         },
     )
@@ -1031,6 +1047,7 @@ async fn stream_direct_video(
                 height: probed.height.or(format.height),
                 duration: resolve_download_duration(probed.duration.or(media.duration), None),
                 has_thumbnail: thumbnail_downloaded,
+                ..Default::default()
             })),
         },
     )
@@ -1909,7 +1926,10 @@ mod tests {
         let source = serde_json::json!({
             "id": "synthetic", "webpage_url": "https://www.source.example.test/audio",
             "format_id": "audio1", "ext": "webm", "vcodec": "none", "acodec": "opus",
-            "abr": 128, "filesize": 20, "duration": 12
+            "abr": 128, "filesize": 20, "duration": 12,
+            "title": "Source title", "uploader": "Source uploader",
+            "track": "Song", "artists": ["First", "Second"], "album": "Record",
+            "track_number": 2, "release_date": "20150307", "upload_date": "20201005"
         });
         let mut service = test_service("exit 1", 1);
         service.yt_dlp_cfg = Arc::new(YtDlpConfig {
@@ -1927,7 +1947,10 @@ if "--no-download" in args:
     print(source)
 else:
     info_path = Path(args[args.index("--load-info-json") + 1])
-    assert json.loads(info_path.read_text()) == json.loads(source)
+    assert "--add-metadata" in args
+    expected = json.loads(source)
+    expected.update(meta_title="Song", meta_artist="First, Second", meta_date="2015")
+    assert json.loads(info_path.read_text()) == expected
     assert args[args.index("--audio-format") + 1] == "m4a"
     (Path(args[args.index("--paths") + 1]) / "media.m4a").write_bytes(b"synthetic audio")
 "#
@@ -1966,6 +1989,8 @@ else:
         };
         assert_eq!(meta.ext, "m4a");
         assert_eq!(meta.duration, Some(12));
+        assert_eq!(meta.audio_title.as_deref(), Some("Song"));
+        assert_eq!(meta.audio_artist.as_deref(), Some("First, Second"));
         let Some(Payload::Data(data)) = stream.next().await.unwrap().unwrap().payload else {
             panic!("Expected exact audio bytes");
         };

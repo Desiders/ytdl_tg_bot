@@ -1,5 +1,5 @@
 use crate::{
-    entities::MediaForUpload,
+    entities::{AudioForUpload, MediaForUpload},
     interactors::Interactor,
     services::messenger::{
         MessengerError, MessengerPort, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest,
@@ -77,12 +77,9 @@ impl<Messenger> SendPhotoUrl<Messenger> {
 
 pub struct SendAudioInput<'a> {
     pub target: UploadTarget,
-    pub media_for_upload: MediaForUpload,
-    pub name: &'a str,
-    pub title: Option<&'a str>,
-    pub performer: Option<&'a str>,
+    pub audio: AudioForUpload,
+    pub media_id: &'a str,
     pub caption: Option<&'a str>,
-    pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
@@ -140,12 +137,12 @@ where
         self.messenger
             .upload_audio(UploadAudioRequest {
                 target: input.target,
-                media_for_upload: input.media_for_upload,
-                name: input.name,
-                title: input.title,
-                performer: input.performer,
+                media_for_upload: input.audio.file,
+                name: input.audio.title.as_deref().unwrap_or(input.media_id),
+                title: input.audio.title.as_deref(),
+                performer: input.audio.performer.as_deref(),
                 caption: input.caption,
-                duration: input.duration,
+                duration: input.audio.duration,
                 description: input.description,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,

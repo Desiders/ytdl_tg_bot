@@ -9,6 +9,7 @@ use proto::{
 };
 
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::{
     cmp::Reverse,
     fmt::Write as _,
@@ -209,6 +210,58 @@ fn parse_ndjson<T: DeserializeOwned>(input: &[u8]) -> Result<Vec<(T, String)>, P
         results.push((item, raw.to_string()));
     }
     Ok(results)
+}
+
+fn tag_text(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn artist_names(value: &Value) -> Option<String> {
+    let names = value.as_array()?.iter().filter_map(tag_text).collect::<Vec<_>>();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn release_year(info: &Value) -> Option<u64> {
+    let year = &info["release_year"];
+    year.as_u64()
+        .or_else(|| tag_text(year)?.parse().ok())
+        .filter(|year| (1000..=9999).contains(year))
+        .or_else(|| {
+            let date = tag_text(&info["release_date"])?;
+            if date.len() != 8 || !date.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            date[..4].parse().ok().filter(|year| *year >= 1000)
+        })
+}
+
+// yt-dlp's --add-metadata already writes album and track_number. Its meta_* keys
+// override the output tags without changing the source title or uploader.
+pub(crate) fn prepare_audio_metadata(info: &mut Value) -> (Option<String>, Option<String>) {
+    let track = tag_text(&info["track"]);
+    let artist = tag_text(&info["artist"])
+        .map(str::to_owned)
+        .or_else(|| artist_names(&info["artists"]));
+    let has_music_tags = track.is_some() || artist.is_some() || tag_text(&info["album"]).is_some();
+    let title = track.or_else(|| tag_text(&info["title"])).map(str::to_owned);
+    let artist = artist
+        .or_else(|| tag_text(&info["creator"]).map(str::to_owned))
+        .or_else(|| artist_names(&info["creators"]))
+        .or_else(|| tag_text(&info["uploader"]).map(str::to_owned));
+
+    if let Some(title) = &title {
+        info["meta_title"] = Value::String(title.clone());
+    }
+    if let Some(artist) = &artist {
+        info["meta_artist"] = Value::String(artist.clone());
+    }
+    if let Some(year) = release_year(info) {
+        info["meta_date"] = Value::String(year.to_string());
+    } else if has_music_tags {
+        // An upload date can be years after the recording was released.
+        info["meta_date"] = Value::String(String::new());
+    }
+    (title, artist)
 }
 
 fn build_formats_string(
@@ -905,6 +958,57 @@ fn create_ytdlp_command(yt_dlp_cfg: &YtDlpConfig) -> tokio::process::Command {
 mod tests {
     use super::*;
     use tokio::time::Instant;
+
+    #[test]
+    fn audio_metadata_prefers_track_artist_and_release_year() {
+        let mut info = serde_json::json!({
+            "track": "  Song  ", "title": "Source title",
+            "artist": " Performer ", "artists": ["Other"], "creator": "Creator", "uploader": "Uploader",
+            "release_year": 1998, "release_date": "20010203", "upload_date": "20230304"
+        });
+        let (title, artist) = prepare_audio_metadata(&mut info);
+        assert_eq!(title.as_deref(), Some("Song"));
+        assert_eq!(artist.as_deref(), Some("Performer"));
+        assert_eq!(info["meta_title"], "Song");
+        assert_eq!(info["meta_artist"], "Performer");
+        assert_eq!(info["meta_date"], "1998");
+    }
+
+    #[test]
+    fn audio_metadata_skips_empty_and_non_text_credit_fields() {
+        let mut info = serde_json::json!({
+            "track": " ", "title": "Source title", "artist": "",
+            "artists": [" First ", null, 2, "  ", "Second"], "creator": "Creator",
+            "creators": ["Other"], "uploader": "Uploader"
+        });
+        for (field, expected) in [
+            ("artists", "First, Second"),
+            ("creator", "Creator"),
+            ("creators", "Other"),
+            ("uploader", "Uploader"),
+        ] {
+            let (title, artist) = prepare_audio_metadata(&mut info);
+            assert_eq!(title.as_deref(), Some("Source title"));
+            assert_eq!(artist.as_deref(), Some(expected));
+            assert_eq!(info["meta_artist"], expected);
+            info[field] = Value::Null;
+        }
+        let mut empty = serde_json::json!({"artists": [null, "  "], "creator": 2});
+        assert_eq!(prepare_audio_metadata(&mut empty), (None, None));
+    }
+
+    #[test]
+    fn music_without_a_valid_release_date_does_not_use_the_upload_date() {
+        let mut info = serde_json::json!({
+            "track": "Song", "release_year": 0, "release_date": "unknown", "upload_date": "20230304"
+        });
+        prepare_audio_metadata(&mut info);
+        assert_eq!(info["meta_date"], "");
+        assert_eq!(info["upload_date"], "20230304");
+        let mut video = serde_json::json!({"title": "Video", "upload_date": "20230304"});
+        prepare_audio_metadata(&mut video);
+        assert!(video.get("meta_date").is_none());
+    }
 
     #[test]
     fn info_ndjson_drops_subtitle_fields() {
