@@ -47,6 +47,7 @@ mod description;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
 const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(5);
 const INLINE_PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(15);
+const PROGRESS_EDIT_TIMEOUT_SECS: f32 = 2.0;
 const WAIT_LIVENESS_INTERVAL: Duration = Duration::from_secs(30);
 const REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -213,7 +214,7 @@ impl MessengerPort for TelegramMessenger {
             }
         };
         if request.is_progress {
-            let result = perform_request(self, request.outcome, method, None).await;
+            let result = perform_request(self, request.outcome, method, Some(PROGRESS_EDIT_TIMEOUT_SECS)).await;
             if result.as_ref().err().is_none_or(|err| telegram_retry_after(err).is_none()) {
                 result?;
             }

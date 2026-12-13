@@ -90,9 +90,9 @@ struct State {
     edits: Mutex<Vec<String>>,
     media_edits: Mutex<Vec<String>>,
     progress_edits: Mutex<Vec<String>>,
-    optional_edit_started: Notify,
+    progress_edit_started: Notify,
     progress_edit_recorded: Notify,
-    block_optional_edits: bool,
+    delay_progress_edit: bool,
     meta_waits_for_progress_edit: bool,
     reject_upload: bool,
     reject_media_edit: bool,
@@ -192,8 +192,8 @@ impl Downloader for FakeNode {
                 let payload = match index {
                     0 => Payload::Progress(serde_json::json!({"downloaded_bytes": 1_000_000, "total_bytes": 2_000_000}).to_string()),
                     1 => {
-                        if state.block_optional_edits {
-                            state.optional_edit_started.notified().await;
+                        if state.delay_progress_edit {
+                            state.progress_edit_started.notified().await;
                         }
                         if state.meta_waits_for_progress_edit {
                             state.progress_edit_recorded.notified().await;
@@ -315,13 +315,6 @@ impl RecordingMessenger {
     }
 }
 
-struct OptionalEdit<'a>(&'a State);
-impl Drop for OptionalEdit<'_> {
-    fn drop(&mut self) {
-        self.0.event("optional edit cancelled");
-    }
-}
-
 impl MessengerPort for RecordingMessenger {
     async fn is_chat_administrator(&self, _: i64, _: i64) -> Result<bool, MessengerError> {
         unreachable!()
@@ -354,16 +347,15 @@ impl MessengerPort for RecordingMessenger {
             assert!(request.clear_inline_keyboard);
             return self.0.post_edit(&request.target, request.text, false);
         }
-        if self.0.block_optional_edits && (request.is_progress || request.text.contains("Sending")) {
-            let _edit = OptionalEdit(&self.0);
-            self.0.optional_edit_started.notify_one();
-            std::future::pending::<()>().await;
-        }
+        assert!(request.disable_link_preview);
         if request.text.contains("Sending") {
             self.0.event("sending");
-        }
-        assert!(request.disable_link_preview);
-        if request.is_progress {
+        } else if request.is_progress {
+            if self.0.delay_progress_edit {
+                self.0.progress_edit_started.notify_one();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                self.0.event("progress edit finished");
+            }
             self.0.progress_edits.lock().unwrap().push(request.text.to_owned());
             self.0.progress_edit_recorded.notify_one();
         } else {
@@ -1203,10 +1195,10 @@ async fn inline_download_error_names_the_link() {
 }
 
 #[tokio::test]
-async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result() {
+async fn inline_media_waits_for_the_last_progress_edit() {
     for audio in [false, true] {
         let fixture = Fixture::new(State {
-            block_optional_edits: true,
+            delay_progress_edit: true,
             ..Default::default()
         })
         .await;
@@ -1215,10 +1207,10 @@ async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result()
             *fixture.state.events.lock().unwrap(),
             [
                 "download https://example.test/playlist",
-                "optional edit cancelled",
+                "progress edit finished",
+                "sending",
                 "upload started",
                 "upload finished",
-                "optional edit cancelled",
                 "final inline edit",
             ]
         );
@@ -1226,7 +1218,7 @@ async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result()
 }
 
 #[tokio::test]
-async fn sending_status_is_visible_during_upload_instead_of_blocking_it() {
+async fn sending_status_is_set_before_staging() {
     for audio in [false, true] {
         let fixture = Fixture::new(State::default()).await;
         assert!(tokio::time::timeout(Duration::from_secs(5), fixture.inline(audio)).await.unwrap());
@@ -1234,21 +1226,42 @@ async fn sending_status_is_visible_during_upload_instead_of_blocking_it() {
             *fixture.state.events.lock().unwrap(),
             [
                 "download https://example.test/playlist",
-                "upload started",
                 "sending",
+                "upload started",
                 "upload finished",
                 "final inline edit",
             ]
         );
         let fixture = Fixture::new(State::default()).await;
-        tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 1))
+        tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 2))
             .await
             .unwrap();
         let events = fixture.state.events.lock().unwrap();
         let started = events.iter().position(|event| event == "upload started").unwrap();
         let sending = events.iter().position(|event| event == "sending").unwrap();
         let finished = events.iter().position(|event| event == "upload finished").unwrap();
-        assert!(started < sending && sending < finished);
+        assert!(sending < started && started < finished);
+    }
+}
+
+#[tokio::test]
+async fn direct_upload_replaces_the_progress_message_without_a_concurrent_sending_edit() {
+    for audio in [false, true] {
+        let fixture = Fixture::new(State::default()).await;
+        let sent = tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.message_id, 1);
+        assert_eq!(
+            *fixture.state.events.lock().unwrap(),
+            [
+                "download https://example.test/playlist",
+                "upload started",
+                "upload finished",
+                "final command edit",
+            ]
+        );
     }
 }
 
@@ -1887,6 +1900,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
     ));
     let events = fixture.state.events.lock().unwrap();
     assert_eq!(events.iter().filter(|event| *event == "upload finished").count(), 1);
+    assert!(!events.iter().any(|event| event == "sending"));
     assert_eq!(
         fixture.state.media_edits.lock().unwrap().as_slice(),
         [

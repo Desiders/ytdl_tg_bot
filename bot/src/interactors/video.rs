@@ -295,38 +295,32 @@ where
                         }
                         continue;
                     }
-                    let (download_input, mut err_receiver, mut progress_receiver) =
+                    let (download_input, mut err_receiver, progress_receiver) =
                         media::DownloadMediaInput::new_with_progress(input.outcome, download_url, &media, sections.as_ref(), formats);
-                    let download_res = Box::pin(progress::with_optional_updates(
+                    let download_res = Box::pin(progress::with_download_progress(
                         self.media_downloader.execute(download_input),
-                        async {
-                            while let Some(progress_str) = progress_receiver.recv().await {
-                                if progress::is_downloading_with_progress(
-                                    self.messenger.as_ref(),
-                                    input.outcome,
-                                    EditTarget::ChatMessage {
-                                        chat_id: input.chat_id,
-                                        message_id: progress_message_id,
+                        progress_receiver,
+                        |progress_str| {
+                            progress::is_downloading_with_progress(
+                                self.messenger.as_ref(),
+                                input.outcome,
+                                EditTarget::ChatMessage {
+                                    chat_id: input.chat_id,
+                                    message_id: progress_message_id,
+                                },
+                                progress_str,
+                                progress::PlaylistItem {
+                                    current_media_index: if shared_caption {
+                                        usize::try_from(media.playlist_index).unwrap_or(position + 1)
+                                    } else {
+                                        cached_len + position + 1
                                     },
-                                    progress_str,
-                                    progress::PlaylistItem {
-                                        current_media_index: if shared_caption {
-                                            usize::try_from(media.playlist_index).unwrap_or(position + 1)
-                                        } else {
-                                            cached_len + position + 1
-                                        },
-                                        playlist_len,
-                                        webpage_url: &media.webpage_url,
-                                    },
-                                    locale.as_str(),
-                                    None,
-                                )
-                                .await
-                                .is_err()
-                                {
-                                    break;
-                                }
-                            }
+                                    playlist_len,
+                                    webpage_url: &media.webpage_url,
+                                },
+                                locale.as_str(),
+                                None,
+                            )
                         },
                     ))
                     .await;
@@ -371,7 +365,7 @@ where
                         break;
                     }
 
-                    let uploaded = match Box::pin(progress::while_sending(
+                    let uploaded = match Box::pin(progress::send_with_status(
                         Box::pin(self.upload_media.execute(send_media::upload::SendVideoInput {
                             outcome: input.outcome,
                             media_options: input.media_options,
@@ -387,10 +381,10 @@ where
                         })),
                         self.messenger.as_ref(),
                         input.outcome,
-                        EditTarget::ChatMessage {
+                        matches!(target, UploadTarget::Staging { .. }).then_some(EditTarget::ChatMessage {
                             chat_id: input.chat_id,
                             message_id: progress_message_id,
-                        },
+                        }),
                         locale.as_str(),
                         None,
                     ))

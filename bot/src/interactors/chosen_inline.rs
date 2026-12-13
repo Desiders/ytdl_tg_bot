@@ -310,25 +310,22 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (download_input, mut err_receiver, mut progress_receiver) =
+            let (download_input, mut err_receiver, progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
-            let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
-                while let Some(progress_str) = progress_receiver.recv().await {
-                    if progress::is_downloading_with_progress_in_chosen_inline(
+            let download_res = progress::with_download_progress(
+                interactor.download_media.execute(download_input),
+                progress_receiver,
+                |progress_str| {
+                    progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
                     )
-                    .await
-                    .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+                },
+            )
             .await;
             while let Some(err) = err_receiver.recv().await {
                 errs.push(err);
@@ -357,7 +354,7 @@ where
                 }
             };
 
-            let file_id = match progress::while_sending(
+            let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendVideoInput {
                     outcome: input.outcome,
                     media_options: input.media_options,
@@ -375,9 +372,9 @@ where
                 }),
                 interactor.messenger.as_ref(),
                 input.outcome,
-                EditTarget::InlineMessage {
+                Some(EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
-                },
+                }),
                 locale.as_str(),
                 None,
             )
@@ -611,25 +608,22 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (download_input, mut err_receiver, mut progress_receiver) =
+            let (download_input, mut err_receiver, progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
-            let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
-                while let Some(progress_str) = progress_receiver.recv().await {
-                    if progress::is_downloading_with_progress_in_chosen_inline(
+            let download_res = progress::with_download_progress(
+                interactor.download_media.execute(download_input),
+                progress_receiver,
+                |progress_str| {
+                    progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
                     )
-                    .await
-                    .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+                },
+            )
             .await;
             while let Some(err) = err_receiver.recv().await {
                 errs.push(err);
@@ -658,7 +652,7 @@ where
                 }
             };
 
-            let file_id = match progress::while_sending(
+            let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
                     outcome: input.outcome,
                     target: UploadTarget::Staging {
@@ -673,9 +667,9 @@ where
                 }),
                 interactor.messenger.as_ref(),
                 input.outcome,
-                EditTarget::InlineMessage {
+                Some(EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
-                },
+                }),
                 locale.as_str(),
                 None,
             )

@@ -17,7 +17,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{MessengerError, MessengerPort, SentMessage, TextFormat, UploadTarget, UploadedMedia},
+        messenger::{EditTarget, MessengerError, MessengerPort, SentMessage, TextFormat, UploadTarget, UploadedMedia},
         send_media,
     },
     utils::ErrorFormatter,
@@ -199,8 +199,10 @@ where
                 let _ = progress::is_sending(
                     self.messenger.as_ref(),
                     input.outcome,
-                    input.chat_id,
-                    progress_message_id,
+                    EditTarget::ChatMessage {
+                        chat_id: input.chat_id,
+                        message_id: progress_message_id,
+                    },
                     locale.as_str(),
                     None,
                 )
