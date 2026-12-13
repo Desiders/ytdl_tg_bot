@@ -13,6 +13,13 @@ use crate::{
     value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
 };
 
+/// Per-message presentation, independent of the downloaded file and its cache entry.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaOptions {
+    pub has_spoiler: bool,
+    pub start_timestamp: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadJob {
     pub job_id: Uuid,
@@ -22,6 +29,8 @@ pub struct DownloadJob {
     pub params: Params,
     pub chat_cfg: ChatConfig,
     pub link_is_visible: bool,
+    #[serde(default)]
+    pub media_options: MediaOptions,
     #[serde(default)]
     pub video_preferences: VideoPreferences,
     pub target: JobTarget,
@@ -58,6 +67,7 @@ impl DownloadJob {
             params,
             chat_cfg,
             link_is_visible,
+            media_options: MediaOptions::default(),
             video_preferences: VideoPreferences::default(),
             target,
             progress_message_id: None,
@@ -107,9 +117,11 @@ mod tests {
         let mut payload = serde_json::to_value(&job).unwrap();
         payload["attempts"] = 2.into();
         payload.as_object_mut().unwrap().remove("selected_media");
+        payload.as_object_mut().unwrap().remove("media_options");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
         assert_eq!(decoded.job_id, job.job_id);
         assert!(decoded.selected_media.is_none());
+        assert_eq!(decoded.media_options, MediaOptions::default());
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());
     }

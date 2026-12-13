@@ -83,6 +83,7 @@ where
 
         if let Err(err) = progress::new(
             self.messenger.as_ref(),
+            None,
             &text,
             input.chat_cfg.tg_id,
             input.reply_to_message_id,
@@ -146,6 +147,7 @@ where
         if input.exclude_domains.0.contains(&input.host.to_owned()) {
             if let Err(err) = progress::new(
                 self.messenger.as_ref(),
+                None,
                 &t!("exclude_domain.already_in_list", locale = locale),
                 input.chat_id,
                 input.reply_to_message_id,
@@ -160,6 +162,7 @@ where
         if input.exclude_domains.0.len() >= MAX_EXCLUDE_DOMAINS {
             if let Err(err) = progress::new(
                 self.messenger.as_ref(),
+                None,
                 &t!("exclude_domain.limit_reached", locale = locale),
                 input.chat_id,
                 input.reply_to_message_id,
@@ -210,6 +213,7 @@ where
 
         if let Err(err) = progress::new(
             self.messenger.as_ref(),
+            None,
             &text,
             input.chat_id,
             input.reply_to_message_id,
@@ -272,6 +276,7 @@ where
         if !input.exclude_domains.0.contains(&input.host.to_owned()) {
             if let Err(err) = progress::new(
                 self.messenger.as_ref(),
+                None,
                 &t!("exclude_domain.not_in_list", locale = locale),
                 input.chat_id,
                 input.reply_to_message_id,
@@ -322,6 +327,7 @@ where
 
         if let Err(err) = progress::new(
             self.messenger.as_ref(),
+            None,
             &text,
             input.chat_id,
             input.reply_to_message_id,

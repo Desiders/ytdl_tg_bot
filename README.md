@@ -24,7 +24,7 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 
 - Auto media-type detection — send a link and the bot picks video / audio / photo for you
 - Video download
-- Audio download
+- Audio downloads with the track title, artist, album, release year, track number and cover art when available
 - Photo download
 - Playlist download
 - Post text and quote/reply context — added after automatic media delivery, with text-only posts supported where the source provides metadata
@@ -75,10 +75,18 @@ If the menu context expires, the bot tries to send the result in a private chat.
 
 A bare link in a private chat is downloaded automatically with media-type detection; in groups the same happens silently. In groups, add `yv2t_bot=false` to the URL query to skip automatic downloading.
 
+To pick one of several links, quote it when replying with `/vd`, `/ad`, `/pd` or `/f`.
+Otherwise the bot takes the first link. A URL in the command takes priority.
+Mark the link as a spoiler to hide the resulting photo, video or album.
+
+A link ending in `?t=125`, `&t=2m5s` or `#t=125` opens the full video at 2:05.
+An explicit `crop` takes priority. The bot keeps the original creation date when
+the source file and output format support it.
+
 Send `/format` on its own or open **Settings → Video format** to
-set your video preferences. Automatic resolution is capped at 1080p. Choose 1440p
-or 2160p to allow higher resolutions on regular downloads. Choose a video codec
-and MP4, WebM, MOV, or MKV as preferences, or leave them on **Auto**.
+set your preferred resolution, codec and container. **Auto** prefers 1080p.
+If the requested resolution is unavailable, the bot tries lower resolutions first.
+It can use a higher resolution if needed. The file size limit still applies.
 
 For a single download, send `/format <url>` or reply to a link with `/f`. Choose one
 video or audio format and tap **Download**. In groups, only you see the menu, and

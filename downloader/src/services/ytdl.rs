@@ -9,6 +9,7 @@ use proto::{
 };
 
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::{
     cmp::Reverse,
     fmt::Write as _,
@@ -24,6 +25,8 @@ use tracing::{debug, error, instrument, trace, warn};
 pub const MAX_DEFAULT_VIDEO_HEIGHT: i64 = 1080;
 
 const MAX_PREFERRED_VIDEO_HEIGHT: i64 = 2160;
+const PROGRESS_TEMPLATE: &str = "download-progress:%(progress.downloaded_bytes)s/%(progress.fragment_index)s|\
+    %(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j";
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const NO_MEDIA_ERRORS: [&str; 3] = ["Unsupported URL", "No video formats found", "There is no video in this post"];
 const DEFAULT_VIDEO_HEIGHTS: [i64; 6] = [MAX_DEFAULT_VIDEO_HEIGHT, 720, 480, 360, 240, 144];
@@ -62,10 +65,10 @@ impl FormatStrategy {
             Self::VideoAndAudio => &[
                 "bv*[height<=?{max_height}]+ba",
                 "b[height<=?{max_height}]",
-                // Known heights already have their own fallbacks. `<=?0` includes videos with no reported height.
-                "w[height<=?{max_height}]/wv[height<=?0]+ba",
+                // Keep a full-size source available even when every rendition is above the preference.
+                "w/wv+ba/wv",
             ],
-            Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]"],
+            Self::AudioOnly { .. } => &["ba", "wa", "b*[height<={max_height}]/w"],
         }
     }
 
@@ -211,6 +214,71 @@ fn parse_ndjson<T: DeserializeOwned>(input: &[u8]) -> Result<Vec<(T, String)>, P
     Ok(results)
 }
 
+fn tag_text(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn artist_names(value: &Value) -> Option<String> {
+    let names = value.as_array()?.iter().filter_map(tag_text).collect::<Vec<_>>();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn audio_title(mut title: &str, artist: Option<&str>) -> String {
+    while let Some(rest) = artist.and_then(|name| title.strip_prefix(name)) {
+        let Some(track) = [" - ", " – ", " — "].into_iter().find_map(|separator| rest.strip_prefix(separator)) else {
+            break;
+        };
+        title = track.trim_start();
+    }
+    title.to_owned()
+}
+
+fn release_year(info: &Value) -> Option<u64> {
+    let year = &info["release_year"];
+    year.as_u64()
+        .or_else(|| tag_text(year)?.parse().ok())
+        .filter(|year| (1000..=9999).contains(year))
+        .or_else(|| {
+            let date = tag_text(&info["release_date"])?;
+            if date.len() != 8 || !date.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            date[..4].parse().ok().filter(|year| *year >= 1000)
+        })
+}
+
+// yt-dlp's --add-metadata already writes album and track_number. Its meta_* keys
+// override the output tags without changing the source title or uploader.
+pub(crate) fn prepare_audio_metadata(info: &mut Value) -> (Option<String>, Option<String>) {
+    let track = tag_text(&info["track"]);
+    let artist = tag_text(&info["artist"])
+        .map(str::to_owned)
+        .or_else(|| artist_names(&info["artists"]));
+    let has_music_tags = track.is_some() || artist.is_some() || tag_text(&info["album"]).is_some();
+    // Only strip a credit supplied by the source. A channel can be part of the title.
+    let title = track
+        .or_else(|| tag_text(&info["title"]))
+        .map(|title| audio_title(title, artist.as_deref()));
+    let artist = artist
+        .or_else(|| tag_text(&info["creator"]).map(str::to_owned))
+        .or_else(|| artist_names(&info["creators"]))
+        .or_else(|| tag_text(&info["uploader"]).map(str::to_owned));
+
+    if let Some(title) = &title {
+        info["meta_title"] = Value::String(title.clone());
+    }
+    if let Some(artist) = &artist {
+        info["meta_artist"] = Value::String(artist.clone());
+    }
+    if let Some(year) = release_year(info) {
+        info["meta_date"] = Value::String(year.to_string());
+    } else if has_music_tags {
+        // An upload date can be years after the recording was released.
+        info["meta_date"] = Value::String(String::new());
+    }
+    (title, artist)
+}
+
 fn build_formats_string(
     strategy: &FormatStrategy,
     heights: &[i64],
@@ -301,14 +369,7 @@ fn build_formats_string(
         }
     }
 
-    // Keep the ordinary fallback for sources with no format within a lower preferred resolution.
-    let max_height = heights
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(MAX_DEFAULT_VIDEO_HEIGHT)
-        .max(MAX_DEFAULT_VIDEO_HEIGHT)
-        .to_string();
+    let max_height = heights.iter().copied().max().unwrap_or(MAX_DEFAULT_VIDEO_HEIGHT).to_string();
     formats.extend(fallbacks.iter().map(|fallback| fallback.replace("{max_height}", &max_height)));
 
     formats.join(",")
@@ -340,10 +401,6 @@ fn preferred_video_height(preferred_height: Option<u32>) -> i64 {
     preferred_height
         .map_or(MAX_DEFAULT_VIDEO_HEIGHT, i64::from)
         .min(MAX_PREFERRED_VIDEO_HEIGHT)
-}
-
-pub fn video_height_limit(preferred_height: Option<u32>) -> i64 {
-    preferred_video_height(preferred_height).max(MAX_DEFAULT_VIDEO_HEIGHT)
 }
 
 fn preferred_video_format_args(preferences: &VideoPreferences, audio_language: &Language) -> (String, String) {
@@ -379,9 +436,7 @@ fn sort_preferred_video_formats(playlist: &mut Playlist, preferences: &VideoPref
     let codec = preferences.codec();
     let container = preferences.container();
     let preferred_height = preferred_video_height(preferences.max_height);
-    let max_height = video_height_limit(preferences.max_height);
     for (_, formats) in &mut playlist.inner {
-        formats.retain(|(format, _)| format.height.is_none_or(|height| height <= max_height));
         formats.sort_by_key(|(format, _)| {
             let vcodec = format.vcodec.as_deref().unwrap_or_default();
             let matches_codec = match codec {
@@ -402,8 +457,9 @@ fn sort_preferred_video_formats(playlist: &mut Playlist, preferences: &VideoPref
             };
             let compatible_container = container != VideoContainer::Unspecified && matches!(format.ext.as_str(), "mp4" | "webm");
             Reverse((
-                format.height.is_some_and(|height| height <= preferred_height),
-                format.height,
+                // First take the highest match at or below the preference, then the smallest larger source.
+                format.height.filter(|height| *height <= preferred_height),
+                format.height.map(Reverse),
                 matches_codec,
                 matches_container,
                 compatible_container,
@@ -578,8 +634,7 @@ pub async fn download_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
-    structured_progress: bool,
-    progress_sender: Option<&mpsc::UnboundedSender<String>>,
+    progress_sender: &mpsc::UnboundedSender<String>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::BufReader;
 
@@ -609,7 +664,7 @@ pub async fn download_media(
         "4",
         "--newline",
         "--progress-template",
-        progress_template(structured_progress),
+        PROGRESS_TEMPLATE,
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -630,9 +685,15 @@ pub async fn download_media(
         &format_id,
     ];
 
+    // FFmpeg drops creation_time on an implicit metadata copy. Keep the source
+    // container's tag through each remux without guessing from the upload date.
+    args.extend(["--postprocessor-args", "Metadata+ffmpeg_o:-map_metadata 0"]);
     if let Some(audio_ext) = audio_ext {
+        args.extend(["--postprocessor-args", "ExtractAudio+ffmpeg_o:-map_metadata 0"]);
         args.push("--extract-audio");
         args.extend(["--audio-format", audio_ext]);
+    } else if !loop_video {
+        args.extend(["--postprocessor-args", "Merger+ffmpeg_o:-map_metadata 0"]);
     }
 
     args.push("--extractor-args");
@@ -699,9 +760,7 @@ pub async fn download_media(
                     let Some(progress) = advanced_progress(&line, &mut position) else {
                         continue;
                     };
-                    if let Some(progress_sender) = progress_sender {
-                        let _ = progress_sender.send(progress.to_owned());
-                    }
+                    let _ = progress_sender.send(progress.to_owned());
                 }
                 size_limit_reached
             },
@@ -730,7 +789,6 @@ pub async fn stream_media(
     timeout: u64,
     cookie_path: Option<&Path>,
     user_agent: Option<&str>,
-    structured_progress: bool,
     item_sender: mpsc::Sender<StreamItem>,
 ) -> Result<(), DownloadErrorKind> {
     use tokio::io::{AsyncReadExt as _, BufReader};
@@ -751,7 +809,7 @@ pub async fn stream_media(
         "0",
         "--newline",
         "--progress-template",
-        progress_template(structured_progress),
+        PROGRESS_TEMPLATE,
         "--progress-delta",
         "3",
         "--max-filesize",
@@ -849,20 +907,10 @@ pub async fn stream_media(
     }
 }
 
-fn progress_template(structured: bool) -> &'static str {
-    if structured {
-        "download-progress:%(progress.downloaded_bytes)s/%(progress.fragment_index)s|%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j"
-    } else {
-        "download-progress:%(progress._default_template)s"
-    }
-}
-
 fn advanced_progress<'a>(line: &'a str, last_position: &mut Option<String>) -> Option<&'a str> {
     let text = line.strip_prefix("download-progress:")?;
     // Speed and ETA changes alone must not extend queue liveness.
-    let (position, text) = text
-        .split_once('|')
-        .unwrap_or_else(|| (text.split_once(" at ").map_or(text, |(position, _)| position).trim(), text));
+    let (position, text) = text.split_once('|')?;
     if last_position.as_deref() == Some(position) {
         return None;
     }
@@ -905,6 +953,80 @@ fn create_ytdlp_command(yt_dlp_cfg: &YtDlpConfig) -> tokio::process::Command {
 mod tests {
     use super::*;
     use tokio::time::Instant;
+
+    #[test]
+    fn audio_metadata_prefers_track_artist_and_release_year() {
+        let mut info = serde_json::json!({
+            "track": "  Song  ", "title": "Source title",
+            "artist": " Performer ", "artists": ["Other"], "creator": "Creator", "uploader": "Uploader",
+            "release_year": 1998, "release_date": "20010203", "upload_date": "20230304"
+        });
+        let (title, artist) = prepare_audio_metadata(&mut info);
+        assert_eq!(title.as_deref(), Some("Song"));
+        assert_eq!(artist.as_deref(), Some("Performer"));
+        assert_eq!(info["meta_title"], "Song");
+        assert_eq!(info["meta_artist"], "Performer");
+        assert_eq!(info["meta_date"], "1998");
+    }
+
+    #[test]
+    fn audio_title_removes_only_matching_artist_credits() {
+        for (track, expected) in [
+            ("Performer - Song", "Song"),
+            ("Performer — Performer – Song - Live", "Song - Live"),
+            ("Performer Duo - Song", "Performer Duo - Song"),
+            ("Other - Song", "Other - Song"),
+            ("Performer-Song", "Performer-Song"),
+            ("Performer - ", "Performer -"),
+            ("Performer", "Performer"),
+        ] {
+            let mut info = serde_json::json!({"artist": "Performer", "track": track, "title": "Source title"});
+            let (title, artist) = prepare_audio_metadata(&mut info);
+            assert_eq!(title.as_deref(), Some(expected), "{track}");
+            assert_eq!(info["meta_title"], expected);
+            assert_eq!(artist.as_deref(), Some("Performer"));
+            assert_eq!(info["track"], track);
+        }
+
+        let mut info = serde_json::json!({"uploader": "Channel", "title": "Channel - Episode"});
+        assert_eq!(prepare_audio_metadata(&mut info).0.as_deref(), Some("Channel - Episode"));
+    }
+
+    #[test]
+    fn audio_metadata_skips_empty_and_non_text_credit_fields() {
+        let mut info = serde_json::json!({
+            "track": " ", "title": "Source title", "artist": "",
+            "artists": [" First ", null, 2, "  ", "Second"], "creator": "Creator",
+            "creators": ["Other"], "uploader": "Uploader"
+        });
+        for (field, expected) in [
+            ("artists", "First, Second"),
+            ("creator", "Creator"),
+            ("creators", "Other"),
+            ("uploader", "Uploader"),
+        ] {
+            let (title, artist) = prepare_audio_metadata(&mut info);
+            assert_eq!(title.as_deref(), Some("Source title"));
+            assert_eq!(artist.as_deref(), Some(expected));
+            assert_eq!(info["meta_artist"], expected);
+            info[field] = Value::Null;
+        }
+        let mut empty = serde_json::json!({"artists": [null, "  "], "creator": 2});
+        assert_eq!(prepare_audio_metadata(&mut empty), (None, None));
+    }
+
+    #[test]
+    fn music_without_a_valid_release_date_does_not_use_the_upload_date() {
+        let mut info = serde_json::json!({
+            "track": "Song", "release_year": 0, "release_date": "unknown", "upload_date": "20230304"
+        });
+        prepare_audio_metadata(&mut info);
+        assert_eq!(info["meta_date"], "");
+        assert_eq!(info["upload_date"], "20230304");
+        let mut video = serde_json::json!({"title": "Video", "upload_date": "20230304"});
+        prepare_audio_metadata(&mut video);
+        assert!(video.get("meta_date").is_none());
+    }
 
     #[test]
     fn info_ndjson_drops_subtitle_fields() {
@@ -971,13 +1093,7 @@ mod tests {
     #[test]
     fn speed_or_eta_changes_are_not_reported_as_new_progress() {
         let mut last = None;
-        assert!(advanced_progress("download-progress:10% of 1MiB at 1MiB/s ETA 00:10", &mut last).is_some());
-        assert_eq!(
-            advanced_progress("download-progress:10% of 1MiB at 2MiB/s ETA 00:20", &mut last),
-            None
-        );
-        assert!(advanced_progress("download-progress:20% of 1MiB at 2MiB/s ETA 00:20", &mut last).is_some());
-
+        assert_eq!(advanced_progress("download-progress:invalid", &mut last), None);
         let data = serde_json::json!({"downloaded_bytes": 100, "eta": 10}).to_string();
         assert_eq!(
             advanced_progress(&format!("download-progress:100/1|{data}"), &mut last),
@@ -1000,18 +1116,7 @@ mod tests {
         let config = fake_config("for i in 1 2 3 4 5 6 7 8; do printf x; sleep 0.2; done");
         let (sender, mut receiver) = mpsc::channel(4);
         let started = Instant::now();
-        let run = stream_media(
-            "synthetic",
-            1024,
-            Path::new("unused"),
-            &config,
-            "unused",
-            1,
-            None,
-            None,
-            false,
-            sender,
-        );
+        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();
@@ -1034,18 +1139,7 @@ mod tests {
     async fn hard_limit_terminates_the_process_leader_and_descendant() {
         let config = fake_config("sleep 60 & echo $$ $!; wait");
         let (sender, mut receiver) = mpsc::channel(4);
-        let run = stream_media(
-            "synthetic",
-            1024,
-            Path::new("unused"),
-            &config,
-            "unused",
-            1,
-            None,
-            None,
-            false,
-            sender,
-        );
+        let run = stream_media("synthetic", 1024, Path::new("unused"), &config, "unused", 1, None, None, sender);
         let (result, bytes) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(run, async {
                 let mut bytes = Vec::new();
@@ -1090,7 +1184,7 @@ mod tests {
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1110,7 +1204,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba[language^=ru]/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1123,7 +1217,7 @@ mod tests {
         assert_eq!(
             result,
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
@@ -1138,7 +1232,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba,ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba,ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1154,7 +1248,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba[language^=en],ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1170,7 +1264,7 @@ mod tests {
             None,
         );
 
-        assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]");
+        assert_eq!(result, "ba[language^=ru],ba,wa,b*[height<=1080]/w");
     }
 
     #[test]
@@ -1184,16 +1278,16 @@ mod tests {
             "bv[vcodec!=none][vcodec!*=av01][height<=1080]+ba/b[vcodec!*=av01][height<=1080],\
             bv[vcodec!=none][vcodec!*=av01][height<=720]+ba/b[vcodec!*=av01][height<=720],\
             bv[vcodec!=none][vcodec!*=av01][height<=480]+ba/b[vcodec!*=av01][height<=480],\
-            bv*[height<=?1080]+ba,b[height<=?1080],w[height<=?1080]/wv[height<=?0]+ba"
+            bv*[height<=?1080]+ba,b[height<=?1080],w/wv+ba/wv"
         );
     }
 
     #[test]
-    fn preferred_video_selectors_include_higher_tiers_only_with_opt_in() {
-        for (preferred_height, ceiling) in [
+    fn preferred_video_selectors_keep_an_unrestricted_fallback() {
+        for (preferred_height, target) in [
             (None, 1080),
-            (Some(360), 1080),
-            (Some(720), 1080),
+            (Some(360), 360),
+            (Some(720), 720),
             (Some(1440), 1440),
             (Some(2160), 2160),
             (Some(4320), 2160),
@@ -1206,13 +1300,14 @@ mod tests {
                 },
                 &Language::default(),
             );
-            assert!(selector.contains(&format!("bv*[height<=?{ceiling}]+ba")));
+            assert!(selector.contains(&format!("bv*[height<=?{target}]+ba")));
+            assert!(selector.ends_with(",w/wv+ba/wv"));
             assert!(selector.contains("[vcodec!*=av01]"));
             if let Some(height) = preferred_height {
                 assert!(selector.contains(&format!("[height<={}]", height.min(2160))));
             }
-            assert_eq!(selector.contains("[height<=1440]"), ceiling >= 1440);
-            assert_eq!(selector.contains("[height<=2160]"), ceiling >= 2160);
+            assert_eq!(selector.contains("[height<=1440]"), target >= 1440);
+            assert_eq!(selector.contains("[height<=2160]"), target >= 2160);
             assert!(!selector.contains("[height<=4320]"));
             assert_eq!(
                 selector.contains("[height<=1080]"),
@@ -1263,7 +1358,9 @@ mod tests {
     fn preferred_video_ranks_height_before_codec_and_output_container() {
         let rows = [
             ("lower", 480, "vp09.02", "webm"),
+            ("high", 2160, "vp09.02", "webm"),
             ("above-preference", 1080, "vp09.02", "webm"),
+            ("higher", 1440, "vp09.02", "webm"),
             ("other-codec", 720, "vp8", "webm"),
             ("mixed-container", 720, "vp9", "mkv"),
             ("other-container", 720, "vp9", "mp4"),
@@ -1312,7 +1409,9 @@ mod tests {
                 "other-mov",
                 "hevc-mov",
                 "lower",
-                "above-preference"
+                "above-preference",
+                "higher",
+                "high"
             ]
         );
 

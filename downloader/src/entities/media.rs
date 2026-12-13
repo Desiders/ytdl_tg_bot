@@ -103,6 +103,20 @@ impl Media {
         self.is_live || matches!(self.live_status.as_deref(), Some("is_live" | "is_upcoming"))
     }
 
+    pub fn get_audio_thumb_urls(&self, aspect_kind: Option<AspectKind>) -> Vec<Url> {
+        let mut urls = self.get_thumb_urls(aspect_kind);
+        // Prefer square artwork or the extractor's primary image over generated video frames.
+        let cover = self
+            .thumbnails
+            .iter()
+            .filter(|thumb| thumb.width == thumb.height && thumb.width.is_some_and(|width| width > 0))
+            .max_by_key(|thumb| thumb.width)
+            .map(|thumb| &thumb.url);
+        urls.sort_by_key(|url| (Some(url) != cover, Some(url) != self.thumbnail.as_ref()));
+        urls.dedup();
+        urls
+    }
+
     pub fn get_thumb_urls(&self, aspect_kind: Option<AspectKind>) -> Vec<Url> {
         let mut urls = match self.webpage_url.host_str() {
             Some(host) => {
@@ -390,7 +404,7 @@ impl From<MediaWithFormat> for MediaFormat {
 
 #[cfg(test)]
 mod tests {
-    use super::Media;
+    use super::{Media, Thumbnail};
     use url::Url;
 
     fn media(live_status: Option<&str>, is_live: bool) -> Media {
@@ -410,6 +424,39 @@ mod tests {
             live_status: live_status.map(Into::into),
             is_live,
         }
+    }
+
+    #[test]
+    fn audio_prefers_the_largest_square_cover_and_keeps_fallbacks() {
+        let mut item = media(None, false);
+        let primary = Url::parse("https://example.test/primary.jpg").unwrap();
+        item.thumbnail = Some(primary.clone());
+        assert_eq!(item.get_audio_thumb_urls(None)[0], primary);
+
+        let cover = Url::parse("https://example.test/cover.jpg").unwrap();
+        item.thumbnails = vec![
+            Thumbnail {
+                width: Some(600),
+                height: Some(600),
+                url: cover.clone(),
+            },
+            Thumbnail {
+                width: Some(100),
+                height: Some(100),
+                url: Url::parse("https://example.test/small.jpg").unwrap(),
+            },
+            Thumbnail {
+                width: Some(1920),
+                height: Some(1080),
+                url: Url::parse("https://example.test/wide.jpg").unwrap(),
+            },
+        ];
+        let video = item.get_thumb_urls(None);
+        let audio = item.get_audio_thumb_urls(None);
+        assert_ne!(video[0], cover);
+        assert_eq!(&audio[..2], &[cover, primary]);
+        assert_eq!(audio.len(), video.len());
+        assert!(video.iter().all(|url| audio.contains(url)));
     }
 
     #[test]

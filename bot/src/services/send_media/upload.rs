@@ -1,11 +1,12 @@
 use crate::{
-    entities::MediaForUpload,
+    entities::{AudioForUpload, MediaForUpload, MediaOptions},
     interactors::Interactor,
     services::messenger::{
         MessengerError, MessengerPort, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest,
         UploadedMedia,
     },
 };
+use downloader_client::outcome::ExecutionOutcome;
 
 use std::sync::Arc;
 use url::Url;
@@ -31,6 +32,8 @@ impl<Messenger> SendVideo<Messenger> {
 }
 
 pub struct SendVideoInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
@@ -76,19 +79,19 @@ impl<Messenger> SendPhotoUrl<Messenger> {
 }
 
 pub struct SendAudioInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
     pub target: UploadTarget,
-    pub media_for_upload: MediaForUpload,
-    pub name: &'a str,
-    pub title: Option<&'a str>,
-    pub performer: Option<&'a str>,
+    pub audio: AudioForUpload,
+    pub media_id: &'a str,
     pub caption: Option<&'a str>,
-    pub duration: Option<i64>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
 
 pub struct SendPhotoInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
@@ -98,6 +101,8 @@ pub struct SendPhotoInput<'a> {
 }
 
 pub struct SendPhotoUrlInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub photo_url: &'a Url,
     pub description: Option<&'a str>,
@@ -115,6 +120,8 @@ where
     async fn execute(self, input: SendVideoInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .upload_video(UploadVideoRequest {
+                outcome: input.outcome,
+                media_options: input.media_options,
                 target: input.target,
                 media_for_upload: input.media_for_upload,
                 name: input.name,
@@ -139,13 +146,14 @@ where
     async fn execute(self, input: SendAudioInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .upload_audio(UploadAudioRequest {
+                outcome: input.outcome,
                 target: input.target,
-                media_for_upload: input.media_for_upload,
-                name: input.name,
-                title: input.title,
-                performer: input.performer,
+                media_for_upload: input.audio.file,
+                name: input.audio.title.as_deref().unwrap_or(input.media_id),
+                title: input.audio.title.as_deref(),
+                performer: input.audio.performer.as_deref(),
                 caption: input.caption,
-                duration: input.duration,
+                duration: input.audio.duration,
                 description: input.description,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
@@ -164,6 +172,8 @@ where
     async fn execute(self, input: SendPhotoInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .upload_photo(UploadPhotoRequest {
+                outcome: input.outcome,
+                media_options: input.media_options,
                 target: input.target,
                 media_for_upload: input.media_for_upload,
                 name: input.name,
@@ -185,6 +195,8 @@ where
     async fn execute(self, input: SendPhotoUrlInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .upload_photo_url(UploadPhotoUrlRequest {
+                outcome: input.outcome,
+                media_options: input.media_options,
                 target: input.target,
                 photo_url: input.photo_url,
                 description: input.description,

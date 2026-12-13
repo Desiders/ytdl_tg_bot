@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use crate::{
     client::{DownloaderServiceTarget, DownloaderTlsConfig, NodeClient},
     handle::NodeHandle,
-    outcome::record_execution_progress,
+    outcome::ExecutionOutcome,
     selection::{select_best_index, NodeSnapshot},
 };
 
@@ -101,18 +101,18 @@ impl NodeRouter {
 
     /// Callers mark the current sample seen before attempting admission, so a
     /// refresh during that attempt remains observable here.
-    pub(crate) async fn wait_for_status_change(capacity: &mut watch::Receiver<Capacity>) -> bool {
-        record_execution_progress();
+    pub(crate) async fn wait_for_status_change(capacity: &mut watch::Receiver<Capacity>, outcome: &ExecutionOutcome) -> bool {
+        outcome.record_progress();
         loop {
             tokio::select! {
                 changed = capacity.changed() => {
                     if changed.is_err() { return false; }
-                    record_execution_progress();
+                    outcome.record_progress();
                     return true;
                 }
                 () = tokio::time::sleep(Duration::from_secs(30)) => {
                     // Waiting for admission is scheduler activity, not downloader progress.
-                    record_execution_progress();
+                    outcome.record_progress();
                 }
             }
         }
@@ -332,11 +332,12 @@ mod tests {
         capacity.borrow_and_update();
         status.send_replace(Capacity { available: 1, total: 1 });
 
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), NodeRouter::wait_for_status_change(&mut capacity))
-                .await
-                .unwrap()
-        );
+        assert!(tokio::time::timeout(
+            Duration::from_millis(100),
+            NodeRouter::wait_for_status_change(&mut capacity, &ExecutionOutcome::default())
+        )
+        .await
+        .unwrap());
     }
 
     fn make_snapshot(index: usize, address: &'static str, max_concurrent: u32, estimated_active_downloads: u32) -> NodeSnapshot<'static> {

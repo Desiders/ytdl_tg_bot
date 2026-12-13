@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
 use serde::Deserialize;
@@ -58,7 +59,9 @@ pub enum GetMediaByURLErrorKind {
     Resolve(#[from] ClientResolveSourceErrorKind),
 }
 
+#[derive(Clone, Copy)]
 pub struct GetMediaByURLInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
     pub url: &'a Url,
     pub playlist_range: &'a Range,
     pub cache_search: &'a str,
@@ -256,6 +259,7 @@ async fn get_media_by_url(
     media_type: MediaType,
     tx_manager: &dyn TxManager,
     GetMediaByURLInput {
+        outcome,
         url,
         playlist_range,
         cache_search,
@@ -358,7 +362,7 @@ async fn get_media_by_url(
     // An album/playlist resolves to several URLs; the `items` range selects among them, like it
     // selects entries of a regular playlist on the node.
     let resolved_urls = if matches!(media_type, MediaType::Audio) {
-        resolve_to_drm_free(router, url)
+        resolve_to_drm_free(router, outcome, url)
             .await?
             .map(|urls| select_by_range(urls, *playlist_range))
     } else {
@@ -414,6 +418,7 @@ async fn get_media_by_url(
             for (position, url) in urls {
                 let response = get_media_info(
                     router,
+                    outcome,
                     url.domain(),
                     MediaInfoRequest {
                         url: url.as_str().to_owned(),
@@ -454,6 +459,7 @@ async fn get_media_by_url(
         }
         _ => get_media_info(
             router,
+            outcome,
             domain,
             MediaInfoRequest {
                 url: url.as_str().to_owned(),
@@ -666,15 +672,9 @@ fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetIn
             let formats = entry
                 .formats
                 .into_iter()
-                .map(|mut format| {
-                    // An older downloader sends the full info JSON per format and no shared keys.
-                    let raw = if entry.raw_info_json.is_empty() {
-                        std::mem::take(&mut format.raw_info_json)
-                    } else {
-                        merge_info_json(&entry.raw_info_json, &format.raw_format_json)
-                            .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?
-                    };
-
+                .map(|format| {
+                    let raw = merge_info_json(&entry.raw_info_json, &format.raw_format_json)
+                        .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?;
                     Ok((format.into(), raw))
                 })
                 .collect::<Result<_, GetInfoErrorKind>>()?;
@@ -727,10 +727,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_full_info_json_from_older_downloader() {
+    fn rejects_missing_shared_info_json() {
         let format = MediaFormatEntry {
             format_id: "1".to_owned(),
-            raw_info_json: r#"{"id":"id", "format_id":"1"}"#.to_owned(),
+            raw_format_json: serde_json::json!({"format_id": "1"}).to_string(),
             ..Default::default()
         };
         let response = MediaInfoResponse {
@@ -744,8 +744,9 @@ mod tests {
             ..Default::default()
         };
 
-        let playlist = playlist_from_response(response).unwrap();
-
-        assert_eq!(playlist.inner[0].1[0].1, r#"{"id":"id", "format_id":"1"}"#);
+        assert!(matches!(
+            playlist_from_response(response),
+            Err(super::GetInfoErrorKind::InvalidResponse(_))
+        ));
     }
 }

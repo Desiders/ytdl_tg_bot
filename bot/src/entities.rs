@@ -17,9 +17,11 @@ pub use cached_media::{CachedMedia, CachedMediaFormat};
 pub use chat::{Chat, ChatStats, ChatTypeCount};
 pub use chat_config::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate, OwnChatConfig};
 pub use domains::Domains;
-pub use download_job::{DownloadJob, JobTarget};
+pub use download_job::{DownloadJob, JobTarget, MediaOptions};
 pub use downloaded_media::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats};
-pub use media::{Media, MediaByteStream, MediaForUpload, MediaFormat, MediaInPlaylist, Playlist, RawMediaWithFormat, ShortMedia};
+pub use media::{
+    AudioForUpload, Media, MediaByteStream, MediaForUpload, MediaFormat, MediaInPlaylist, Playlist, RawMediaWithFormat, ShortMedia,
+};
 pub use node_router::NodeStats;
 pub use params::Params;
 pub use range::{ParseRangeError, Range};

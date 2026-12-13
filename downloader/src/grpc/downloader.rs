@@ -19,6 +19,7 @@ use proto::{
     AUDIO_NOT_FOUND, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT,
     VIDEO_NOT_FOUND,
 };
+use serde::Deserialize as _;
 use tempfile::TempDir;
 use tokio::{
     fs::File,
@@ -218,7 +219,7 @@ impl DownloaderService {
                             || preferences.container() != VideoContainer::Unspecified) =>
                 {
                     if preferences.max_height == Some(0) {
-                        return Err(Status::invalid_argument("Video resolution limit must be positive"));
+                        return Err(Status::invalid_argument("Preferred video resolution must be positive"));
                     }
                     FormatSelection::PreferredVideo(preferences)
                 }
@@ -485,15 +486,11 @@ async fn stream_download(
     let url = parse_url(&request.url)?;
     let section = parse_section(request.section);
     let effective_max_file_size = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
-    let max_height = request
-        .exact_format
-        .is_none()
-        .then(|| ytdl::video_height_limit(request.max_video_height.filter(|_| request.media_type == "video")));
     let host = url.host();
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
     let user_agent = user_agents.resolve(&url);
-    let raw_info_json = if let Some(exact_format) = request.exact_format.as_ref() {
+    let mut raw_info_json = if let Some(exact_format) = request.exact_format.as_ref() {
         if request.format_id.trim().is_empty()
             || exact_format.media_id.trim().is_empty()
             || exact_format.ext.trim().is_empty()
@@ -515,13 +512,17 @@ async fn stream_download(
     } else {
         request.raw_info_json
     };
-    let media_with_format: MediaWithFormat =
-        serde_json::from_str(&raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid info file error: {err}")))?;
-    if let Some(max_height) = max_height {
-        if media_with_format.vcodec.as_deref() != Some("none") {
-            check_video_height(media_with_format.height, max_height)?;
-        }
+    let invalid_info = |err| Status::invalid_argument(format!("Invalid info file error: {err}"));
+    let (media_with_format, audio_title, audio_artist) = if request.media_type == "audio" {
+        let mut info = serde_json::from_str(&raw_info_json).map_err(invalid_info)?;
+        let media = MediaWithFormat::deserialize(&info).map_err(invalid_info)?;
+        let (title, artist) = ytdl::prepare_audio_metadata(&mut info);
+        raw_info_json = info.to_string();
+        (media, title, artist)
     } else {
+        (serde_json::from_str(&raw_info_json).map_err(invalid_info)?, None, None)
+    };
+    if request.exact_format.is_some() {
         let expected_host = url.host_str().map(|host| host.trim_start_matches("www."));
         let actual_host = media_with_format.webpage_url.host_str().map(|host| host.trim_start_matches("www."));
         if expected_host != actual_host {
@@ -534,26 +535,8 @@ async fn stream_download(
             .direct_url
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("Direct-fetch media is missing its URL"))?;
-        if let Some(max_height) =
-            max_height.filter(|_| media_with_format.height.is_none() && media_with_format.vcodec.as_deref() != Some("none"))
-        {
-            let source = probe_video(Path::new(direct_url.as_str()), FFPROBE_PATH, THUMBNAIL_TIMEOUT_SECS).await;
-            let height = source
-                .height
-                .ok_or_else(|| Status::failed_precondition("Could not determine video resolution"))?;
-            check_video_height(Some(height), max_height)?;
-        }
         if request.media_type == "audio" {
-            return stream_direct_audio(
-                &media,
-                direct_url,
-                section.as_ref(),
-                effective_max_file_size,
-                request.structured_progress,
-                tx,
-                guard,
-            )
-            .await;
+            return stream_direct_audio(&media, direct_url, section.as_ref(), effective_max_file_size, tx, guard).await;
         }
         return stream_direct_video(
             &media,
@@ -561,7 +544,6 @@ async fn stream_download(
             direct_url,
             section.as_ref(),
             effective_max_file_size,
-            request.structured_progress,
             tx,
             guard,
         )
@@ -604,7 +586,6 @@ async fn stream_download(
         return stream_piped_download(
             &url,
             &request.format_id,
-            request.structured_progress,
             &raw_info_json,
             &media,
             &format,
@@ -626,7 +607,10 @@ async fn stream_download(
 
     let media_file_path = output_dir_path.join(format!("media.{ext}"));
     let thumb_file_path = output_dir_path.join("media.jpg");
-    let thumb_urls = media.get_thumb_urls(format.aspect_ratio_kind());
+    let thumb_urls = match strategy {
+        FormatStrategy::AudioOnly { .. } => media.get_audio_thumb_urls(format.aspect_ratio_kind()),
+        FormatStrategy::VideoAndAudio => media.get_thumb_urls(format.aspect_ratio_kind()),
+    };
 
     debug!(
         url = %url,
@@ -656,8 +640,7 @@ async fn stream_download(
         DOWNLOAD_TIMEOUT_SECS,
         cookie.as_deref(),
         user_agent,
-        request.structured_progress,
-        Some(&progress_tx),
+        &progress_tx,
     ));
 
     // Stream progress in real time while the download runs, but hold back `Meta` until the
@@ -701,12 +684,6 @@ async fn stream_download(
         if probe_dimensions {
             width = probed.width.or(width);
             height = probed.height.or(height);
-            if height.is_none() {
-                return Err(Status::failed_precondition("Could not determine video resolution"));
-            }
-            if let Some(max_height) = max_height {
-                check_video_height(height, max_height)?;
-            }
         }
     }
 
@@ -719,6 +696,8 @@ async fn stream_download(
                 height,
                 duration,
                 has_thumbnail: thumbnail_downloaded,
+                audio_title,
+                audio_artist,
             })),
         },
     )
@@ -732,13 +711,6 @@ async fn stream_download(
 
     stream_media_to_client(&url, &media_file_path, file_size, &tx).await?;
     drop(temp_dir);
-    Ok(())
-}
-
-fn check_video_height(height: Option<i64>, max_height: i64) -> Result<(), Status> {
-    if height.is_some_and(|height| height > max_height) {
-        return Err(Status::failed_precondition(format!("Video resolution exceeds {max_height}p")));
-    }
     Ok(())
 }
 
@@ -797,7 +769,6 @@ async fn resolve_exact_format(
 async fn stream_piped_download(
     url: &Url,
     format_id: &str,
-    structured_progress: bool,
     raw_info_json: &str,
     media: &Media,
     format: &MediaFormat,
@@ -840,7 +811,6 @@ async fn stream_piped_download(
         DOWNLOAD_TIMEOUT_SECS,
         cookie,
         user_agent,
-        structured_progress,
         item_tx,
     ));
 
@@ -890,6 +860,7 @@ async fn stream_piped_download(
                                         height: format.height,
                                         duration,
                                         has_thumbnail: thumbnail_downloaded,
+                                        ..Default::default()
                                     })),
                                 },
                             )
@@ -930,7 +901,6 @@ async fn stream_direct_audio(
     direct_url: &Url,
     section: Option<&Sections>,
     effective_max_file_size: u64,
-    structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
@@ -951,7 +921,7 @@ async fn stream_direct_audio(
             .await
             .map_err(|err| Status::internal(err.to_string()))
     };
-    run_file_download(extract_future, &media_file_path, &tx, structured_progress).await?;
+    run_file_download(extract_future, &media_file_path, &tx).await?;
 
     let media_file_path = resolve_media_file_path(output_dir_path, &media_file_path).await?;
     if thumbnail_downloaded {
@@ -969,6 +939,7 @@ async fn stream_direct_audio(
                 height: None,
                 duration: resolve_download_duration(probed.duration.or(media.duration), None),
                 has_thumbnail: thumbnail_downloaded,
+                ..Default::default()
             })),
         },
     )
@@ -982,14 +953,12 @@ async fn stream_direct_audio(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn stream_direct_video(
     media: &Media,
     format: &MediaWithFormat,
     direct_url: &Url,
     section: Option<&Sections>,
     effective_max_file_size: u64,
-    structured_progress: bool,
     tx: Sender<Result<DownloadChunk, Status>>,
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
@@ -1013,7 +982,7 @@ async fn stream_direct_video(
         }
         .map_err(|err| Status::internal(err.to_string()))
     };
-    run_file_download(download, &media_file_path, &tx, structured_progress).await?;
+    run_file_download(download, &media_file_path, &tx).await?;
 
     let media_file_path = resolve_media_file_path(output_dir_path, &media_file_path).await?;
     if thumbnail_downloaded {
@@ -1031,6 +1000,7 @@ async fn stream_direct_video(
                 height: probed.height.or(format.height),
                 duration: resolve_download_duration(probed.duration.or(media.duration), None),
                 has_thumbnail: thumbnail_downloaded,
+                ..Default::default()
             })),
         },
     )
@@ -1048,7 +1018,6 @@ async fn run_file_download(
     download: impl Future<Output = Result<(), Status>>,
     path: &std::path::Path,
     tx: &Sender<Result<DownloadChunk, Status>>,
-    structured_progress: bool,
 ) -> Result<(), Status> {
     tokio::pin!(download);
     let mut samples = time::interval(Duration::from_secs(5));
@@ -1061,11 +1030,7 @@ async fn run_file_download(
             _ = samples.tick() => {
                 let size = file_size(path).await.unwrap_or(0);
                 if size != last_size && size != 0 {
-                    let progress = if structured_progress {
-                        serde_json::json!({"downloaded_bytes": size}).to_string()
-                    } else {
-                        format!("Downloaded {size} bytes")
-                    };
+                    let progress = serde_json::json!({"downloaded_bytes": size}).to_string();
                     send_chunk(tx, DownloadChunk { payload: Some(Payload::Progress(progress)) }).await?;
                 }
                 last_size = size;
@@ -1211,7 +1176,6 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
                     height: format.height,
                     aspect_ratio: format.aspect_ratio,
                     filesize_approx: format.filesize_approx,
-                    raw_info_json: String::new(),
                     raw_format_json,
                 })
                 .collect(),
@@ -1734,7 +1698,7 @@ mod tests {
             }
             Ok(())
         };
-        super::run_file_download(download, &path, &sender, true).await.unwrap();
+        super::run_file_download(download, &path, &sender).await.unwrap();
         assert!(started.elapsed() > Duration::from_secs(1));
     }
 
@@ -1744,7 +1708,7 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(1);
         assert!(tokio::time::timeout(
             Duration::from_millis(100),
-            super::run_file_download(pending(), &directory.path().join("missing-media.bin"), &sender, true),
+            super::run_file_download(pending(), &directory.path().join("missing-media.bin"), &sender),
         )
         .await
         .is_err());
@@ -1821,7 +1785,6 @@ mod tests {
                     180,
                     None,
                     None,
-                    false,
                     media_tx,
                 )
                 .await
@@ -1859,6 +1822,13 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    fn stalled_download_script() -> String {
+        format!(
+            "echo 'download-progress:1/1|{}'; sleep 60",
+            serde_json::json!({"downloaded_bytes": 1})
+        )
     }
 
     fn test_service(command: &str, capacity: usize) -> super::DownloaderService {
@@ -1909,7 +1879,10 @@ mod tests {
         let source = serde_json::json!({
             "id": "synthetic", "webpage_url": "https://www.source.example.test/audio",
             "format_id": "audio1", "ext": "webm", "vcodec": "none", "acodec": "opus",
-            "abr": 128, "filesize": 20, "duration": 12
+            "abr": 128, "filesize": 20, "duration": 12,
+            "title": "Source title", "uploader": "Source uploader",
+            "track": "First, Second - Song", "artists": ["First", "Second"], "album": "Record",
+            "track_number": 2, "release_date": "20150307", "upload_date": "20201005"
         });
         let mut service = test_service("exit 1", 1);
         service.yt_dlp_cfg = Arc::new(YtDlpConfig {
@@ -1927,7 +1900,10 @@ if "--no-download" in args:
     print(source)
 else:
     info_path = Path(args[args.index("--load-info-json") + 1])
-    assert json.loads(info_path.read_text()) == json.loads(source)
+    assert "--add-metadata" in args
+    expected = json.loads(source)
+    expected.update(meta_title="Song", meta_artist="First, Second", meta_date="2015")
+    assert json.loads(info_path.read_text()) == expected
     assert args[args.index("--audio-format") + 1] == "m4a"
     (Path(args[args.index("--paths") + 1]) / "media.m4a").write_bytes(b"synthetic audio")
 "#
@@ -1966,6 +1942,8 @@ else:
         };
         assert_eq!(meta.ext, "m4a");
         assert_eq!(meta.duration, Some(12));
+        assert_eq!(meta.audio_title.as_deref(), Some("Song"));
+        assert_eq!(meta.audio_artist.as_deref(), Some("First, Second"));
         let Some(Payload::Data(data)) = stream.next().await.unwrap().unwrap().payload else {
             panic!("Expected exact audio bytes");
         };
@@ -2369,7 +2347,59 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
     }
 
     #[tokio::test]
-    async fn high_resolution_requires_a_video_preference_or_an_exact_selection() {
+    async fn direct_album_video_keeps_its_original_dimensions() {
+        use crate::entities::MediaWithFormat;
+        use tempfile::tempdir;
+        use tokio::process::Command;
+        use tokio_stream::StreamExt as _;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("portrait.mp4");
+        let status = Command::new(super::FFMPEG_PATH)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=1440x2560:rate=1",
+                "-t",
+                "1",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+
+        let service = test_service("exit 1", 1);
+        let mut request = download_request();
+        let item = MediaWithFormat::direct(
+            "synthetic_album_1".into(),
+            &Url::parse(&request.get_ref().url).unwrap(),
+            Url::from_file_path(path).unwrap(),
+            "mp4",
+        );
+        request.get_mut().format_id.clone_from(&item.format_id);
+        request.get_mut().raw_info_json = serde_json::to_string(&item).unwrap();
+        let mut stream = service.download_media_inner(request).unwrap().into_inner();
+        let mut dimensions = None;
+        let mut complete = false;
+        while let Some(chunk) = stream.next().await {
+            match chunk.unwrap().payload {
+                Some(Payload::Meta(meta)) => dimensions = Some((meta.width, meta.height)),
+                Some(Payload::Complete(true)) => complete = true,
+                _ => {}
+            }
+        }
+        assert_eq!(dimensions, Some((Some(1440), Some(2560))));
+        assert!(complete);
+    }
+
+    #[tokio::test]
+    async fn high_resolution_formats_work_as_fallbacks_and_exact_selections() {
         use proto::downloader::{downloader_server::Downloader as _, ListMediaFormatsRequest};
         use tokio_stream::StreamExt as _;
         use tonic::Request;
@@ -2426,20 +2456,6 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         assert_eq!(video.vcodec.as_deref(), Some("av01.0.12M.08"));
         assert_eq!(audio.acodec.as_deref(), Some("aac"));
 
-        for (media_type, max_video_height, expected_limit) in
-            [("video", None, 1080), ("video", Some(1440), 1440), ("audio", Some(2160), 1080)]
-        {
-            let mut request = download_request();
-            request.get_mut().format_id.clone_from(&video.format_id);
-            request.get_mut().raw_info_json = source.to_string();
-            request.get_mut().media_type = media_type.to_owned();
-            request.get_mut().max_video_height = max_video_height;
-            let mut stream = service.download_media_inner(request).unwrap().into_inner();
-            let error = stream.next().await.unwrap().unwrap_err();
-            assert_eq!(error.code(), Code::FailedPrecondition);
-            assert_eq!(error.message(), format!("Video resolution exceeds {expected_limit}p"));
-        }
-
         for (format_id, protocol) in [("video+audio", None), ("progressive", Some("https"))] {
             let mut source = source.clone();
             source["format_id"] = format_id.into();
@@ -2447,7 +2463,6 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             let mut request = download_request();
             request.get_mut().format_id = format_id.into();
             request.get_mut().raw_info_json = source.to_string();
-            request.get_mut().max_video_height = Some(2160);
             let mut stream = service.download_media_inner(request).unwrap().into_inner();
             assert!(matches!(
                 stream.next().await.unwrap().unwrap().payload,
@@ -2574,7 +2589,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
     async fn disconnect_cancels_running_rpc_and_frees_capacity() {
         use proto::downloader::downloader_server::Downloader as _;
         use tokio_stream::StreamExt as _;
-        let service = test_service("echo download-progress:started; sleep 60", 1);
+        let service = test_service(&stalled_download_script(), 1);
         let mut stream = service.download_media(download_request()).await.unwrap().into_inner();
         assert!(stream.next().await.unwrap().is_ok());
         assert_eq!(service.semaphore.available_permits(), 0);
@@ -2654,7 +2669,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
     async fn concurrent_node_downloads_respect_capacity_and_release_on_drop() {
         use proto::downloader::downloader_server::Downloader as _;
         use tokio_stream::StreamExt as _;
-        let service = test_service("echo download-progress:started; sleep 60", 2);
+        let service = test_service(&stalled_download_script(), 2);
         let mut first = service.download_media(download_request()).await.unwrap().into_inner();
         let mut second = service.download_media(download_request()).await.unwrap().into_inner();
         assert!(first.next().await.unwrap().is_ok());
@@ -2696,7 +2711,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
     #[tokio::test]
     async fn dropping_tonic_client_stream_cancels_the_remote_task() {
         use proto::downloader::{downloader_client::DownloaderClient, downloader_server::DownloaderServer};
-        let service = test_service("echo download-progress:started; sleep 60", 1);
+        let service = test_service(&stalled_download_script(), 1);
         let semaphore = service.semaphore.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2714,7 +2729,13 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
             .unwrap();
         let mut client = DownloaderClient::new(channel);
         let mut stream = client.download_media(download_request()).await.unwrap().into_inner();
-        assert!(stream.message().await.unwrap().is_some());
+        let Some(Payload::Progress(progress)) = stream.message().await.unwrap().unwrap().payload else {
+            panic!("Expected download progress before the first media chunk");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&progress).unwrap(),
+            serde_json::json!({"downloaded_bytes": 1})
+        );
         drop(stream);
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while semaphore.available_permits() != 1 {
@@ -2944,6 +2965,5 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         assert_eq!(entry.raw_info_json, r#"{"id":"id","value":0.22668514563732178}"#);
         assert_eq!(entry.formats[0].raw_format_json, r#"{"format_id":"1"}"#);
         assert_eq!(entry.formats[1].raw_format_json, r#"{"format_id":"2"}"#);
-        assert!(entry.formats.iter().all(|format| format.raw_info_json.is_empty()));
     }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    entities::{ChatConfig, OwnChatConfig, Params},
+    entities::{ChatConfig, MediaOptions, OwnChatConfig, Params},
     interactors::{audio, enqueue_download, Interactor as _},
     services::messenger::MessengerPort,
     value_objects::{video_preferences::VideoPreferences, MediaType},
@@ -19,6 +19,7 @@ pub async fn download<Messenger>(
     message: Message,
     params: Params,
     Extension(url): Extension<Url>,
+    Extension(media_options): Extension<MediaOptions>,
     Extension(chat_cfg): Extension<ChatConfig>,
     Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     Inject(interactor): Inject<enqueue_download::EnqueueCommandDownload<Messenger>>,
@@ -31,6 +32,7 @@ where
             media_type: MediaType::Audio,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
+            media_options,
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,

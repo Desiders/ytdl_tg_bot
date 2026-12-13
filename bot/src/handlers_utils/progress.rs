@@ -1,5 +1,6 @@
 use std::{fmt::Write as _, future::Future};
 
+use downloader_client::outcome::ExecutionOutcome;
 use proto::{
     AUDIO_NOT_FOUND, AUTHENTICATION_REQUIRED, DOWNLOAD_TIMEOUT, FILE_SIZE_LIMIT_HEADER, FILE_TOO_LARGE, FORMAT_UNAVAILABLE, GEO_RESTRICTED,
     LIVESTREAM_UNSUPPORTED, NO_FORMATS_FIT, VIDEO_NOT_FOUND,
@@ -39,6 +40,7 @@ pub async fn with_optional_updates<T>(operation: impl Future<Output = T>, update
 pub async fn while_sending<T>(
     upload: impl Future<Output = T>,
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: &ExecutionOutcome,
     target: EditTarget<'_>,
     locale: &str,
     base: Option<&str>,
@@ -47,6 +49,7 @@ pub async fn while_sending<T>(
     with_optional_updates(upload, async {
         let _ = messenger
             .edit_text(EditTextRequest {
+                outcome: Some(outcome),
                 is_progress: false,
                 target,
                 text: &text,
@@ -61,6 +64,7 @@ pub async fn while_sending<T>(
 
 pub async fn new(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: Option<&ExecutionOutcome>,
     text: &str,
     chat_id: i64,
     reply_to_message_id: Option<i64>,
@@ -68,6 +72,7 @@ pub async fn new(
 ) -> Result<SentMessage, MessengerError> {
     messenger
         .send_text(SendTextRequest {
+            outcome,
             chat_id,
             text,
             reply_to_message_id,
@@ -80,6 +85,7 @@ pub async fn new(
 
 pub async fn is_preparing(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: &ExecutionOutcome,
     chat_id: i64,
     message_id: i64,
     locale: &str,
@@ -88,6 +94,7 @@ pub async fn is_preparing(
     let text = prefixed(base, &t!("download.preparing", locale = locale));
     messenger
         .edit_text(EditTextRequest {
+            outcome: Some(outcome),
             is_progress: false,
             target: EditTarget::ChatMessage { chat_id, message_id },
             text: &text,
@@ -100,6 +107,7 @@ pub async fn is_preparing(
 
 pub async fn is_sending(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: &ExecutionOutcome,
     chat_id: i64,
     message_id: i64,
     locale: &str,
@@ -108,6 +116,7 @@ pub async fn is_sending(
     let text = prefixed(base, &t!("progress.sending", locale = locale));
     messenger
         .edit_text(EditTextRequest {
+            outcome: Some(outcome),
             is_progress: false,
             target: EditTarget::ChatMessage { chat_id, message_id },
             text: &text,
@@ -376,11 +385,8 @@ fn megabytes(bytes: f64) -> String {
     format!("{:.1}", bytes / 1_000_000.0)
 }
 
-fn progress_line(progress: &str) -> String {
-    let Ok(data) = serde_json::from_str::<DownloadProgress>(progress) else {
-        // Older nodes send a human-readable yt-dlp progress line.
-        return progress.to_owned();
-    };
+fn progress_line(progress: &str) -> Option<String> {
+    let data = serde_json::from_str::<DownloadProgress>(progress).ok()?;
     let mut fields = vec![];
     if let Some(done) = data.downloaded_bytes {
         let amount = megabytes(done);
@@ -399,7 +405,7 @@ fn progress_line(progress: &str) -> String {
     if let Some(seconds) = data.eta.filter(|seconds| *seconds > 0) {
         fields.push(format!("ETA {seconds}s"));
     }
-    fields.join(" · ")
+    (!fields.is_empty()).then(|| fields.join(" · "))
 }
 
 pub struct PlaylistItem<'a> {
@@ -410,13 +416,16 @@ pub struct PlaylistItem<'a> {
 
 pub async fn is_downloading_with_progress(
     messenger: &(impl MessengerPort + ?Sized),
-    chat_id: i64,
-    message_id: i64,
+    outcome: &ExecutionOutcome,
+    target: EditTarget<'_>,
     progress: String,
     item: PlaylistItem<'_>,
     locale: &str,
     base: Option<&str>,
 ) -> Result<(), MessengerError> {
+    let Some(progress_line) = progress_line(&progress) else {
+        return Ok(());
+    };
     let PlaylistItem {
         current_media_index,
         playlist_len,
@@ -435,14 +444,12 @@ pub async fn is_downloading_with_progress(
     } else {
         t!("progress.downloading", locale = locale).into_owned()
     };
-    // With a base text the message is HTML, so escape the dynamic progress value.
-    let progress = progress_line(&progress);
-    let progress_line = if base.is_some() { html_quote(&progress) } else { progress };
     let text = prefixed(base, &format!("{header}\n\n{progress_line}"));
     messenger
         .edit_text(EditTextRequest {
+            outcome: Some(outcome),
             is_progress: true,
-            target: EditTarget::ChatMessage { chat_id, message_id },
+            target,
             text: &text,
             format,
             disable_link_preview: true,
@@ -453,15 +460,19 @@ pub async fn is_downloading_with_progress(
 
 pub async fn is_downloading_with_progress_in_chosen_inline(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: &ExecutionOutcome,
     inline_message_id: &str,
     progress: String,
     locale: &str,
 ) -> Result<(), MessengerError> {
     let header = t!("progress.downloading", locale = locale);
-    let progress_line = progress_line(&progress);
+    let Some(progress_line) = progress_line(&progress) else {
+        return Ok(());
+    };
     let text = format!("{header}\n\n{progress_line}");
     messenger
         .edit_text(EditTextRequest {
+            outcome: Some(outcome),
             is_progress: true,
             target: EditTarget::InlineMessage { inline_message_id },
             text: &text,
@@ -497,6 +508,7 @@ pub fn with_optional_link(text: &str, original_url: Option<&Url>, format: Option
 
 pub async fn is_error_in_progress(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: Option<&ExecutionOutcome>,
     chat_id: i64,
     message_id: i64,
     text: &str,
@@ -505,6 +517,7 @@ pub async fn is_error_in_progress(
 ) -> Result<(), MessengerError> {
     messenger
         .edit_text(EditTextRequest {
+            outcome,
             is_progress: false,
             target: EditTarget::ChatMessage { chat_id, message_id },
             text: &with_optional_link(text, original_url, format),
@@ -517,6 +530,7 @@ pub async fn is_error_in_progress(
 
 pub async fn is_error_in_chosen_inline(
     messenger: &(impl MessengerPort + ?Sized),
+    outcome: Option<&ExecutionOutcome>,
     inline_message_id: &str,
     text: &str,
     original_url: &Url,
@@ -524,6 +538,7 @@ pub async fn is_error_in_chosen_inline(
 ) -> Result<(), MessengerError> {
     messenger
         .edit_text(EditTextRequest {
+            outcome,
             is_progress: false,
             target: EditTarget::InlineMessage { inline_message_id },
             text: &with_link(text, original_url, format),
@@ -538,8 +553,19 @@ pub async fn is_error_in_inline_query(messenger: &(impl MessengerPort + ?Sized),
     messenger.answer_inline_error(AnswerInlineErrorRequest { query_id, text }).await
 }
 
-pub async fn delete(messenger: &(impl MessengerPort + ?Sized), chat_id: i64, message_id: i64) -> Result<(), MessengerError> {
-    messenger.delete_message(DeleteMessageRequest { chat_id, message_id }).await
+pub async fn delete(
+    messenger: &(impl MessengerPort + ?Sized),
+    outcome: &ExecutionOutcome,
+    chat_id: i64,
+    message_id: i64,
+) -> Result<(), MessengerError> {
+    messenger
+        .delete_message(DeleteMessageRequest {
+            outcome: Some(outcome),
+            chat_id,
+            message_id,
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -548,13 +574,21 @@ mod tests {
     use crate::value_objects::MediaType;
 
     #[test]
-    fn progress_shows_estimated_and_unknown_totals_and_preserves_legacy_lines() {
+    fn progress_shows_estimated_and_unknown_totals() {
         let mut progress =
             serde_json::json!({"downloaded_bytes": 7_800_000, "total_bytes_estimate": 18_500_000, "speed": 2_100_000, "eta": 5});
-        assert_eq!(progress_line(&progress.to_string()), "42% · 7.8 / ≈18.5 MB · 2.1 MB/s · ETA 5s");
+        assert_eq!(
+            progress_line(&progress.to_string()).unwrap(),
+            "42% · 7.8 / ≈18.5 MB · 2.1 MB/s · ETA 5s"
+        );
         progress["total_bytes_estimate"] = serde_json::Value::Null;
-        assert_eq!(progress_line(&progress.to_string()), "7.8 MB · 2.1 MB/s · ETA 5s");
-        assert_eq!(progress_line("42% at 2MiB/s"), "42% at 2MiB/s");
+        assert_eq!(progress_line(&progress.to_string()).unwrap(), "7.8 MB · 2.1 MB/s · ETA 5s");
+    }
+
+    #[test]
+    fn ignores_invalid_or_empty_progress() {
+        assert!(progress_line("not-json").is_none());
+        assert!(progress_line(&serde_json::json!({}).to_string()).is_none());
     }
 
     #[test]

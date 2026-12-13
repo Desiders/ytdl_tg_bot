@@ -179,7 +179,7 @@ impl MessengerPort for RecordingMessenger {
         self.record(format!("ephemeral delete {chat_id}:{receiver_user_id}:{ephemeral_message_id}"));
         ready(Ok(()))
     }
-    async fn delete_message(&self, request: DeleteMessageRequest) -> Result<(), MessengerError> {
+    async fn delete_message(&self, request: DeleteMessageRequest<'_>) -> Result<(), MessengerError> {
         self.record(format!("delete {}:{}", request.chat_id, request.message_id));
         Err(MessengerError::new("Synthetic delete failure"))
     }
@@ -965,7 +965,7 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 #[allow(clippy::too_many_lines)]
 async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
-        entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
+        entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, MediaOptions, Params},
         interactors::format::{Open, OpenInput, Select, SelectInput, FORMAT_FSM_DESTINY},
         value_objects::{
             format::{Action, Choice, SelectFormat, View},
@@ -1086,6 +1086,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     let chat_cfg = ChatConfig::new(CHAT_ID, false, "en".into());
     let params = Params([("crop".into(), "00:00:10-00:00:20".into())].into());
     let open_input = || OpenInput {
+        media_options: MediaOptions {
+            has_spoiler: true,
+            start_timestamp: Some(125),
+        },
         access: access_input(CHAT_ID, None),
         message_id: 10,
         url: Some(&url),
@@ -1285,6 +1289,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .job;
     assert_eq!(job.media_type, MediaType::Audio);
     assert_eq!(job.params.0, params.0);
+    assert_eq!(job.media_options, open_input().media_options);
     let selected = job.selected_media.as_ref().unwrap();
     assert_eq!(selected.media_format_id, media.formats[2].id);
     assert_eq!(selected.source_id, media.source_id);

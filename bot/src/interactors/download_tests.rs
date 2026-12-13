@@ -52,7 +52,8 @@ use crate::{
     config::Config,
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
     entities::{
-        language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaForUpload, MediaFormat, MediaInPlaylist, Params, Range,
+        language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaForUpload, MediaFormat, MediaInPlaylist, MediaOptions, Params,
+        Range,
     },
     services::{
         download::media,
@@ -74,9 +75,12 @@ use crate::{
 #[derive(Default)]
 struct State {
     events: Mutex<Vec<String>>,
+    media_options: Mutex<Vec<MediaOptions>>,
     upload_targets: Mutex<Vec<UploadTarget>>,
+    audio_uploads: Mutex<Vec<(Option<String>, Option<String>)>>,
     replies: Mutex<VecDeque<Option<Status>>>,
     download_requests: Mutex<Vec<DownloadRequest>>,
+    download_meta: DownloadMeta,
     catalog_error: Option<Status>,
     video_info: Mutex<Option<MediaInfoResponse>>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
@@ -186,7 +190,7 @@ impl Downloader for FakeNode {
             let ext = ext.clone();
             async move {
                 let payload = match index {
-                    0 => Payload::Progress("50%".into()),
+                    0 => Payload::Progress(serde_json::json!({"downloaded_bytes": 1_000_000, "total_bytes": 2_000_000}).to_string()),
                     1 => {
                         if state.block_optional_edits {
                             state.optional_edit_started.notified().await;
@@ -194,7 +198,10 @@ impl Downloader for FakeNode {
                         if state.meta_waits_for_progress_edit {
                             state.progress_edit_recorded.notified().await;
                         }
-                        Payload::Meta(DownloadMeta { ext, ..Default::default() })
+                        Payload::Meta(DownloadMeta {
+                            ext,
+                            ..state.download_meta.clone()
+                        })
                     }
                     2..=9 => Payload::Data(vec![1; 1024]),
                     10 => Payload::Complete(true),
@@ -384,16 +391,25 @@ impl MessengerPort for RecordingMessenger {
         assert!(request.clear_inline_keyboard);
         self.0.post_edit(&request.target, request.text, true)
     }
-    async fn delete_message(&self, _: DeleteMessageRequest) -> Result<(), MessengerError> {
+    async fn delete_message(&self, _: DeleteMessageRequest<'_>) -> Result<(), MessengerError> {
         self.0.event("delete");
         Ok(())
     }
     async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
+        self.0.media_options.lock().unwrap().push(request.media_options);
         self.upload(request.media_for_upload).await?;
         self.uploaded("video", request.target, None, request.description)
     }
     async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         self.upload(request.media_for_upload).await?;
+        if let Some(title) = request.title {
+            assert_eq!(request.name, title);
+        }
+        self.0
+            .audio_uploads
+            .lock()
+            .unwrap()
+            .push((request.title.map(str::to_owned), request.performer.map(str::to_owned)));
         self.uploaded("audio", request.target, request.caption, request.description)
     }
     async fn send_video_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
@@ -405,6 +421,7 @@ impl MessengerPort for RecordingMessenger {
         Ok(SentMessage { message_id: 42 })
     }
     async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
+        self.0.media_options.lock().unwrap().push(request.media_options);
         if request.shared_caption {
             let order = request
                 .items
@@ -421,6 +438,7 @@ impl MessengerPort for RecordingMessenger {
         Ok(Some(SentMessage { message_id: 42 }))
     }
     async fn edit_video_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
+        self.0.media_options.lock().unwrap().push(request.media_options);
         self.edit_media("video", &request.target, request.remote_id, request.caption, request.description)
     }
     async fn edit_audio_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
@@ -454,6 +472,7 @@ impl MessengerPort for RecordingMessenger {
         unreachable!()
     }
     async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
+        self.0.media_options.lock().unwrap().push(request.media_options);
         assert_eq!(request.photo_url.host_str(), Some("example.test"));
         self.0.event("photo upload");
         self.uploaded("photo", request.target, None, request.description)
@@ -463,11 +482,14 @@ impl MessengerPort for RecordingMessenger {
         Ok(SentMessage { message_id: 42 })
     }
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
+        self.0.media_options.lock().unwrap().push(request.media_options);
         self.edit_media("photo", &request.target, request.remote_id, request.caption, request.description)
     }
 }
 
 struct Fixture {
+    outcome: ExecutionOutcome,
+    media_options: MediaOptions,
     state: Arc<State>,
     router: Arc<NodeRouter>,
     messenger: Arc<RecordingMessenger>,
@@ -515,6 +537,8 @@ impl Fixture {
         Self {
             router,
             server,
+            outcome: ExecutionOutcome::default(),
+            media_options: MediaOptions::default(),
             messenger: Arc::new(RecordingMessenger(state.clone())),
             state,
             cleaner: Arc::new(UrlCleaner::from_embedded_rules(&cfg.tracking_params).unwrap()),
@@ -550,7 +574,8 @@ impl Fixture {
     }
 
     async fn command(&self, audio: bool, count: i16) -> Option<SentMessage> {
-        Box::pin(self.command_media(if audio { MediaType::Audio } else { MediaType::Video }, playlist(count), None)).await
+        self.command_media(if audio { MediaType::Audio } else { MediaType::Video }, playlist(count), None)
+            .await
     }
 
     fn audio_download(&self) -> audio::Download<RecordingMessenger> {
@@ -582,22 +607,23 @@ impl Fixture {
         let chat = ChatConfig::new(1, false, "en".into());
         let current = watch::channel(None).0;
         if matches!(media_type, MediaType::Audio) {
-            self.audio_download()
-                .execute(audio::DownloadInput {
-                    current_message: &current,
-                    message_id: 1,
-                    chat_id: 1,
-                    params: &params,
-                    url: &self.url,
-                    chat_cfg: &chat,
-                    link_is_visible: false,
-                    prefetched: Some(prefetched),
-                    selected_media: None,
-                    base_text: progress.map(|(_, text)| text).or(self.base_text),
-                    progress_message_id: progress.map(|(message_id, _)| message_id),
-                })
-                .await
-                .unwrap()
+            Box::pin(self.audio_download().execute(audio::DownloadInput {
+                current_message: &current,
+                message_id: 1,
+                chat_id: 1,
+                params: &params,
+                url: &self.url,
+                chat_cfg: &chat,
+                link_is_visible: false,
+                media_options: self.media_options,
+                outcome: &self.outcome,
+                prefetched: Some(prefetched),
+                selected_media: None,
+                base_text: progress.map(|(_, text)| text).or(self.base_text),
+                progress_message_id: progress.map(|(message_id, _)| message_id),
+            }))
+            .await
+            .unwrap()
         } else if matches!(media_type, MediaType::Video) {
             let interactor = video::Download::new(
                 self.cfg.clone(),
@@ -616,23 +642,24 @@ impl Fixture {
                 Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
                 Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             );
-            interactor
-                .execute(video::DownloadInput {
-                    current_message: &current,
-                    message_id: 1,
-                    chat_id: 1,
-                    params: &params,
-                    url: &self.url,
-                    chat_cfg: &chat,
-                    link_is_visible: false,
-                    prefetched: Some(prefetched),
-                    skip_slideshow: false,
-                    selected_media: None,
-                    video_preferences: self.video_preferences,
-                    progress_message_id: progress.map(|(message_id, _)| message_id),
-                })
-                .await
-                .unwrap()
+            Box::pin(interactor.execute(video::DownloadInput {
+                current_message: &current,
+                message_id: 1,
+                chat_id: 1,
+                params: &params,
+                url: &self.url,
+                chat_cfg: &chat,
+                link_is_visible: false,
+                media_options: self.media_options,
+                outcome: &self.outcome,
+                prefetched: Some(prefetched),
+                skip_slideshow: false,
+                selected_media: None,
+                video_preferences: self.video_preferences,
+                progress_message_id: progress.map(|(message_id, _)| message_id),
+            }))
+            .await
+            .unwrap()
         } else {
             photo::Download::new(
                 self.cfg.clone(),
@@ -656,6 +683,8 @@ impl Fixture {
                 url: &self.url,
                 chat_cfg: &chat,
                 link_is_visible: false,
+                media_options: self.media_options,
+                outcome: &self.outcome,
                 prefetched: Some(prefetched),
             })
             .await
@@ -672,6 +701,8 @@ impl Fixture {
             url: Some(&self.url),
             chat_cfg: &chat,
             link_is_visible: false,
+            media_options: self.media_options,
+            outcome: &self.outcome,
             inline_message_id: "synthetic-inline",
             result_id: "synthetic-result",
             prefetched: Some(playlist(1)),
@@ -725,6 +756,8 @@ impl Fixture {
             message_id: 1,
             url: &self.url,
             link_is_visible: false,
+            media_options: self.media_options,
+            outcome: &self.outcome,
             link_label: "Link",
             sections: None,
             audio_language: &language,
@@ -779,9 +812,9 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                         display_id: None,
                         webpage_url: Url::parse(&format!("https://example.test/watch?v={index}&list=synthetic")).unwrap(),
                         direct_url: Some(Url::parse(&format!("https://example.test/{index}.jpg")).unwrap()),
-                        title: None,
+                        title: Some("Source title".into()),
                         language: None,
-                        uploader: None,
+                        uploader: Some("Source uploader".into()),
                         duration: None,
                         playlist_index: index + 1,
                         thumbnail: None,
@@ -807,6 +840,32 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                 )
             })
             .collect(),
+    }
+}
+
+#[tokio::test]
+async fn presentation_follows_each_request_through_upload_cache_and_inline_edit() {
+    let mut fixture = Fixture::new(State::default()).await;
+    let options = MediaOptions {
+        has_spoiler: true,
+        start_timestamp: Some(12),
+    };
+    fixture.media_options = options;
+    let progress = fixture.outcome.subscribe_progress();
+    assert!(fixture.command(false, 1).await.is_some());
+    assert!(progress.has_changed().unwrap());
+    assert!(fixture.quiet(false, 1).await.is_some());
+    assert!(fixture.inline(false).await);
+    assert_eq!(*fixture.state.media_options.lock().unwrap(), [options; 4]);
+
+    let cached = || GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None);
+    for expected in [options, MediaOptions::default()] {
+        fixture.media_options = expected;
+        fixture.state.media_options.lock().unwrap().clear();
+        assert!(fixture.command_media(MediaType::Video, cached(), None).await.is_some());
+        assert!(fixture.command_media(MediaType::Photo, cached(), None).await.is_some());
+        assert!(fixture.command_media(MediaType::Photo, playlist(2), None).await.is_some());
+        assert_eq!(*fixture.state.media_options.lock().unwrap(), [expected; 5]);
     }
 }
 
@@ -914,6 +973,33 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
 }
 
 #[tokio::test]
+async fn audio_uploads_prefer_downloaded_tags_and_fall_back_per_field() {
+    for (title, artist, expected_title, expected_artist) in [
+        (Some("Track"), Some("Artist"), "Track", "Artist"),
+        (Some("Track"), None, "Track", "Source uploader"),
+        (None, Some("Artist"), "Source title", "Artist"),
+        (None, None, "Source title", "Source uploader"),
+    ] {
+        let fixture = Fixture::new(State {
+            download_meta: DownloadMeta {
+                audio_title: title.map(str::to_owned),
+                audio_artist: artist.map(str::to_owned),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await;
+        assert!(fixture.command(true, 1).await.is_some());
+        assert!(fixture.quiet(true, 1).await.is_some());
+        assert!(fixture.inline(true).await);
+        assert_eq!(
+            *fixture.state.audio_uploads.lock().unwrap(),
+            vec![(Some(expected_title.to_owned()), Some(expected_artist.to_owned())); 3]
+        );
+    }
+}
+
+#[tokio::test]
 async fn audio_replaces_supplied_progress_and_keeps_recognition_text() {
     let fixture = Fixture::new(State::default()).await;
     let text = "<b>Synthetic artist — Synthetic song</b>";
@@ -974,13 +1060,12 @@ async fn fatal_download_error_is_rendered_once_and_not_deleted() {
                 ..Default::default()
             })
             .await;
-            let outcome = ExecutionOutcome::default();
-            assert!(
-                tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.command(audio, 2)))
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
+
+            assert!(tokio::time::timeout(Duration::from_secs(10), fixture.command(audio, 2))
+                .await
+                .unwrap()
+                .is_none());
+            assert!(fixture.outcome.is_uncertain());
             let events = fixture.state.events.lock().unwrap();
             assert_eq!(events.iter().filter(|event| event.starts_with("download ")).count(), 1);
             assert!(!events.iter().any(|event| event == "delete"));
@@ -995,7 +1080,7 @@ async fn fatal_download_error_is_rendered_once_and_not_deleted() {
 #[tokio::test]
 async fn format_catalog_error_shows_escaped_details_and_original_link() {
     let fixture = Fixture::new(State {
-        catalog_error: Some(Status::internal(
+        catalog_error: Some(Status::unimplemented(
             "Synthetic <extractor> & detail for https://source.invalid/media?a=1&b=2",
         )),
         ..Default::default()
@@ -1023,7 +1108,7 @@ async fn format_catalog_error_shows_escaped_details_and_original_link() {
             message_id: 1,
         },
     );
-    tokio::time::timeout(Duration::from_secs(10), open.refresh(&job, &fsm))
+    tokio::time::timeout(Duration::from_secs(10), open.refresh(&job, &fsm, &fixture.outcome))
         .await
         .unwrap()
         .unwrap();
@@ -1047,8 +1132,8 @@ async fn download_error_names_the_failed_playlist_item() {
         })
         .await;
         fixture.url = Url::parse("https://example.test/playlist?list=synthetic&index=0").unwrap();
-        let outcome = ExecutionOutcome::default();
-        tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.command(audio, 2)))
+
+        tokio::time::timeout(Duration::from_secs(10), fixture.command(audio, 2))
             .await
             .unwrap();
 
@@ -1074,6 +1159,7 @@ async fn playlist_progress_names_the_current_item() {
 
         let progress_edits = fixture.state.progress_edits.lock().unwrap();
         assert_eq!(progress_edits.len(), 2);
+        assert!(progress_edits.iter().all(|edit| edit.contains("50% · 1.0 / 2.0 MB")));
         assert!(progress_edits[0].contains("Downloading playlist... 1/2\nhttps://example.test/watch?v=0&list=synthetic\n"));
         assert!(progress_edits[1].contains("Downloading playlist... 2/2\nhttps://example.test/watch?v=1&list=synthetic\n"));
     }
@@ -1087,8 +1173,8 @@ async fn download_error_keeps_the_single_link_of_a_base_text() {
     })
     .await;
     fixture.base_text = Some("Synthetic song\n<a href=\"https://example.test/playlist\">Link</a>");
-    let outcome = ExecutionOutcome::default();
-    tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.command(true, 2)))
+
+    tokio::time::timeout(Duration::from_secs(10), fixture.command(true, 2))
         .await
         .unwrap();
 
@@ -1106,8 +1192,8 @@ async fn inline_download_error_names_the_link() {
             ..Default::default()
         })
         .await;
-        let outcome = ExecutionOutcome::default();
-        Box::pin(tokio::time::timeout(Duration::from_secs(10), outcome.scope(fixture.inline(audio))))
+
+        Box::pin(tokio::time::timeout(Duration::from_secs(10), fixture.inline(audio)))
             .await
             .unwrap();
 
@@ -1391,7 +1477,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let message = fixture.command(false, 1).await.unwrap();
         assert_eq!(message.message_id, 1);
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1406,7 +1492,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let edits = fixture.state.edits.lock().unwrap().len();
         *fixture.state.post_edit_error.lock().unwrap() = Some(MessengerError::new("Synthetic caption edit failure"));
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1417,7 +1503,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert_eq!(fixture.state.events.lock().unwrap().last().unwrap(), "post edit rejected");
 
         assert!(!display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1428,7 +1514,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert_eq!(fixture.state.events.lock().unwrap().last().unwrap(), "post metadata");
 
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1447,7 +1533,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             result_id: "synthetic-result".into(),
         };
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: true
@@ -1459,7 +1545,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             &format!("post edit inline:synthetic-inline caption=true: {short_rendered}")
         );
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: true
@@ -1473,7 +1559,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         );
 
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1485,7 +1571,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             &format!("post edit inline:synthetic-inline caption=false: {short_rendered}")
         );
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1500,7 +1586,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         job.target = JobTarget::Command { chat_id: 1, message_id: 9 };
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1512,7 +1598,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             &format!("post text 1 reply=Some(9): {short_rendered}")
         );
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1527,7 +1613,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         job.link_is_visible = false;
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: Some(&message),
                 has_media: true
@@ -1546,7 +1632,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         *fixture.state.post_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic <delivery> failure & text token=test"));
         let error = display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false,
@@ -1567,7 +1653,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         };
         *fixture.state.post_edit_error.lock().unwrap() = Some(MessengerError::new("Synthetic <edit> failure & text"));
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1583,7 +1669,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         job.quiet = true;
         *fixture.state.post_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic quiet delivery failure"));
         assert!(display
-            .execute(post::DisplayInput {
+            .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
                 message: None,
                 has_media: false
@@ -1638,12 +1724,13 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             id: source_id.into(),
             webpage_url: fixture.url.to_string(),
             playlist_index: 1,
+            raw_info_json: serde_json::json!({"id": source_id}).to_string(),
             formats: vec![MediaFormatEntry {
                 format_id: "preferred".into(),
                 ext: "mp4".into(),
                 width: Some(2560),
                 height: Some(1440),
-                raw_info_json: serde_json::json!({"vcodec": "avc1", "acodec": "mp4a"}).to_string(),
+                raw_format_json: serde_json::json!({"vcodec": "avc1", "acodec": "mp4a"}).to_string(),
                 ..Default::default()
             }],
             ..Default::default()
@@ -1655,6 +1742,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
     let playlist_range = Range::default();
     let audio_language = Language::default();
     let input = |video_preferences| get_media::GetMediaByURLInput {
+        outcome: &fixture.outcome,
         allow_mixed_album: false,
         url: &fixture.url,
         playlist_range: &playlist_range,
@@ -1688,7 +1776,10 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         let [request] = requests.as_slice() else {
             panic!("Expected one request for the preferred rendition");
         };
-        assert_eq!(request.max_video_height, Some(1440));
+        assert_eq!(request.format_id, "preferred");
+        let info: serde_json::Value = serde_json::from_str(&request.raw_info_json).unwrap();
+        assert_eq!(info["id"], source_id);
+        assert_eq!(info["vcodec"], "avc1");
         assert!(request.exact_format.is_none());
     }
     let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
@@ -1721,19 +1812,15 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         format: SelectedFormat::new(&format.into(), MediaType::Audio).unwrap(),
     };
     let (_postgres, fixture) = Fixture::with_database().await;
-    let other_source = SelectedMedia {
-        media_format_id: 22,
-        source_url: "https://example.test/other/audio".parse().unwrap(),
-        ..selected.clone()
-    };
+    let other_source = Url::parse("https://example.test/other/audio").unwrap();
     downloaded_media::AddAudio::new(fixture.tx.clone())
         .execute(downloaded_media::AddMediaInput {
             file_id: "other-file-id".into(),
-            id: other_source.source_id.clone(),
+            id: selected.source_id.clone(),
             display_id: None,
             description: None,
-            media_format_id: Some(other_source.media_format_id),
-            domain: other_source.source_url.host_str().map(ToOwned::to_owned),
+            media_format_id: Some(22),
+            domain: other_source.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
             overwrite_cache: false,
@@ -1753,6 +1840,8 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
         url: &fixture.url,
         chat_cfg: &chat,
         link_is_visible: false,
+        media_options: fixture.media_options,
+        outcome: &fixture.outcome,
         prefetched: None,
         selected_media: Some(&selected),
         base_text: None,
@@ -1818,11 +1907,12 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
                 webpage_url: fixture.url.to_string(),
                 direct_url: Some(format!("https://example.test/{index}")),
                 playlist_index: index,
+                raw_info_json: serde_json::json!({}).to_string(),
                 formats: vec![MediaFormatEntry {
                     format_id: if photo { proto::PHOTO_FORMAT_ID } else { "direct" }.into(),
                     ext: if photo { "jpg" } else { "mp4" }.into(),
                     width: photo.then_some(800),
-                    raw_info_json: serde_json::json!({}).to_string(),
+                    raw_format_json: serde_json::json!({}).to_string(),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -1852,6 +1942,7 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
     let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
     for expected in [1, 3] {
         let (kind, result) = auto::classify(
+            &fixture.outcome,
             &video,
             &audio,
             &photo,

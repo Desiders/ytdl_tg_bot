@@ -1,5 +1,6 @@
 use std::{str::FromStr as _, sync::Arc};
 
+use downloader_client::outcome::ExecutionOutcome;
 use rust_i18n::t;
 use telers::errors::HandlerError;
 use tracing::{debug, error, instrument, warn};
@@ -7,7 +8,7 @@ use url::Url;
 
 use crate::{
     config::{AudioFirstConfig, Config},
-    entities::{language::Language, ChatConfig, Params, Range, Sections},
+    entities::{language::Language, ChatConfig, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
     interactors::{auto, Interactor},
     services::{
@@ -136,6 +137,8 @@ pub struct DownloadInput<'a> {
     pub url: Option<&'a Url>,
     pub chat_cfg: &'a ChatConfig,
     pub link_is_visible: bool,
+    pub media_options: MediaOptions,
+    pub outcome: &'a ExecutionOutcome,
     pub inline_message_id: &'a str,
     pub result_id: &'a str,
     pub prefetched: Option<GetMediaByURLKind>,
@@ -201,6 +204,7 @@ where
                 let text = t!("download.error_parse_sections", locale = locale.as_str());
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -224,6 +228,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    outcome: input.outcome,
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
@@ -244,6 +249,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
@@ -256,6 +263,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -273,6 +281,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
@@ -285,6 +295,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -299,14 +310,14 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (mut download_input, mut err_receiver, mut progress_receiver) =
-                media::DownloadMediaInput::new_with_progress(&url, &media, sections.as_ref(), formats);
-            download_input.max_video_height = input.video_preferences.max_height;
+            let (download_input, mut err_receiver, mut progress_receiver) =
+                media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
             let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
                 while let Some(progress_str) = progress_receiver.recv().await {
                     if progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
@@ -335,6 +346,7 @@ where
                     );
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        Some(input.outcome),
                         input.inline_message_id,
                         &message.render(Some(&url), None),
                         &url,
@@ -347,6 +359,8 @@ where
 
             let file_id = match progress::while_sending(
                 interactor.upload_media.execute(send_media::upload::SendVideoInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
                     },
@@ -360,6 +374,7 @@ where
                     link_label: Some(&link),
                 }),
                 interactor.messenger.as_ref(),
+                input.outcome,
                 EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
                 },
@@ -373,6 +388,7 @@ where
                     error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        Some(input.outcome),
                         input.inline_message_id,
                         &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
@@ -386,6 +402,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
@@ -398,6 +416,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -433,6 +452,7 @@ where
             warn!("Empty playlist");
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 t!("download.playlist_empty", locale = locale.as_str()).as_ref(),
                 &url,
@@ -452,6 +472,7 @@ where
             .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 &text,
                 &url,
@@ -484,6 +505,7 @@ where
                 let text = t!("download.error_parse_sections", locale = locale.as_str());
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -507,6 +529,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    outcome: input.outcome,
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
@@ -527,6 +550,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
@@ -539,6 +564,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -556,6 +582,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
@@ -568,6 +596,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -583,12 +612,13 @@ where
             let (media, formats) = uncached.remove(0);
 
             let (download_input, mut err_receiver, mut progress_receiver) =
-                media::DownloadMediaInput::new_with_progress(&url, &media, sections.as_ref(), formats);
+                media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
             let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
                 while let Some(progress_str) = progress_receiver.recv().await {
                     if progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
@@ -605,7 +635,7 @@ where
                 errs.push(err);
             }
 
-            let (media_for_upload, _format, duration) = match download_res {
+            let (audio, _) = match download_res {
                 Ok(Some(val)) => val,
                 result => {
                     let message = progress::download_error(
@@ -617,6 +647,7 @@ where
                     );
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        Some(input.outcome),
                         input.inline_message_id,
                         &message.render(Some(&url), None),
                         &url,
@@ -629,20 +660,19 @@ where
 
             let file_id = match progress::while_sending(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
+                    outcome: input.outcome,
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
                     },
-                    media_for_upload,
-                    name: media.title.as_deref().unwrap_or(media.id.as_ref()),
-                    title: media.title.as_deref(),
-                    performer: media.uploader.as_deref(),
+                    audio,
+                    media_id: &media.id,
                     caption: None,
-                    duration,
                     description: None,
                     webpage_url: &media.webpage_url,
                     link_label: Some(&link),
                 }),
                 interactor.messenger.as_ref(),
+                input.outcome,
                 EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
                 },
@@ -656,6 +686,7 @@ where
                     error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        Some(input.outcome),
                         input.inline_message_id,
                         &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
@@ -669,6 +700,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
@@ -681,6 +714,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -713,6 +747,7 @@ where
             warn!("Empty playlist");
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 t!("download.playlist_empty", locale = locale.as_str()).as_ref(),
                 &url,
@@ -732,6 +767,7 @@ where
             .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 &text,
                 &url,
@@ -764,6 +800,7 @@ where
             interactor
                 .get_media
                 .execute(get_media::GetMediaByURLInput {
+                    outcome: input.outcome,
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
@@ -784,6 +821,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&url),
@@ -796,6 +835,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -811,6 +851,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &media.file_id,
                     webpage_url: media.webpage_url.as_ref(),
@@ -823,6 +865,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -839,6 +882,7 @@ where
                 error!("Photo URL is missing in downloader response");
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &t!("download.photo_missing", locale = locale.as_str()),
                     &url,
@@ -851,6 +895,8 @@ where
             let file_id = match interactor
                 .upload_media
                 .execute(send_media::upload::SendPhotoUrlInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
                     },
@@ -866,6 +912,7 @@ where
                     error!(err = %interactor.error_formatter.format(&err), "Send error");
                     let _ = progress::is_error_in_chosen_inline(
                         interactor.messenger.as_ref(),
+                        Some(input.outcome),
                         input.inline_message_id,
                         &progress::send_error(&err, locale.as_str(), &interactor.error_formatter, true).render(Some(&url), None),
                         &url,
@@ -879,6 +926,8 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    outcome: input.outcome,
+                    media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
@@ -891,6 +940,7 @@ where
                 let text = progress::send_error(&err, locale.as_str(), &interactor.error_formatter, false).render(Some(&url), None);
                 let _ = progress::is_error_in_chosen_inline(
                     interactor.messenger.as_ref(),
+                    Some(input.outcome),
                     input.inline_message_id,
                     &text,
                     &url,
@@ -923,6 +973,7 @@ where
             warn!("No media");
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 t!("download.no_media_found", locale = locale.as_str()).as_ref(),
                 &url,
@@ -942,6 +993,7 @@ where
             .render(Some(&url), None);
             let _ = progress::is_error_in_chosen_inline(
                 interactor.messenger.as_ref(),
+                Some(input.outcome),
                 input.inline_message_id,
                 &text,
                 &url,
@@ -1027,6 +1079,7 @@ where
         let overwrite_cache = input.params.get_bool("overwrite");
 
         let (media_type, prefetched) = auto::classify(
+            input.outcome,
             self.get_video.as_ref(),
             self.get_audio.as_ref(),
             self.get_photo.as_ref(),

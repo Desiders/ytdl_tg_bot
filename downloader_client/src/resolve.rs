@@ -1,3 +1,4 @@
+use crate::outcome::ExecutionOutcome;
 use std::collections::HashSet;
 
 use proto::downloader::{music_resolver_client::MusicResolverClient, ResolveSourceRequest, ResolveSourceResponse};
@@ -26,13 +27,18 @@ pub fn is_spotify_platform(domain: Option<&str>) -> bool {
 ///
 /// Returns an error if the node request fails or the resolver reports no usable source.
 #[instrument(skip_all, fields(url = %url))]
-pub async fn resolve_to_drm_free(router: &NodeRouter, url: &Url) -> Result<Option<Vec<Url>>, ResolveSourceErrorKind> {
+pub async fn resolve_to_drm_free(
+    router: &NodeRouter,
+    outcome: &ExecutionOutcome,
+    url: &Url,
+) -> Result<Option<Vec<Url>>, ResolveSourceErrorKind> {
     if !is_spotify_platform(url.domain()) {
         return Ok(None);
     }
 
     let response = resolve_drm_free_source(
         router,
+        outcome,
         url.domain(),
         ResolveSourceRequest {
             url: url.as_str().to_owned(),
@@ -57,6 +63,7 @@ pub async fn resolve_to_drm_free(router: &NodeRouter, url: &Url) -> Result<Optio
 /// built, or the RPC fails.
 pub async fn resolve_drm_free_source(
     router: &NodeRouter,
+    outcome: &ExecutionOutcome,
     domain: Option<&str>,
     request: ResolveSourceRequest,
 ) -> Result<ResolveSourceResponse, ResolveSourceErrorKind> {
@@ -87,7 +94,7 @@ pub async fn resolve_drm_free_source(
             info!("No node can resolve media source; waiting for a status change");
             waiting_for_node = true;
         }
-        if !NodeRouter::wait_for_status_change(&mut capacity).await {
+        if !NodeRouter::wait_for_status_change(&mut capacity, outcome).await {
             return Err(ResolveSourceErrorKind::NodeUnavailable);
         }
     }

@@ -247,7 +247,15 @@ where
             return;
         }
         if let Some(message_id) = command_message_id {
-            if let Err(err) = self.messenger.delete_message(DeleteMessageRequest { chat_id, message_id }).await {
+            if let Err(err) = self
+                .messenger
+                .delete_message(DeleteMessageRequest {
+                    outcome: None,
+                    chat_id,
+                    message_id,
+                })
+                .await
+            {
                 error!(err = %self.error_formatter.format(&err), "Delete menu command error");
             }
         }
@@ -258,6 +266,7 @@ where
         if let Err(err) = self
             .messenger
             .send_text(SendTextRequest {
+                outcome: None,
                 chat_id,
                 text: text.trim_end(),
                 reply_to_message_id,
@@ -290,6 +299,7 @@ where
         if let Err(err) = self
             .messenger
             .edit_menu(EditMenuRequest {
+                outcome: None,
                 target: message,
                 text: &view.text,
                 keyboard: &view.keyboard,

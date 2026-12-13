@@ -49,12 +49,15 @@ For <code>/rv</code> and <code>/ra</code>:
   - domains: separate domains with <code>|</code> as in <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Notes</b>
+- Quote a link when replying with <code>/vd</code> or <code>/ad</code>. Otherwise the bot uses the first link.
+- A link with <code>?t=125</code> starts the full video at 2:05.
+- A spoiler on a link also hides the resulting photo, video or album.
 - Put arguments in square brackets after the command and separate them with commas, e.g. <code>[arg=value,arg2=value]</code>.
 - All arguments are optional.
 - The bot supports thousands of sites.
 - Inline mode supports <code>lang</code> and <code>overwrite</code>. To use <code>items</code>, send a command.
 - To skip automatic downloads in a group, add <code>yv2t_bot=false</code> to the link’s query string.
-- By default, the bot downloads videos at up to 1080p. The file size limit is %{max_file_size_in_mb} MB.
+- By default, the bot prefers 1080p. If only higher resolutions are available, it can use one of them. The file size limit is %{max_file_size_in_mb} MB.
 - The bot is open source. View the %{source_code}.\
 """
 

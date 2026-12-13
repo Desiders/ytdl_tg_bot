@@ -1,7 +1,8 @@
 use bytes::Bytes;
+use downloader_client::outcome::ExecutionOutcome;
 use futures_util::Stream;
 use proto::{
-    downloader::{DownloadRequest, ExactFormat, Section},
+    downloader::{DownloadMeta, DownloadRequest, ExactFormat, Section},
     FORMAT_UNAVAILABLE,
 };
 use std::{
@@ -19,7 +20,7 @@ use tracing::instrument;
 use url::Url;
 
 use crate::{
-    entities::{Media, MediaByteStream, MediaForUpload, MediaFormat, RawMediaWithFormat, Sections},
+    entities::{AudioForUpload, Media, MediaByteStream, MediaForUpload, MediaFormat, RawMediaWithFormat, Sections},
     interactors::Interactor,
     services::node_router::{download_media, DownloadErrorKind, DownloadEvent, DownloadSession, NodeRouter},
 };
@@ -51,17 +52,18 @@ impl From<DownloadErrorKind> for DownloadMediaErrorKind {
 }
 
 pub struct DownloadMediaInput<'a> {
+    outcome: &'a ExecutionOutcome,
     url: &'a Url,
     media: &'a Media,
     sections: Option<&'a Sections>,
     formats: Vec<(MediaFormat, Option<RawMediaWithFormat>)>,
-    pub max_video_height: Option<u32>,
     err_sender: mpsc::UnboundedSender<DownloadErrorKind>,
     progress_sender: Option<mpsc::UnboundedSender<String>>,
 }
 
 impl<'a> DownloadMediaInput<'a> {
     pub fn new_with_progress(
+        outcome: &'a ExecutionOutcome,
         url: &'a Url,
         media: &'a Media,
         sections: Option<&'a Sections>,
@@ -71,11 +73,11 @@ impl<'a> DownloadMediaInput<'a> {
         let (progress_sender, progress_receiver) = mpsc::unbounded_channel();
         (
             Self {
+                outcome,
                 url,
                 media,
                 sections,
                 formats,
-                max_video_height: None,
                 err_sender,
                 progress_sender: Some(progress_sender),
             },
@@ -104,11 +106,11 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
     async fn execute(
         self,
         DownloadMediaInput {
+            outcome,
             url,
             media,
             sections,
             formats,
-            max_video_height,
             err_sender,
             progress_sender,
         }: DownloadMediaInput<'_>,
@@ -119,26 +121,25 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
         for (format, raw) in formats {
             let request = DownloadRequest {
                 media_type: "video".to_owned(),
-                max_video_height: if raw.is_some() { max_video_height } else { None },
                 ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
-            match prepare_download(
+            match start_download(
+                outcome,
                 self.node_router.as_ref(),
                 url.domain(),
                 request,
-                temp_dir.path(),
-                &format,
                 progress_sender.as_ref(),
                 &mut deadline,
             )
             .await
+            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
                 Ok(PreparedDownload {
                     path,
                     thumb_stream,
                     format,
-                    duration,
+                    meta,
                     stream,
                 }) => {
                     let media_for_upload = MediaForUpload {
@@ -148,7 +149,7 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                         stream,
                         deadline,
                     };
-                    return Ok(Some((media_for_upload, format, duration)));
+                    return Ok(Some((media_for_upload, format, meta.duration)));
                 }
                 Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
                 Err(err) => return Err(err),
@@ -171,20 +172,20 @@ impl DownloadAudio {
 }
 
 impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
-    type Output = Option<(MediaForUpload, MediaFormat, Option<i64>)>;
+    type Output = Option<(AudioForUpload, MediaFormat)>;
     type Err = DownloadMediaErrorKind;
 
     #[instrument(skip_all)]
     async fn execute(
         self,
         DownloadMediaInput {
+            outcome,
             url,
             media,
             sections,
             formats,
             err_sender,
             progress_sender,
-            ..
         }: DownloadMediaInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(Self::Err::TempDir)?;
@@ -197,32 +198,38 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                 ..download_request(url, &media.id, sections, &format, raw, self.node_router.max_file_size())
             };
 
-            match prepare_download(
+            match start_download(
+                outcome,
                 self.node_router.as_ref(),
                 url.domain(),
                 request,
-                temp_dir.path(),
-                &format,
                 progress_sender.as_ref(),
                 &mut deadline,
             )
             .await
+            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
                 Ok(PreparedDownload {
                     path,
                     thumb_stream,
                     format,
-                    duration,
+                    meta,
                     stream,
                 }) => {
-                    let media_for_upload = MediaForUpload {
+                    let file = MediaForUpload {
                         path,
                         thumb_stream,
                         temp_dir,
                         stream,
                         deadline,
                     };
-                    return Ok(Some((media_for_upload, format, duration)));
+                    let audio = AudioForUpload {
+                        file,
+                        title: meta.audio_title.or_else(|| media.title.clone()),
+                        performer: meta.audio_artist.or_else(|| media.uploader.clone()),
+                        duration: meta.duration,
+                    };
+                    return Ok(Some((audio, format)));
                 }
                 Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
                 Err(err) => return Err(err),
@@ -237,7 +244,7 @@ struct PreparedDownload {
     path: PathBuf,
     thumb_stream: Option<MediaByteStream>,
     format: MediaFormat,
-    duration: Option<i64>,
+    meta: DownloadMeta,
     stream: MediaByteStream,
 }
 
@@ -268,21 +275,19 @@ fn download_request(
             end: sections.end,
         }),
         max_file_size,
-        structured_progress: true,
         exact_format,
         ..Default::default()
     }
 }
 
-async fn prepare_download(
+async fn start_download(
+    outcome: &ExecutionOutcome,
     node_router: &NodeRouter,
     domain: Option<&str>,
     request: DownloadRequest,
-    output_dir: &Path,
-    base_format: &MediaFormat,
     progress_sender: Option<&mpsc::UnboundedSender<String>>,
     deadline: &mut Instant,
-) -> Result<PreparedDownload, DownloadMediaErrorKind> {
+) -> Result<DownloadSession, DownloadMediaErrorKind> {
     if Instant::now() >= *deadline {
         // Earlier format attempts have ended; no new RPC may begin after the budget.
         return Err(DownloadErrorKind::MediaTimeout.into());
@@ -296,8 +301,9 @@ async fn prepare_download(
             let _ = sender.send(progress);
         }
     };
-    let session = download_media(node_router, domain, request, on_progress, deadline).await?;
-    Ok(build_downloaded_media(session, output_dir, base_format))
+    download_media(node_router, outcome, domain, request, on_progress, deadline)
+        .await
+        .map_err(Into::into)
 }
 
 fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_format: &MediaFormat) -> PreparedDownload {
@@ -306,7 +312,7 @@ fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_form
     let (media_sender, media_receiver) = mpsc::channel(MEDIA_STREAM_CHANNEL_CAPACITY);
     let (thumb_sender, thumb_receiver) = mpsc::unbounded_channel();
     let mut format = base_format.clone();
-    format.ext = meta.ext;
+    format.ext.clone_from(&meta.ext);
     format.width = meta.width;
     format.height = meta.height;
 
@@ -325,7 +331,7 @@ fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_form
         path,
         thumb_stream,
         format,
-        duration: meta.duration,
+        meta,
         stream,
     }
 }
@@ -427,7 +433,11 @@ mod tests {
         sender.send(Ok(Bytes::from_static(b"media"))).await.unwrap();
         tokio::time::timeout(
             Duration::from_secs(1),
-            handle_download_event(DownloadEvent::Progress("Synthetic progress".into()), &sender, None),
+            handle_download_event(
+                DownloadEvent::Progress(serde_json::json!({"downloaded_bytes": 5}).to_string()),
+                &sender,
+                None,
+            ),
         )
         .await
         .unwrap()

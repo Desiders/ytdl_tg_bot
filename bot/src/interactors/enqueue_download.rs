@@ -6,7 +6,7 @@ use tracing::{error, info, instrument};
 use url::Url;
 
 use crate::{
-    entities::{ChatConfig, DownloadJob, JobTarget, Params},
+    entities::{ChatConfig, DownloadJob, JobTarget, MediaOptions, Params},
     handlers_utils::progress,
     interactors::{chosen_inline, Interactor},
     locale::Locale,
@@ -33,6 +33,7 @@ pub struct EnqueueCommandInput<'a> {
     pub media_type: MediaType,
     pub chat_id: i64,
     pub message_id: i64,
+    pub media_options: MediaOptions,
     pub url: &'a Url,
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
@@ -67,6 +68,7 @@ where
                 message_id: input.message_id,
             },
         );
+        job.media_options = input.media_options;
         job.video_preferences = input.video_preferences;
         if input.auto {
             job = job.with_auto(input.quiet);
@@ -80,7 +82,7 @@ where
             error!(%err, "Enqueue download job error");
             let text = t!("download.error_queue", locale = input.chat_cfg.locale().as_str());
             let text = progress::with_link(&text, input.url, None);
-            let _ = progress::new(self.messenger.as_ref(), &text, input.chat_id, Some(input.message_id), None).await;
+            let _ = progress::new(self.messenger.as_ref(), None, &text, input.chat_id, Some(input.message_id), None).await;
         }
 
         Ok(())
@@ -103,6 +105,7 @@ pub struct EnqueueInlineInput<'a> {
     pub media_type: MediaType,
     pub inline_message_id: &'a str,
     pub result_id: &'a str,
+    pub media_options: MediaOptions,
     pub url: Option<&'a Url>,
     pub params: &'a Params,
     pub chat_cfg: &'a ChatConfig,
@@ -133,6 +136,7 @@ where
                 result_id: input.result_id.to_owned(),
             },
         );
+        job.media_options = input.media_options;
         job.video_preferences = input.video_preferences;
         // Inline shows progress via message edits, so `quiet` is irrelevant here.
         let job = if input.auto { job.with_auto(false) } else { job };
@@ -146,6 +150,7 @@ where
             let _ = self
                 .messenger
                 .edit_text(EditTextRequest {
+                    outcome: None,
                     is_progress: false,
                     target: EditTarget::InlineMessage {
                         inline_message_id: input.inline_message_id,
@@ -179,6 +184,7 @@ impl<Messenger> EnqueueGuestDownload<Messenger> {
 
 pub struct EnqueueGuestInput<'a> {
     pub query_id: &'a str,
+    pub media_options: MediaOptions,
     pub url: &'a Url,
     pub locale: Locale,
 }
@@ -213,6 +219,7 @@ where
                 media_type: MediaType::Video,
                 inline_message_id: &inline_message_id,
                 result_id: "guest",
+                media_options: input.media_options,
                 url: Some(input.url),
                 params: &Params::default(),
                 chat_cfg: &ChatConfig::new(0, false, input.locale.as_str().to_owned()),

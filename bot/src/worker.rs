@@ -159,14 +159,7 @@ async fn process(container: Container, queue: &RedisJobQueue, consumer: &str, qu
         JobTarget::Inline { .. } => None,
     };
     let (current_message, message) = watch::channel(initial_message);
-    let running = outcome.scope(process_inner(
-        container.clone(),
-        queue,
-        consumer,
-        &queued,
-        &outcome,
-        &current_message,
-    ));
+    let running = process_inner(container.clone(), queue, consumer, &queued, &outcome, &current_message);
     if !run_with_queue_liveness(running, queue, consumer, &queued.entry_id, &outcome, PROGRESS_REFRESH_INTERVAL).await {
         warn!("Job lost queue liveness; stopping execution");
         let notification = tokio::time::timeout(Duration::from_secs(30), async {
@@ -194,11 +187,12 @@ async fn notify_lost_liveness(
         JobTarget::Command { chat_id, message_id } => {
             let url = job.url.as_ref();
             if let Some((chat_id, message_id)) = current_message {
-                return progress::is_error_in_progress(messenger, chat_id, message_id, &text, url, None).await;
+                return progress::is_error_in_progress(messenger, None, chat_id, message_id, &text, url, None).await;
             }
 
             progress::new(
                 messenger,
+                None,
                 &progress::with_optional_link(&text, url, None),
                 *chat_id,
                 Some(*message_id),
@@ -212,7 +206,7 @@ async fn notify_lost_liveness(
             result_id,
         } => {
             let url = chosen_inline::resolve_url(job.url.as_ref(), result_id);
-            progress::is_error_in_chosen_inline(messenger, inline_message_id, &text, &url, None).await
+            progress::is_error_in_chosen_inline(messenger, None, inline_message_id, &text, &url, None).await
         }
     }
 }
@@ -267,7 +261,7 @@ async fn process_inner(
         }
     }
     info!("Processing download job");
-    let result = AssertUnwindSafe(run_job(container, &queued.job, current_message))
+    let result = AssertUnwindSafe(run_job(container, &queued.job, outcome, current_message))
         .catch_unwind()
         .await;
     finish(queue, consumer, queued, result, outcome).await;
@@ -300,9 +294,14 @@ async fn finish(
     }
 }
 
-async fn run_job(container: Container, job: &DownloadJob, current_message: &watch::Sender<Option<(i64, i64)>>) -> Result<(), JobError> {
+async fn run_job(
+    container: Container,
+    job: &DownloadJob,
+    outcome: &ExecutionOutcome,
+    current_message: &watch::Sender<Option<(i64, i64)>>,
+) -> Result<(), JobError> {
     let child = container.enter().with_scope(Request).build()?;
-    let result = Box::pin(run_in_scope(&child, job, current_message)).await;
+    let result = Box::pin(run_in_scope(&child, job, outcome, current_message)).await;
     // Clear the acknowledgment reaction once processing is done, on success or failure alike (the
     // handler only enqueued). No-op for inline jobs and links the reaction middleware ignored.
     if let JobTarget::Command { chat_id, message_id } = &job.target {
@@ -313,7 +312,16 @@ async fn run_job(container: Container, job: &DownloadJob, current_message: &watc
 }
 
 #[allow(clippy::too_many_lines)]
-async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &watch::Sender<Option<(i64, i64)>>) -> Result<(), JobError> {
+async fn run_in_scope(
+    child: &Container,
+    job: &DownloadJob,
+    outcome: &ExecutionOutcome,
+    current_message: &watch::Sender<Option<(i64, i64)>>,
+) -> Result<(), JobError> {
+    let mut media_options = job.media_options;
+    if job.params.0.contains_key("crop") {
+        media_options.start_timestamp = None;
+    }
     if job.auto {
         let result = match &job.target {
             JobTarget::Command { chat_id, message_id } => {
@@ -326,6 +334,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         params: &job.params,
                         url,
                         link_is_visible: job.link_is_visible,
+                        media_options,
+                        outcome,
                         link_label: &t!("download.link", locale = job.chat_cfg.locale().as_str()),
                         video_preferences: job.video_preferences,
                     }))
@@ -340,6 +350,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         params: &job.params,
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
+                        media_options,
+                        outcome,
                         video_preferences: job.video_preferences,
                     }))
                     .await?
@@ -355,6 +367,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     url: job.url.as_ref(),
                     chat_cfg: &job.chat_cfg,
                     link_is_visible: job.link_is_visible,
+                    media_options,
+                    outcome,
                     inline_message_id,
                     result_id,
                     prefetched: None,
@@ -368,6 +382,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
         match result {
             auto::AutoResult::Sent(message) => {
                 Box::pin(display.execute(post::DisplayInput {
+                    outcome,
                     job,
                     message: Some(&message),
                     has_media: true,
@@ -377,6 +392,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
             }
             auto::AutoResult::SentInline => {
                 Box::pin(display.execute(post::DisplayInput {
+                    outcome,
                     job,
                     message: None,
                     has_media: true,
@@ -387,6 +403,7 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
             auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(()),
             auto::AutoResult::NoMedia => {
                 if Box::pin(display.execute(post::DisplayInput {
+                    outcome,
                     job,
                     message: None,
                     has_media: false,
@@ -415,6 +432,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         url,
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
+                        media_options,
+                        outcome,
                         prefetched: None,
                         skip_slideshow: job.auto,
                         selected_media: job.selected_media.as_ref(),
@@ -433,6 +452,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                         url,
                         chat_cfg: &job.chat_cfg,
                         link_is_visible: job.link_is_visible,
+                        media_options,
+                        outcome,
                         progress_message_id: job.progress_message_id,
                         base_text: job.base_text.as_deref(),
                         prefetched: None,
@@ -451,6 +472,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                             url,
                             chat_cfg: &job.chat_cfg,
                             link_is_visible: job.link_is_visible,
+                            media_options,
+                            outcome,
                             prefetched: None,
                         })
                         .await
@@ -474,10 +497,10 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                     let progress_message = current_message.send_replace(None);
                     if let Some((chat_id, message_id)) = progress_message {
                         let messenger = child.get::<TelegramMessenger>().await.unwrap();
-                        let _ = progress::delete(messenger.as_ref(), chat_id, message_id).await;
+                        let _ = progress::delete(messenger.as_ref(), outcome, chat_id, message_id).await;
                     }
                 }
-                Box::pin(menu.refresh(job, &fsm)).await?;
+                Box::pin(menu.refresh(job, &fsm, outcome)).await?;
             }
         }
         JobTarget::Inline {
@@ -494,6 +517,8 @@ async fn run_in_scope(child: &Container, job: &DownloadJob, current_message: &wa
                             url,
                             chat_cfg: &job.chat_cfg,
                             link_is_visible: job.link_is_visible,
+                            media_options,
+                            outcome,
                             inline_message_id,
                             result_id,
                             prefetched: None,

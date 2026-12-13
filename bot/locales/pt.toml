@@ -49,12 +49,15 @@ Para <code>/rv</code> e <code>/ra</code>:
   - domains: separe os domínios com <code>|</code>. Por exemplo, <code>/rv [domains=youtube.com|youtu.be]</code>
 
 <b>Observações</b>
+- Cite o link desejado ao responder com <code>/vd</code> ou <code>/ad</code>. Se não citar nenhum link, o bot usará o primeiro.
+- Com <code>?t=125</code> o vídeo completo começa a tocar em 2:05.
+- Se você marcar o link como spoiler, o bot também ocultará a foto, o vídeo ou o álbum.
 - Coloque os argumentos entre colchetes e separe-os por vírgulas: <code>[arg=value,arg2=value]</code>.
 - Todos os argumentos são opcionais.
 - O bot é compatível com milhares de sites.
 - O modo inline aceita <code>lang</code> e <code>overwrite</code>. Para usar <code>items</code>, envie um comando.
 - Para o bot ignorar um link no grupo, inclua <code>yv2t_bot=false</code> nos parâmetros do link.
-- Por padrão, o bot baixa vídeos de até 1080p. O limite por arquivo é de %{max_file_size_in_mb} MB.
+- Por padrão, o bot dá preferência a 1080p. Se só houver resoluções maiores, ele escolherá uma delas. O limite por arquivo é de %{max_file_size_in_mb} MB.
 - O bot é de código aberto: %{source_code}.\
 """
 
