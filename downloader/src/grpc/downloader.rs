@@ -1928,7 +1928,7 @@ mod tests {
             "format_id": "audio1", "ext": "webm", "vcodec": "none", "acodec": "opus",
             "abr": 128, "filesize": 20, "duration": 12,
             "title": "Source title", "uploader": "Source uploader",
-            "track": "Song", "artists": ["First", "Second"], "album": "Record",
+            "track": "First, Second - Song", "artists": ["First", "Second"], "album": "Record",
             "track_number": 2, "release_date": "20150307", "upload_date": "20201005"
         });
         let mut service = test_service("exit 1", 1);

@@ -221,6 +221,16 @@ fn artist_names(value: &Value) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
+fn audio_title(mut title: &str, artist: Option<&str>) -> String {
+    while let Some(rest) = artist.and_then(|name| title.strip_prefix(name)) {
+        let Some(track) = [" - ", " – ", " — "].into_iter().find_map(|separator| rest.strip_prefix(separator)) else {
+            break;
+        };
+        title = track.trim_start();
+    }
+    title.to_owned()
+}
+
 fn release_year(info: &Value) -> Option<u64> {
     let year = &info["release_year"];
     year.as_u64()
@@ -243,7 +253,10 @@ pub(crate) fn prepare_audio_metadata(info: &mut Value) -> (Option<String>, Optio
         .map(str::to_owned)
         .or_else(|| artist_names(&info["artists"]));
     let has_music_tags = track.is_some() || artist.is_some() || tag_text(&info["album"]).is_some();
-    let title = track.or_else(|| tag_text(&info["title"])).map(str::to_owned);
+    // Only strip a credit supplied by the source. A channel can be part of the title.
+    let title = track
+        .or_else(|| tag_text(&info["title"]))
+        .map(|title| audio_title(title, artist.as_deref()));
     let artist = artist
         .or_else(|| tag_text(&info["creator"]).map(str::to_owned))
         .or_else(|| artist_names(&info["creators"]))
@@ -972,6 +985,29 @@ mod tests {
         assert_eq!(info["meta_title"], "Song");
         assert_eq!(info["meta_artist"], "Performer");
         assert_eq!(info["meta_date"], "1998");
+    }
+
+    #[test]
+    fn audio_title_removes_only_matching_artist_credits() {
+        for (track, expected) in [
+            ("Performer - Song", "Song"),
+            ("Performer — Performer – Song - Live", "Song - Live"),
+            ("Performer Duo - Song", "Performer Duo - Song"),
+            ("Other - Song", "Other - Song"),
+            ("Performer-Song", "Performer-Song"),
+            ("Performer - ", "Performer -"),
+            ("Performer", "Performer"),
+        ] {
+            let mut info = serde_json::json!({"artist": "Performer", "track": track, "title": "Source title"});
+            let (title, artist) = prepare_audio_metadata(&mut info);
+            assert_eq!(title.as_deref(), Some(expected), "{track}");
+            assert_eq!(info["meta_title"], expected);
+            assert_eq!(artist.as_deref(), Some("Performer"));
+            assert_eq!(info["track"], track);
+        }
+
+        let mut info = serde_json::json!({"uploader": "Channel", "title": "Channel - Episode"});
+        assert_eq!(prepare_audio_metadata(&mut info).0.as_deref(), Some("Channel - Episode"));
     }
 
     #[test]
