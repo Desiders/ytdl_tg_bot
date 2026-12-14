@@ -229,6 +229,7 @@ where
             access,
             target,
             locale: data.locale,
+            button_text: callback_button_text(&query),
             chat_cfg,
             exclude_domains: &exclude_domains,
             fsm: &fsm,
@@ -343,6 +344,18 @@ fn edit_target(query: &CallbackQuery) -> Option<menu::MenuTarget<'_>> {
     })
 }
 
+fn callback_button_text(query: &CallbackQuery) -> Option<&str> {
+    let data = query.data.as_deref()?;
+    query
+        .message
+        .as_deref()?
+        .inline_keyboard()?
+        .iter()
+        .flat_map(|row| row.iter())
+        .find(|button| button.callback_data.as_deref() == Some(data))
+        .map(|button| button.text.as_ref())
+}
+
 pub(super) fn message_access_input(message: &Message) -> MenuAccessInput<'static> {
     MenuAccessInput {
         chat_id: message.chat().id(),
@@ -373,7 +386,7 @@ pub(super) fn callback_access_input(query: &CallbackQuery) -> Option<MenuAccessI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use telers::types::{ChatGroup, ChatPrivate, MessageText, User};
+    use telers::types::{ChatGroup, ChatPrivate, InlineKeyboardButton, InlineKeyboardMarkup, MessageText, User};
 
     #[test]
     fn group_menus_use_ephemeral_ids_and_only_delete_visible_commands() {
@@ -394,7 +407,10 @@ mod tests {
         let ephemeral = MessageText::new(0, 1, ChatGroup::new(-1), "/start")
             .from(user.clone())
             .receiver_user(user.clone())
-            .ephemeral_message_id(9);
+            .ephemeral_message_id(9)
+            .reply_markup(InlineKeyboardMarkup::new([[
+                InlineKeyboardButton::new("English [✅]").callback_data("set_language:en")
+            ]]));
         assert!(matches!(
             send_target(&Message::Text(ephemeral.clone())),
             menu::MenuTarget::Send {
@@ -406,7 +422,10 @@ mod tests {
                 ..
             }
         ));
-        let query = CallbackQuery::new("synthetic", user.clone(), "synthetic").message(Message::Text(ephemeral));
+        let query = CallbackQuery::new("synthetic", user.clone(), "synthetic")
+            .message(Message::Text(ephemeral))
+            .data("set_language:en");
+        assert_eq!(callback_button_text(&query), Some("English [✅]"));
         assert!(matches!(
             edit_target(&query),
             Some(menu::MenuTarget::Edit {

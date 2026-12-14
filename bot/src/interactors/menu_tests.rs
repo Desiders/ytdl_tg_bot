@@ -608,6 +608,7 @@ async fn choosing_a_language_saves_it_and_redraws_the_menu_in_it() {
         access: access_input(CHAT_ID, Some(CALLBACK_ID)),
         target: EDIT,
         locale: Locale::Ru,
+        button_text: Some("Русский"),
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -619,6 +620,42 @@ async fn choosing_a_language_saves_it_and_redraws_the_menu_in_it() {
 
     let edit = fixture.events().remove(1);
     assert_eq!(edit, format!("edit {}", fixture.saved_menu(Screen::Language).await));
+}
+
+#[tokio::test]
+async fn choosing_the_saved_language_only_redraws_an_outdated_menu() {
+    let fixture = Fixture::new(&[]).await;
+    let Saved { config, exclude_domains } = fixture.chat().await;
+    let interactor = SetMenuLanguage::new(
+        fixture.formatter.clone(),
+        Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
+        fixture.open_menu.clone(),
+        fixture.access.clone(),
+    );
+
+    for (button_text, should_redraw) in [("English [✅]", false), ("English", true)] {
+        let start = fixture.events().len();
+        interactor
+            .execute(SetMenuLanguageInput {
+                access: access_input(CHAT_ID, Some(CALLBACK_ID)),
+                target: EDIT,
+                locale: Locale::En,
+                button_text: Some(button_text),
+                chat_cfg: &config,
+                exclude_domains: &exclude_domains,
+                fsm: &fixture.fsm,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(fixture.chat().await.config.updated_at, config.updated_at);
+        let events = fixture.events();
+        assert_eq!(events[start], "answer None");
+        assert_eq!(events.len() - start, if should_redraw { 2 } else { 1 });
+        if should_redraw {
+            assert_eq!(events[start + 1], format!("edit {}", fixture.saved_menu(Screen::Language).await));
+        }
+    }
 }
 
 #[tokio::test]
@@ -684,6 +721,7 @@ async fn preference_interactors_reject_another_menu_user_before_saving() {
     .execute(SetMenuLanguageInput {
         target: target(),
         locale: Locale::Ru,
+        button_text: None,
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -751,6 +789,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         access: access_input(GROUP_ID, Some(CALLBACK_ID)),
         target: target(),
         locale: Locale::Ru,
+        button_text: None,
         chat_cfg: &personal,
         exclude_domains: &group.exclude_domains,
         fsm: &fsm,

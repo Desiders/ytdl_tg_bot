@@ -141,6 +141,10 @@ where
     Messenger: MessengerPort,
 {
     async fn show(&self, input: OpenMenuInput<'_>) -> Result<(), HandlerError> {
+        self.show_with_edit(input, true).await
+    }
+
+    async fn show_with_edit(&self, input: OpenMenuInput<'_>, edit_message: bool) -> Result<(), HandlerError> {
         if let MenuTarget::Edit {
             callback_id: Some(callback_id),
             ..
@@ -170,6 +174,10 @@ where
             if let Err(err) = result {
                 error!(%err, "Cache menu message error");
             }
+        }
+
+        if !edit_message && matches!(&input.target, MenuTarget::Edit { callback_id: Some(_), .. }) {
+            return Ok(());
         }
 
         let locale = input.chat_cfg.locale();
@@ -359,6 +367,7 @@ impl<Messenger> SetMenuLanguage<Messenger> {
 pub struct SetMenuLanguageInput<'a> {
     pub target: MenuTarget<'a>,
     pub locale: Locale,
+    pub button_text: Option<&'a str>,
     pub chat_cfg: &'a ChatConfig,
     pub exclude_domains: &'a ChatConfigExcludeDomains,
     pub fsm: &'a Fsm,
@@ -380,32 +389,44 @@ where
         {
             return Ok(());
         }
-        let (chat_cfg, notice) = match self
-            .update_chat_cfg
-            .execute(chat::UpdateChatConfigInput {
-                dto: ChatConfigUpdate::new(input.chat_cfg.tg_id).with_language(input.locale.as_str().to_owned()),
-            })
-            .await
-        {
-            Ok(chat_cfg) => (chat_cfg, None),
-            Err(err) => {
-                error!(err = %self.error_formatter.format(&err), "Update error");
-                let notice = t!("lang.error", locale = input.chat_cfg.locale().as_str()).into_owned();
-                (input.chat_cfg.clone(), Some(Notice::new(notice)))
+        let (chat_cfg, notice) = if input.chat_cfg.language == input.locale.as_str() {
+            (input.chat_cfg.clone(), None)
+        } else {
+            match self
+                .update_chat_cfg
+                .execute(chat::UpdateChatConfigInput {
+                    dto: ChatConfigUpdate::new(input.chat_cfg.tg_id).with_language(input.locale.as_str().to_owned()),
+                })
+                .await
+            {
+                Ok(chat_cfg) => (chat_cfg, None),
+                Err(err) => {
+                    error!(err = %self.error_formatter.format(&err), "Update error");
+                    let notice = t!("lang.error", locale = input.chat_cfg.locale().as_str()).into_owned();
+                    (input.chat_cfg.clone(), Some(Notice::new(notice)))
+                }
             }
         };
 
+        // A separate menu can have an older language displayed than the saved setting.
+        let already_displayed = notice.is_none()
+            && input
+                .button_text
+                .is_some_and(|text| text == language_button_text(input.locale, true));
         self.open_menu
             .as_ref()
-            .show(OpenMenuInput {
-                target: input.target,
-                screen: Screen::Language,
-                notice,
-                chat_cfg: &chat_cfg,
-                exclude_domains: input.exclude_domains,
-                fsm: input.fsm,
-                access: input.access,
-            })
+            .show_with_edit(
+                OpenMenuInput {
+                    target: input.target,
+                    screen: Screen::Language,
+                    notice,
+                    chat_cfg: &chat_cfg,
+                    exclude_domains: input.exclude_domains,
+                    fsm: input.fsm,
+                    access: input.access,
+                },
+                !already_displayed,
+            )
             .await
     }
 }
@@ -840,7 +861,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
             Locale::ALL
                 .into_iter()
                 .map(|target| Button {
-                    text: with_selection(&t!("lang.name", locale = target.as_str()), target == page.locale),
+                    text: language_button_text(target, target == page.locale),
                     action: callback(&SetLanguage { locale: target }),
                 })
                 .chain([back(Screen::Main)])
@@ -940,11 +961,12 @@ fn with_tick(text: &str, value: bool) -> String {
     format!("{text} [{}]", if value { "✅" } else { "❌" })
 }
 
-fn with_selection(text: &str, selected: bool) -> String {
+fn language_button_text(locale: Locale, selected: bool) -> String {
+    let text = t!("lang.name", locale = locale.as_str());
     if selected {
         format!("{text} [✅]")
     } else {
-        text.to_owned()
+        text.into_owned()
     }
 }
 
