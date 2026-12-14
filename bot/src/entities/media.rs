@@ -291,6 +291,8 @@ impl Playlist {
 #[derive(Debug)]
 pub struct MediaInPlaylist {
     pub media_type: MediaType,
+    pub source_id: Option<String>,
+    /// Telegram file ID, or an HTTP URL for a photo sent directly in a media group.
     pub file_id: String,
     pub description: Option<String>,
     pub playlist_index: i16,

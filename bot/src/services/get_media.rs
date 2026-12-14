@@ -84,7 +84,11 @@ pub struct SkippedMedia {
 }
 
 pub enum GetMediaByURLKind {
-    SingleCached(String, Option<String>),
+    SingleCached {
+        file_id: String,
+        description: Option<String>,
+        source_id: String,
+    },
     Playlist {
         cached: Vec<MediaInPlaylist>,
         uncached: Vec<UncachedMedia>,
@@ -307,6 +311,7 @@ async fn get_media_by_url(
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
+                        source_id: None,
                         media_type,
                         file_id,
                         description: description.or(media.description),
@@ -399,7 +404,11 @@ async fn get_media_by_url(
             .await?
         {
             info!("Got cached media");
-            return Ok(GetMediaByURLKind::SingleCached(media.file_id, media.description));
+            return Ok(GetMediaByURLKind::SingleCached {
+                file_id: media.file_id,
+                description: media.description,
+                source_id: media.id,
+            });
         }
     }
 
@@ -429,6 +438,7 @@ async fn get_media_by_url(
                         video_preferences: None,
                         skip_slideshow: true,
                         allow_mixed_album: false,
+                        post_video_id: None,
                     },
                 )
                 .await;
@@ -470,6 +480,7 @@ async fn get_media_by_url(
                 video_preferences,
                 skip_slideshow: skip_slideshow || single_resolved.is_some(),
                 allow_mixed_album: allow_mixed_album && media_type != MediaType::Audio,
+                post_video_id: None,
             },
         )
         .await
@@ -536,6 +547,7 @@ async fn get_media_by_url(
                 .await?
             {
                 cached.push(MediaInPlaylist {
+                    source_id: Some(media.id),
                     media_type,
                     file_id,
                     description: description.or(media.description),

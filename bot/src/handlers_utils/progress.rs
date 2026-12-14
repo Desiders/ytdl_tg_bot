@@ -8,6 +8,7 @@ use proto::{
 use rust_i18n::t;
 use serde::Deserialize;
 use telers::utils::text::{html_expandable_blockquote, html_quote, html_text_link};
+use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use url::Url;
 
@@ -27,39 +28,55 @@ use crate::{
 
 const MAX_URL_UNITS: usize = 3_500;
 
-/// Optional edits cannot delay the operation or outlive its final result.
-pub async fn with_optional_updates<T>(operation: impl Future<Output = T>, updates: impl Future<Output = ()>) -> T {
+/// Stop taking updates when the download is ready. An edit that has reached
+/// Telegram needs to finish before the caller can replace the same message.
+pub async fn with_download_progress<T, F>(
+    operation: impl Future<Output = T>,
+    mut updates: mpsc::UnboundedReceiver<String>,
+    mut edit: impl FnMut(String) -> F,
+) -> T
+where
+    F: Future<Output = Result<(), MessengerError>>,
+{
     tokio::pin!(operation);
-    tokio::select! {
-        biased;
-        result = &mut operation => result,
-        () = updates => operation.await,
+    loop {
+        let next = tokio::select! {
+            biased;
+            result = &mut operation => return result,
+            next = updates.recv() => next,
+        };
+        let Some(next) = next else {
+            return operation.await;
+        };
+        let editing = edit(next);
+        tokio::pin!(editing);
+        tokio::select! {
+            biased;
+            edited = &mut editing => {
+                if edited.is_err() {
+                    return operation.await;
+                }
+            }
+            result = &mut operation => {
+                let _ = editing.await;
+                return result;
+            }
+        }
     }
 }
 
-pub async fn while_sending<T>(
+pub async fn send_with_status<T>(
     upload: impl Future<Output = T>,
     messenger: &(impl MessengerPort + ?Sized),
     outcome: &ExecutionOutcome,
-    target: EditTarget<'_>,
+    target: Option<EditTarget<'_>>,
     locale: &str,
     base: Option<&str>,
 ) -> T {
-    let text = prefixed(base, &t!("progress.sending", locale = locale));
-    with_optional_updates(upload, async {
-        let _ = messenger
-            .edit_text(EditTextRequest {
-                outcome: Some(outcome),
-                is_progress: false,
-                target,
-                text: &text,
-                format: Some(TextFormat::Html),
-                disable_link_preview: true,
-                clear_inline_keyboard: false,
-            })
-            .await;
-    })
-    .await
+    if let Some(target) = target {
+        let _ = is_sending(messenger, outcome, target, locale, base).await;
+    }
+    upload.await
 }
 
 pub async fn new(
@@ -108,8 +125,7 @@ pub async fn is_preparing(
 pub async fn is_sending(
     messenger: &(impl MessengerPort + ?Sized),
     outcome: &ExecutionOutcome,
-    chat_id: i64,
-    message_id: i64,
+    target: EditTarget<'_>,
     locale: &str,
     base: Option<&str>,
 ) -> Result<(), MessengerError> {
@@ -117,8 +133,8 @@ pub async fn is_sending(
     messenger
         .edit_text(EditTextRequest {
             outcome: Some(outcome),
-            is_progress: false,
-            target: EditTarget::ChatMessage { chat_id, message_id },
+            is_progress: true,
+            target,
             text: &text,
             format: Some(TextFormat::Html),
             disable_link_preview: true,
@@ -573,6 +589,42 @@ mod tests {
     use super::*;
     use crate::value_objects::MediaType;
 
+    #[tokio::test]
+    async fn download_completion_waits_for_the_current_edit_and_discards_queued_updates() {
+        use tokio::sync::oneshot;
+
+        let (progress_tx, progress_rx) = mpsc::unbounded_channel();
+        let (edit_started, edit_started_rx) = oneshot::channel();
+        let (complete_edit, complete_edit_rx) = oneshot::channel();
+        let (download_ready, download_ready_rx) = oneshot::channel();
+        progress_tx.send(String::from("first")).unwrap();
+        let (mut edit_started, mut complete_edit_rx) = (Some(edit_started), Some(complete_edit_rx));
+        let download = async {
+            edit_started_rx.await.unwrap();
+            progress_tx.send(String::from("stale")).unwrap();
+            download_ready.send(()).unwrap();
+            42
+        };
+        let result = with_download_progress(download, progress_rx, |progress| {
+            assert_eq!(progress, "first");
+            let edit_started = edit_started.take().unwrap();
+            let complete_edit_rx = complete_edit_rx.take().unwrap();
+            async move {
+                edit_started.send(()).unwrap();
+                complete_edit_rx.await.unwrap();
+                Ok(())
+            }
+        });
+        tokio::pin!(result);
+        tokio::select! {
+            _ = &mut result => panic!("Download returned before the Telegram edit finished"),
+            ready = download_ready_rx => ready.unwrap(),
+        }
+        assert!(futures_util::poll!(&mut result).is_pending());
+        complete_edit.send(()).unwrap();
+        assert_eq!(result.await, 42);
+    }
+
     #[test]
     fn progress_shows_estimated_and_unknown_totals() {
         let mut progress =
@@ -595,6 +647,7 @@ mod tests {
     fn album_maps_failed_batches_to_original_indices_and_bounds_escaped_details() {
         let url = Url::parse("https://example.test/album").unwrap();
         let ready = [1, 2, 4, 5, 6, 8, 9, 10].map(|playlist_index| MediaInPlaylist {
+            source_id: None,
             media_type: MediaType::Video,
             file_id: String::new(),
             description: None,

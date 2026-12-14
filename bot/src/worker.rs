@@ -51,18 +51,21 @@ enum JobError {
     MissingUrl,
 }
 
-/// Starts one consumer. Its `JoinSet` owns every execution, including during shutdown.
+/// Starts one consumer and runs all work for each download in its job.
 pub async fn spawn_dispatcher(container: Container, shutdown: CancellationToken) -> JoinHandle<()> {
     let queue = container.get::<RedisJobQueue>().await.unwrap();
     let router = container.get::<NodeRouter>().await.unwrap();
     queue.ensure_group().await.unwrap();
     let read_conn = container.get_transient::<ConnectionManager>().await.unwrap();
     let capacity = router.subscribe_capacity();
-    tokio::spawn(dispatch(queue.clone(), read_conn, capacity, shutdown, move |queued, consumer| {
-        let container = container.clone();
-        let queue = queue.clone();
-        async move { process(container, &queue, &consumer, queued).await }
-    }))
+    tokio::spawn(async move {
+        dispatch(queue.clone(), read_conn, capacity, shutdown, move |queued, consumer| {
+            let container = container.clone();
+            let queue = queue.clone();
+            async move { process(container, &queue, &consumer, queued).await }
+        })
+        .await;
+    })
 }
 
 async fn dispatch<F, Fut>(
@@ -378,39 +381,11 @@ async fn run_in_scope(
                 .await?
             }
         };
-        let display = child.get::<post::Display<TelegramMessenger>>().await.unwrap();
         match result {
-            auto::AutoResult::Sent(message) => {
-                Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: Some(&message),
-                    has_media: true,
-                }))
-                .await?;
-                return Ok(());
-            }
-            auto::AutoResult::SentInline => {
-                Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: None,
-                    has_media: true,
-                }))
-                .await?;
-                return Ok(());
-            }
-            auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(()),
+            auto::AutoResult::Handled => return Ok(()),
             auto::AutoResult::NoMedia => {
-                if Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: None,
-                    has_media: false,
-                }))
-                .await?
-                    || job.quiet
-                {
+                let display = child.get::<post::Display<TelegramMessenger>>().await.unwrap();
+                if Box::pin(display.execute(post::DisplayInput { outcome, job })).await? || job.quiet {
                     return Ok(());
                 }
             }

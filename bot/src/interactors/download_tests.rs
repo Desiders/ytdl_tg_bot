@@ -84,15 +84,18 @@ struct State {
     catalog_error: Option<Status>,
     video_info: Mutex<Option<MediaInfoResponse>>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
+    post_video_ids: Mutex<Vec<Option<String>>>,
+    post_albums: Mutex<Vec<Vec<(MediaType, String)>>>,
+    post_delay: Duration,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
     post_metadata_active: AtomicBool,
     edits: Mutex<Vec<String>>,
     media_edits: Mutex<Vec<String>>,
     progress_edits: Mutex<Vec<String>>,
-    optional_edit_started: Notify,
+    progress_edit_started: Notify,
     progress_edit_recorded: Notify,
-    block_optional_edits: bool,
+    delay_progress_edit: bool,
     meta_waits_for_progress_edit: bool,
     reject_upload: bool,
     reject_media_edit: bool,
@@ -153,15 +156,12 @@ impl Downloader for FakeNode {
             request.media_type, "post",
             "Download tests use prefetched metadata or an exact format"
         );
-        assert!(self
-            .0
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|event| matches!(event.as_str(), "final command send" | "final command edit" | "final inline edit")));
         self.0.post_metadata_active.store(true, Relaxed);
+        self.0.post_video_ids.lock().unwrap().push(request.post_video_id);
         self.0.event("post metadata");
+        if !self.0.post_delay.is_zero() {
+            tokio::time::sleep(self.0.post_delay).await;
+        }
         self.0
             .post_replies
             .lock()
@@ -192,8 +192,8 @@ impl Downloader for FakeNode {
                 let payload = match index {
                     0 => Payload::Progress(serde_json::json!({"downloaded_bytes": 1_000_000, "total_bytes": 2_000_000}).to_string()),
                     1 => {
-                        if state.block_optional_edits {
-                            state.optional_edit_started.notified().await;
+                        if state.delay_progress_edit {
+                            state.progress_edit_started.notified().await;
                         }
                         if state.meta_waits_for_progress_edit {
                             state.progress_edit_recorded.notified().await;
@@ -315,13 +315,6 @@ impl RecordingMessenger {
     }
 }
 
-struct OptionalEdit<'a>(&'a State);
-impl Drop for OptionalEdit<'_> {
-    fn drop(&mut self) {
-        self.0.event("optional edit cancelled");
-    }
-}
-
 impl MessengerPort for RecordingMessenger {
     async fn is_chat_administrator(&self, _: i64, _: i64) -> Result<bool, MessengerError> {
         unreachable!()
@@ -333,8 +326,7 @@ impl MessengerPort for RecordingMessenger {
         Ok("test_bot".into())
     }
     async fn send_text(&self, request: SendTextRequest<'_>) -> Result<SentMessage, MessengerError> {
-        if self.0.post_metadata_active.load(Relaxed) {
-            assert_eq!(request.format, Some(TextFormat::Html));
+        if self.0.post_metadata_active.load(Relaxed) && request.format == Some(TextFormat::Html) {
             assert!(request.disable_link_preview);
             if let Some(error) = self.0.post_send_error.lock().unwrap().take() {
                 self.0.event("post send rejected");
@@ -348,22 +340,21 @@ impl MessengerPort for RecordingMessenger {
         Ok(SentMessage { message_id: 1 })
     }
     async fn edit_text(&self, request: EditTextRequest<'_>) -> Result<(), MessengerError> {
-        if self.0.post_metadata_active.load(Relaxed) && !request.is_progress {
+        if self.0.post_metadata_active.load(Relaxed) && !request.is_progress && matches!(request.target, EditTarget::InlineMessage { .. }) {
             assert_eq!(request.format, Some(TextFormat::Html));
             assert!(request.disable_link_preview);
             assert!(request.clear_inline_keyboard);
             return self.0.post_edit(&request.target, request.text, false);
         }
-        if self.0.block_optional_edits && (request.is_progress || request.text.contains("Sending")) {
-            let _edit = OptionalEdit(&self.0);
-            self.0.optional_edit_started.notify_one();
-            std::future::pending::<()>().await;
-        }
+        assert!(request.disable_link_preview);
         if request.text.contains("Sending") {
             self.0.event("sending");
-        }
-        assert!(request.disable_link_preview);
-        if request.is_progress {
+        } else if request.is_progress {
+            if self.0.delay_progress_edit {
+                self.0.progress_edit_started.notify_one();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                self.0.event("progress edit finished");
+            }
             self.0.progress_edits.lock().unwrap().push(request.text.to_owned());
             self.0.progress_edit_recorded.notify_one();
         } else {
@@ -422,6 +413,19 @@ impl MessengerPort for RecordingMessenger {
     }
     async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         self.0.media_options.lock().unwrap().push(request.media_options);
+        if request
+            .items
+            .iter()
+            .any(|item| item.media_type == MediaType::Photo && item.file_id.starts_with("https://"))
+        {
+            assert!(request.shared_caption);
+            self.0
+                .post_albums
+                .lock()
+                .unwrap()
+                .push(request.items.iter().map(|item| (item.media_type, item.file_id.clone())).collect());
+            self.0.event("post album");
+        }
         if request.shared_caption {
             let order = request
                 .items
@@ -602,7 +606,6 @@ impl Fixture {
         prefetched: GetMediaByURLKind,
         progress: Option<(i64, &str)>,
     ) -> Option<SentMessage> {
-        self.state.post_metadata_active.store(false, Relaxed);
         let params = Params::default();
         let chat = ChatConfig::new(1, false, "en".into());
         let current = watch::channel(None).0;
@@ -858,7 +861,11 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
     assert!(fixture.inline(false).await);
     assert_eq!(*fixture.state.media_options.lock().unwrap(), [options; 4]);
 
-    let cached = || GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None);
+    let cached = || GetMediaByURLKind::SingleCached {
+        file_id: "synthetic-file-id".into(),
+        description: None,
+        source_id: "synthetic-source".into(),
+    };
     for expected in [options, MediaOptions::default()] {
         fixture.media_options = expected;
         fixture.state.media_options.lock().unwrap().clear();
@@ -881,6 +888,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             skipped: vec![],
             cached: (0..count)
                 .map(|index| MediaInPlaylist {
+                    source_id: None,
                     media_type,
                     description: None,
                     file_id: "synthetic-file-id".into(),
@@ -893,6 +901,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
         let mut mixed = playlist(1);
         if let GetMediaByURLKind::Playlist { cached, .. } = &mut mixed {
             cached.push(MediaInPlaylist {
+                source_id: None,
                 media_type,
                 description: None,
                 file_id: "cached-file-id".into(),
@@ -901,7 +910,14 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             });
         }
         for (message_id, metadata) in [
-            (1, GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None)),
+            (
+                1,
+                GetMediaByURLKind::SingleCached {
+                    file_id: "synthetic-file-id".into(),
+                    description: None,
+                    source_id: "synthetic-source".into(),
+                },
+            ),
             (1, cached(1)),
             (1, playlist(1)),
             (42, cached(2)),
@@ -955,7 +971,14 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
             ..Default::default()
         })
         .await;
-        for metadata in [GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None), playlist(1)] {
+        for metadata in [
+            GetMediaByURLKind::SingleCached {
+                file_id: "synthetic-file-id".into(),
+                description: None,
+                source_id: "synthetic-source".into(),
+            },
+            playlist(1),
+        ] {
             assert!(fixture.command_media(media_type, metadata, None).await.is_none());
             assert!(fixture
                 .state
@@ -1003,7 +1026,14 @@ async fn audio_uploads_prefer_downloaded_tags_and_fall_back_per_field() {
 async fn audio_replaces_supplied_progress_and_keeps_recognition_text() {
     let fixture = Fixture::new(State::default()).await;
     let text = "<b>Synthetic artist — Synthetic song</b>";
-    for metadata in [GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None), playlist(1)] {
+    for metadata in [
+        GetMediaByURLKind::SingleCached {
+            file_id: "synthetic-file-id".into(),
+            description: None,
+            source_id: "synthetic-source".into(),
+        },
+        playlist(1),
+    ] {
         let message = fixture.command_media(MediaType::Audio, metadata, Some((17, text))).await.unwrap();
         assert_eq!(message.message_id, 17);
         assert_eq!(
@@ -1203,10 +1233,10 @@ async fn inline_download_error_names_the_link() {
 }
 
 #[tokio::test]
-async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result() {
+async fn inline_media_waits_for_the_last_progress_edit() {
     for audio in [false, true] {
         let fixture = Fixture::new(State {
-            block_optional_edits: true,
+            delay_progress_edit: true,
             ..Default::default()
         })
         .await;
@@ -1215,10 +1245,10 @@ async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result()
             *fixture.state.events.lock().unwrap(),
             [
                 "download https://example.test/playlist",
-                "optional edit cancelled",
+                "progress edit finished",
+                "sending",
                 "upload started",
                 "upload finished",
-                "optional edit cancelled",
                 "final inline edit",
             ]
         );
@@ -1226,7 +1256,7 @@ async fn inline_ready_upload_cancels_blocked_optional_edit_before_final_result()
 }
 
 #[tokio::test]
-async fn sending_status_is_visible_during_upload_instead_of_blocking_it() {
+async fn sending_status_is_set_before_staging() {
     for audio in [false, true] {
         let fixture = Fixture::new(State::default()).await;
         assert!(tokio::time::timeout(Duration::from_secs(5), fixture.inline(audio)).await.unwrap());
@@ -1234,21 +1264,42 @@ async fn sending_status_is_visible_during_upload_instead_of_blocking_it() {
             *fixture.state.events.lock().unwrap(),
             [
                 "download https://example.test/playlist",
-                "upload started",
                 "sending",
+                "upload started",
                 "upload finished",
                 "final inline edit",
             ]
         );
         let fixture = Fixture::new(State::default()).await;
-        tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 1))
+        tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 2))
             .await
             .unwrap();
         let events = fixture.state.events.lock().unwrap();
         let started = events.iter().position(|event| event == "upload started").unwrap();
         let sending = events.iter().position(|event| event == "sending").unwrap();
         let finished = events.iter().position(|event| event == "upload finished").unwrap();
-        assert!(started < sending && sending < finished);
+        assert!(sending < started && started < finished);
+    }
+}
+
+#[tokio::test]
+async fn direct_upload_replaces_the_progress_message_without_a_concurrent_sending_edit() {
+    for audio in [false, true] {
+        let fixture = Fixture::new(State::default()).await;
+        let sent = tokio::time::timeout(Duration::from_secs(5), fixture.command(audio, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.message_id, 1);
+        assert_eq!(
+            *fixture.state.events.lock().unwrap(),
+            [
+                "download https://example.test/playlist",
+                "upload started",
+                "upload finished",
+                "final command edit",
+            ]
+        );
     }
 }
 
@@ -1399,20 +1450,135 @@ async fn quiet_playlists_also_finish_each_upload_before_next_download() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+async fn post_album_is_prepared_before_the_video_is_sent() {
+    use proto::downloader::PostAlbum;
+
+    for (cached, delay) in [
+        (false, Duration::ZERO),
+        (true, Duration::ZERO),
+        (false, Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 3)),
+    ] {
+        let fixture = Fixture::new(State {
+            post_replies: Mutex::new(VecDeque::from([Ok(MediaInfoResponse {
+                posts: vec![PostEntry {
+                    text: "Synthetic caption".into(),
+                    ..Default::default()
+                }],
+                post_album: Some(PostAlbum {
+                    video_index: 1,
+                    photo_urls: vec!["https://example.test/first.jpg".into(), "https://example.test/last.jpg".into()],
+                }),
+                ..Default::default()
+            })])),
+            post_delay: delay,
+            ..Default::default()
+        })
+        .await;
+        let display = post::Display::new(fixture.router.clone(), fixture.messenger.clone(), fixture.formatter.clone());
+        let mut media = if cached {
+            GetMediaByURLKind::SingleCached {
+                file_id: "synthetic-cached-video".into(),
+                source_id: "0".into(),
+                description: None,
+            }
+        } else {
+            playlist(1)
+        };
+        let caption = tokio::time::timeout(
+            Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 1),
+            display.prepare_media(
+                post::MetadataInput {
+                    outcome: &fixture.outcome,
+                    url: &fixture.url,
+                    audio_language: None,
+                    link_label: None,
+                },
+                &mut media,
+                true,
+            ),
+        )
+        .await
+        .expect("Post metadata must respect the delivery budget");
+
+        let message = fixture.command_media(MediaType::Video, media, None).await.unwrap();
+        assert_eq!(*fixture.state.post_video_ids.lock().unwrap(), [Some("0".into())]);
+        let events = fixture.state.events.lock().unwrap();
+        assert_eq!(
+            events.iter().filter(|event| *event == "upload started").count(),
+            usize::from(!cached)
+        );
+        assert!(
+            events.iter().position(|event| event == "post metadata").unwrap()
+                < events
+                    .iter()
+                    .position(|event| event.starts_with("download ") || event == "post album")
+                    .unwrap()
+        );
+
+        if delay.is_zero() {
+            assert_eq!(message.message_id, 42);
+            assert!(caption.unwrap().contains("Synthetic caption"));
+            assert_eq!(
+                *fixture.state.post_albums.lock().unwrap(),
+                [vec![
+                    (MediaType::Photo, "https://example.test/first.jpg".into()),
+                    (
+                        MediaType::Video,
+                        if cached { "synthetic-cached-video" } else { "synthetic-file-id" }.into(),
+                    ),
+                    (MediaType::Photo, "https://example.test/last.jpg".into()),
+                ]]
+            );
+            assert_eq!(events.iter().filter(|event| *event == "final command send").count(), 1);
+            assert!(!events.iter().any(|event| event == "final command edit"));
+        } else {
+            assert_eq!(message.message_id, 1);
+            assert!(caption.is_none());
+            assert!(fixture.state.post_albums.lock().unwrap().is_empty());
+            assert_eq!(events.iter().filter(|event| *event == "final command edit").count(), 1);
+        }
+    }
+}
+
+async fn apply_post_caption(
+    display: &post::Display<RecordingMessenger>,
+    outcome: &ExecutionOutcome,
+    job: &DownloadJob,
+    target: EditTarget<'_>,
+) -> bool {
+    let Some(caption) = display
+        .prepare_media(
+            post::MetadataInput {
+                outcome,
+                url: job.url.as_ref().unwrap(),
+                audio_language: None,
+                link_label: job.link_is_visible.then_some("Link"),
+            },
+            &mut playlist(1),
+            false,
+        )
+        .await
+    else {
+        return false;
+    };
+    display.edit_caption(outcome, target, &caption).await;
+    true
+}
+
+#[tokio::test]
 async fn post_text_enriches_delivered_media_without_repeating_downloads() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let short = "Synthetic <caption> & text";
         let footer = "<a href=\"https://example.test/playlist\">Link</a>";
         let short_text = "Synthetic &lt;caption&gt; &amp; text";
-        let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n\n{footer}");
+        let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n{footer}");
         let long = "Long caption 😀<&> ".repeat(110);
         let very_long = "Long post 😀<&> ".repeat(500);
         let assert_truncated = |event: &str, prefix: &str, limit: usize| {
             let html = event.strip_prefix(prefix).unwrap();
             assert!(html.contains("<blockquote expandable>"));
             assert!(html.contains("&lt;") && html.contains("&amp;"));
-            let (body, source) = html.rsplit_once("\n\n").unwrap();
+            let (body, source) = html.rsplit_once('\n').unwrap();
             assert!(body.ends_with("…</blockquote>"));
             assert_eq!(source, footer);
             let visible = regex::Regex::new("<[^>]*>")
@@ -1476,14 +1642,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         let message = fixture.command(false, 1).await.unwrap();
         assert_eq!(message.message_id, 1);
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: Some(&message),
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
             &format!("post edit chat:1:1 caption=true: {short_rendered}")
@@ -1491,36 +1650,15 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         let edits = fixture.state.edits.lock().unwrap().len();
         *fixture.state.post_edit_error.lock().unwrap() = Some(MessengerError::new("Synthetic caption edit failure"));
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: Some(&message),
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         assert_eq!(fixture.state.edits.lock().unwrap().len(), edits);
         assert_eq!(fixture.state.events.lock().unwrap().last().unwrap(), "post edit rejected");
 
-        assert!(!display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: Some(&message),
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(!apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         assert_eq!(fixture.state.edits.lock().unwrap().len(), edits);
         assert_eq!(fixture.state.events.lock().unwrap().last().unwrap(), "post metadata");
 
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: Some(&message),
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         assert_truncated(
             fixture.state.events.lock().unwrap().last().unwrap(),
             "post edit chat:1:1 caption=true: ",
@@ -1532,26 +1670,12 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             inline_message_id: "synthetic-inline".into(),
             result_id: "synthetic-result".into(),
         };
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: None,
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::InlineMessage { inline_message_id: "synthetic-inline" }).await);
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
             &format!("post edit inline:synthetic-inline caption=true: {short_rendered}")
         );
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: None,
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::InlineMessage { inline_message_id: "synthetic-inline" }).await);
         assert_truncated(
             fixture.state.events.lock().unwrap().last().unwrap(),
             "post edit inline:synthetic-inline caption=true: ",
@@ -1561,8 +1685,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .unwrap());
@@ -1573,8 +1695,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .unwrap());
@@ -1588,8 +1708,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .unwrap());
@@ -1600,8 +1718,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .unwrap());
@@ -1612,14 +1728,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         );
 
         job.link_is_visible = false;
-        assert!(display
-            .execute(post::DisplayInput { outcome: &fixture.outcome,
-                job: &job,
-                message: Some(&message),
-                has_media: true
-            })
-            .await
-            .unwrap());
+        assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         let hidden = fixture.state.events.lock().unwrap().last().unwrap().clone();
         let hidden = hidden.strip_prefix("post edit chat:1:1 caption=true: ").unwrap();
         assert_eq!(
@@ -1634,8 +1743,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let error = display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false,
             })
             .await
             .unwrap_err();
@@ -1655,8 +1762,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .is_err());
@@ -1671,8 +1776,6 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
             })
             .await
             .is_err());
@@ -1789,7 +1892,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
     assert_eq!(cached[0].file_id, "synthetic-file-id");
     assert!(matches!(
         get_video.execute(input(VideoPreferences::default())).await.unwrap(),
-        GetMediaByURLKind::SingleCached(file_id, _) if file_id == "automatic-file"
+        GetMediaByURLKind::SingleCached { file_id, .. } if file_id == "automatic-file"
     ));
 }
 
@@ -1887,6 +1990,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
     ));
     let events = fixture.state.events.lock().unwrap();
     assert_eq!(events.iter().filter(|event| *event == "upload finished").count(), 1);
+    assert!(!events.iter().any(|event| event == "sending"));
     assert_eq!(
         fixture.state.media_edits.lock().unwrap().as_slice(),
         [

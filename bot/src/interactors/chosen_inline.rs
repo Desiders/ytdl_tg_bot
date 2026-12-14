@@ -10,7 +10,7 @@ use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto, Interactor},
+    interactors::{auto, post, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -245,7 +245,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -310,25 +310,22 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (download_input, mut err_receiver, mut progress_receiver) =
+            let (download_input, mut err_receiver, progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
-            let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
-                while let Some(progress_str) = progress_receiver.recv().await {
-                    if progress::is_downloading_with_progress_in_chosen_inline(
+            let download_res = progress::with_download_progress(
+                interactor.download_media.execute(download_input),
+                progress_receiver,
+                |progress_str| {
+                    progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
                     )
-                    .await
-                    .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+                },
+            )
             .await;
             while let Some(err) = err_receiver.recv().await {
                 errs.push(err);
@@ -357,7 +354,7 @@ where
                 }
             };
 
-            let file_id = match progress::while_sending(
+            let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendVideoInput {
                     outcome: input.outcome,
                     media_options: input.media_options,
@@ -375,9 +372,9 @@ where
                 }),
                 interactor.messenger.as_ref(),
                 input.outcome,
-                EditTarget::InlineMessage {
+                Some(EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
-                },
+                }),
                 locale.as_str(),
                 None,
             )
@@ -546,7 +543,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -611,25 +608,22 @@ where
             let mut errs = vec![];
             let (media, formats) = uncached.remove(0);
 
-            let (download_input, mut err_receiver, mut progress_receiver) =
+            let (download_input, mut err_receiver, progress_receiver) =
                 media::DownloadMediaInput::new_with_progress(input.outcome, &url, &media, sections.as_ref(), formats);
 
-            let download_res = progress::with_optional_updates(interactor.download_media.execute(download_input), async {
-                while let Some(progress_str) = progress_receiver.recv().await {
-                    if progress::is_downloading_with_progress_in_chosen_inline(
+            let download_res = progress::with_download_progress(
+                interactor.download_media.execute(download_input),
+                progress_receiver,
+                |progress_str| {
+                    progress::is_downloading_with_progress_in_chosen_inline(
                         interactor.messenger.as_ref(),
                         input.outcome,
                         input.inline_message_id,
                         progress_str,
                         locale.as_str(),
                     )
-                    .await
-                    .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+                },
+            )
             .await;
             while let Some(err) = err_receiver.recv().await {
                 errs.push(err);
@@ -658,7 +652,7 @@ where
                 }
             };
 
-            let file_id = match progress::while_sending(
+            let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
                     outcome: input.outcome,
                     target: UploadTarget::Staging {
@@ -673,9 +667,9 @@ where
                 }),
                 interactor.messenger.as_ref(),
                 input.outcome,
-                EditTarget::InlineMessage {
+                Some(EditTarget::InlineMessage {
                     inline_message_id: input.inline_message_id,
-                },
+                }),
                 locale.as_str(),
                 None,
             )
@@ -817,7 +811,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -1018,6 +1012,7 @@ pub(crate) fn resolve_url(url: Option<&Url>, result_id: &str) -> Url {
 
 // Inline auto: classify the link (video -> audio -> photo), then run that type's inline downloader.
 pub struct DownloadAuto<Messenger> {
+    post: Arc<post::Display<Messenger>>,
     audio_first: Arc<AudioFirstConfig>,
     get_video: Arc<get_media::GetVideoByURL>,
     get_audio: Arc<get_media::GetAudioByURL>,
@@ -1031,6 +1026,7 @@ impl<Messenger> DownloadAuto<Messenger> {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
+        post: Arc<post::Display<Messenger>>,
         audio_first: Arc<AudioFirstConfig>,
         get_video: Arc<get_media::GetVideoByURL>,
         get_audio: Arc<get_media::GetAudioByURL>,
@@ -1040,6 +1036,7 @@ impl<Messenger> DownloadAuto<Messenger> {
         photo: Arc<DownloadPhoto<Messenger>>,
     ) -> Self {
         Self {
+            post,
             audio_first,
             get_video,
             get_audio,
@@ -1094,23 +1091,44 @@ where
         )
         .await;
 
-        let Some(result) = &prefetched else {
+        let Some(mut result) = prefetched else {
             return Ok(auto::AutoResult::NoMedia);
         };
-        let slideshow = auto::is_slideshow(result);
-
-        let input = DownloadInput { prefetched, ..input };
+        let link = input
+            .link_is_visible
+            .then(|| t!("download.link", locale = input.chat_cfg.locale().as_str()));
+        let caption = if let Some(url) = input.url {
+            self.post
+                .prepare_media(
+                    post::MetadataInput {
+                        outcome: input.outcome,
+                        url,
+                        audio_language: input.params.0.get("lang").map(String::as_str),
+                        link_label: link.as_deref(),
+                    },
+                    &mut result,
+                    false,
+                )
+                .await
+        } else {
+            None
+        };
+        let input = DownloadInput {
+            prefetched: Some(result),
+            ..input
+        };
+        let outcome = input.outcome;
+        let inline_message_id = input.inline_message_id;
         let sent = match media_type {
             MediaType::Video => self.video.execute(input).await?,
             MediaType::Audio => self.audio.execute(input).await?,
             MediaType::Photo => self.photo.execute(input).await?,
         };
-        Ok(if !sent {
-            auto::AutoResult::Failed
-        } else if slideshow {
-            auto::AutoResult::SentSlideshow
-        } else {
-            auto::AutoResult::SentInline
-        })
+        if let Some(caption) = caption.filter(|_| sent) {
+            self.post
+                .edit_caption(outcome, EditTarget::InlineMessage { inline_message_id }, &caption)
+                .await;
+        }
+        Ok(auto::AutoResult::Handled)
     }
 }

@@ -17,7 +17,7 @@ use crate::{
             self,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
         },
-        messenger::{MessengerError, MessengerPort, SentMessage, TextFormat, UploadTarget, UploadedMedia},
+        messenger::{EditTarget, MessengerError, MessengerPort, SentMessage, TextFormat, UploadTarget, UploadedMedia},
         send_media,
     },
     utils::ErrorFormatter,
@@ -154,7 +154,7 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id, description)) => {
+            Ok(SingleCached { file_id, description, .. }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -199,8 +199,10 @@ where
                 let _ = progress::is_sending(
                     self.messenger.as_ref(),
                     input.outcome,
-                    input.chat_id,
-                    progress_message_id,
+                    EditTarget::ChatMessage {
+                        chat_id: input.chat_id,
+                        message_id: progress_message_id,
+                    },
                     locale.as_str(),
                     None,
                 )
@@ -248,6 +250,7 @@ where
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Photo,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),

@@ -55,7 +55,6 @@ use crate::{
 };
 
 const GET_INFO_TIMEOUT_SECS: u64 = 180;
-const GET_POST_TIMEOUT_SECS: u64 = 20;
 const DOWNLOAD_TIMEOUT_SECS: u64 = proto::MEDIA_EXECUTION_LIMIT_SECS;
 const DOWNLOAD_TASK_TIMEOUT_SECS: u64 = proto::MEDIA_EXECUTION_LIMIT_SECS;
 const AUDIO_EXT: &str = "m4a";
@@ -149,8 +148,8 @@ impl DownloaderService {
                 return Err(Status::invalid_argument("Post URL must use HTTP or HTTPS"));
             }
             let response = time::timeout(
-                Duration::from_secs(GET_INFO_TIMEOUT_SECS),
-                self.get_post_info(&url, cookie.as_deref()),
+                Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS),
+                self.get_post_info(&url, cookie.as_deref(), request.post_video_id.as_deref()),
             )
             .await
             .map_err(|_| Status::deadline_exceeded("Post info timed out"))??;
@@ -318,7 +317,7 @@ impl DownloaderService {
         Playlist::try_from(items).ok()
     }
 
-    async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>) -> Result<MediaInfoResponse, Status> {
+    async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>, video_id: Option<&str>) -> Result<MediaInfoResponse, Status> {
         if cookie_path.is_none() && self.snapsave.is_supported(url) {
             let data = self
                 .snapsave
@@ -328,9 +327,18 @@ impl DownloaderService {
             return map_snapsave_post(data, url);
         }
 
-        let native_posts = gallery_dl::get_posts(url.as_str(), self.gallery_dl_cfg.as_ref(), GET_POST_TIMEOUT_SECS, cookie_path)
-            .await
-            .map_err(|err| Status::not_found(err.to_string()))?;
+        let gallery_dl::PostMetadata {
+            posts: native_posts,
+            album: post_album,
+        } = gallery_dl::get_posts(
+            url.as_str(),
+            self.gallery_dl_cfg.as_ref(),
+            proto::POST_INFO_TIMEOUT_SECS,
+            cookie_path,
+            video_id,
+        )
+        .await
+        .map_err(|err| Status::not_found(err.to_string()))?;
         let mut posts = vec![];
         for (post_index, post) in native_posts.into_iter().enumerate() {
             // Keep the requested post's author even when only its native context has text.
@@ -343,11 +351,12 @@ impl DownloaderService {
                 });
             }
         }
-        if posts.iter().all(|post| post.text.trim().is_empty()) {
+        if post_album.is_none() && posts.iter().all(|post| post.text.trim().is_empty()) {
             return Err(Status::not_found("No post content was found"));
         }
         Ok(MediaInfoResponse {
             posts,
+            post_album,
             ..Default::default()
         })
     }
@@ -1188,8 +1197,8 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
     }
     Ok(MediaInfoResponse {
         entries,
-        posts: vec![],
         oversized,
+        ..Default::default()
     })
 }
 

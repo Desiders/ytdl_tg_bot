@@ -24,6 +24,8 @@ message MediaInfoRequest {
   // Auto already checked for a slideshow during its video probe.
   bool skip_slideshow = 7;
   bool allow_mixed_album = 8;
+  // Source ID of a video already sent. Only used for post metadata.
+  optional string post_video_id = 9;
 }
 
 message VideoPreferences {
@@ -82,6 +84,12 @@ message PostEntry {
   string webpage_url = 4;
 }
 
+message PostAlbum {
+  // Position of the already-sent video among the photos, starting at zero.
+  uint32 video_index = 1;
+  repeated string photo_urls = 2;
+}
+
 message OversizedMedia {
   int32 playlist_index = 1;
   string webpage_url = 2;
@@ -92,6 +100,7 @@ message MediaInfoResponse {
   repeated MediaEntry entries = 1;
   repeated PostEntry posts = 2;
   repeated OversizedMedia oversized = 3;
+  PostAlbum post_album = 4;
 }
 
 message ListMediaFormatsRequest {

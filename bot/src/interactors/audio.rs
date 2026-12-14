@@ -206,7 +206,7 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id, description)) => {
+            Ok(SingleCached { file_id, description, .. }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -251,11 +251,13 @@ where
                 let mut downloaded_playlist = cached;
                 let download_url = input.selected_media.map_or(input.url, |media| &media.source_url);
                 for (position, (media, formats)) in uncached.into_iter().enumerate() {
-                    let (download_input, mut err_receiver, mut progress_receiver) =
+                    let (download_input, mut err_receiver, progress_receiver) =
                         media::DownloadMediaInput::new_with_progress(input.outcome, download_url, &media, sections.as_ref(), formats);
-                    let download_res = progress::with_optional_updates(self.media_downloader.execute(download_input), async {
-                        while let Some(progress_str) = progress_receiver.recv().await {
-                            if progress::is_downloading_with_progress(
+                    let download_res = progress::with_download_progress(
+                        self.media_downloader.execute(download_input),
+                        progress_receiver,
+                        |progress_str| {
+                            progress::is_downloading_with_progress(
                                 self.messenger.as_ref(),
                                 input.outcome,
                                 EditTarget::ChatMessage {
@@ -271,13 +273,8 @@ where
                                 locale.as_str(),
                                 input.base_text,
                             )
-                            .await
-                            .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    })
+                        },
+                    )
                     .await;
                     let mut candidate_errs = Vec::new();
                     while let Some(err) = err_receiver.recv().await {
@@ -317,7 +314,7 @@ where
                         break;
                     }
 
-                    let uploaded = match progress::while_sending(
+                    let uploaded = match progress::send_with_status(
                         self.upload_media.execute(send_media::upload::SendAudioInput {
                             outcome: input.outcome,
                             target,
@@ -330,10 +327,10 @@ where
                         }),
                         self.messenger.as_ref(),
                         input.outcome,
-                        EditTarget::ChatMessage {
+                        matches!(target, UploadTarget::Staging { .. }).then_some(EditTarget::ChatMessage {
                             chat_id: input.chat_id,
                             message_id: progress_message_id,
-                        },
+                        }),
                         locale.as_str(),
                         input.base_text,
                     )
@@ -375,6 +372,7 @@ where
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Audio,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
@@ -528,6 +526,7 @@ where
                             .into_iter()
                             .enumerate()
                             .map(|(index, media)| MediaInPlaylist {
+                                source_id: None,
                                 media_type: MediaType::Audio,
                                 description: media.description,
                                 file_id: media.file_id,

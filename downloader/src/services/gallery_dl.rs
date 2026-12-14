@@ -4,7 +4,7 @@ use crate::{
     utils::{process_exit_error, ProcessGroup},
 };
 
-use proto::SLIDESHOW_FORMAT_PREFIX;
+use proto::{downloader::PostAlbum, SLIDESHOW_FORMAT_PREFIX};
 use serde_json::{Map, Value};
 use std::{
     collections::HashSet,
@@ -54,13 +54,19 @@ pub struct GalleryDlPost {
     is_twitter: bool,
 }
 
+pub struct PostMetadata {
+    pub posts: Vec<GalleryDlPost>,
+    pub album: Option<PostAlbum>,
+}
+
 #[instrument(skip_all)]
 pub async fn get_posts(
     search: &str,
     gallery_dl_cfg: &GalleryDlConfig,
     timeout: u64,
     cookie_path: Option<&Path>,
-) -> Result<Vec<GalleryDlPost>, GetInfoErrorKind> {
+    video_id: Option<&str>,
+) -> Result<PostMetadata, GetInfoErrorKind> {
     let deadline = time::Instant::now() + Duration::from_secs(timeout);
     let request_url = Url::parse(search).map_err(io::Error::other)?;
     let options = [
@@ -75,11 +81,11 @@ pub async fn get_posts(
     ];
     let GalleryDlOutput { stdout, logged_error } =
         run_gallery_dl_json(search, gallery_dl_cfg, timeout, cookie_path, true, &options).await?;
-    let mut posts = stdout
-        .as_deref()
-        .map(|stdout| parse_gallery_dl_posts(stdout, &request_url))
-        .transpose()?
-        .unwrap_or_default();
+    let events = stdout.as_deref().map(parse_post_events).transpose()?.unwrap_or_default();
+    let mut posts = posts_from_events(&events, &request_url)?;
+    let album = video_id
+        .filter(|_| logged_error.is_none())
+        .and_then(|id| album_for_video(&request_url, &events, &posts, id));
     if posts.is_empty() {
         if let Some(message) = logged_error {
             return Err(GetInfoErrorKind::Extraction(message));
@@ -135,7 +141,7 @@ pub async fn get_posts(
         first = false;
         keep
     });
-    Ok(posts)
+    Ok(PostMetadata { posts, album })
 }
 
 fn append_post_context(posts: &mut Vec<GalleryDlPost>, context: Vec<GalleryDlPost>) {
@@ -212,13 +218,17 @@ fn backfill_post_from_file(post: &mut GalleryDlPost, entry: &GalleryDlEntry, dir
 }
 
 fn parse_gallery_dl_posts(input: &[u8], request_url: &Url) -> Result<Vec<GalleryDlPost>, ParseJsonErrorKind> {
+    posts_from_events(&parse_post_events(input)?, request_url)
+}
+
+fn parse_post_events(input: &[u8]) -> Result<Vec<Value>, ParseJsonErrorKind> {
     let Value::Array(events) = serde_json::from_slice(input)? else {
         return Err(ParseJsonErrorKind::UnexpectedRoot);
     };
-    posts_from_events(events, request_url)
+    Ok(events)
 }
 
-fn posts_from_events(events: Vec<Value>, request_url: &Url) -> Result<Vec<GalleryDlPost>, ParseJsonErrorKind> {
+fn posts_from_events(events: &[Value], request_url: &Url) -> Result<Vec<GalleryDlPost>, ParseJsonErrorKind> {
     let mut posts: Vec<GalleryDlPost> = vec![];
     let mut current_metadata = None;
     for event in events {
@@ -406,28 +416,72 @@ pub async fn get_fallback(
 
 fn single_post(url: &Url, events: Value) -> Option<GalleryDlPost> {
     let Value::Array(events) = events else { return None };
+    let [post]: [_; 1] = posts_from_events(&events, url).ok()?.try_into().ok()?;
+    is_complete_post(&events, &post).then_some(post)
+}
+
+fn is_complete_post(events: &[Value], post: &GalleryDlPost) -> bool {
     // Reject collections, unresolved children and partial results, even after valid files.
-    let (directory, files) = events.split_first()?;
-    if directory[0] != 2 || files.iter().any(|file| file[0] != 3) {
-        return None;
+    let Some((directory, files)) = events.split_first() else {
+        return false;
+    };
+    if directory[0] != 2 || post.media.len() != files.len() || files.iter().any(|file| file[0] != 3) {
+        return false;
     }
-    let file_count = files.len();
     let metadata = &directory[1];
-    if metadata["count"].as_u64().is_some_and(|count| count != file_count as u64)
-        || ["post_id", "story_id", "tweet_id"].iter().any(|key| {
+    metadata["count"].as_u64().is_none_or(|count| count == files.len() as u64)
+        && !["post_id", "story_id", "tweet_id"].iter().any(|key| {
             !metadata[*key].is_null()
                 && files
                     .iter()
                     .any(|file| file[2].get(*key).is_some_and(|value| *value != metadata[*key]))
         })
-    {
+}
+
+fn album_for_video(url: &Url, events: &[Value], posts: &[GalleryDlPost], video_id: &str) -> Option<PostAlbum> {
+    let [post] = posts else { return None };
+    // Replacement requires the extractor to confirm how many attachments belong to this post.
+    if events.first()?[1]["count"].as_u64().is_none() || !is_complete_post(events, post) {
         return None;
     }
-    let [post]: [_; 1] = posts_from_events(events, url).ok()?.try_into().ok()?;
-    if post.media.len() != file_count {
+    if video_id.is_empty() || post.id.as_deref() == Some(video_id) {
         return None;
     }
-    Some(post)
+
+    let items = mixed_album(url, post)?;
+    let mut video_index = None;
+    let mut photo_urls = vec![];
+    for (index, (item, entry)) in items.into_iter().zip(&post.media).enumerate() {
+        let direct_url = item.direct_url?;
+        if item.format_id == proto::PHOTO_FORMAT_ID {
+            photo_urls.push(direct_url.to_string());
+        } else {
+            if video_index.is_some() || !matches_video_id(entry.metadata.as_ref()?, &direct_url, video_id) {
+                return None;
+            }
+            video_index = Some(u32::try_from(index).ok()?);
+        }
+    }
+    Some(PostAlbum {
+        video_index: video_index?,
+        photo_urls,
+    })
+}
+
+fn matches_video_id(metadata: &Value, direct_url: &Url, video_id: &str) -> bool {
+    let numeric_id = video_id.parse::<u64>().ok();
+    if ["media_id", "id"].iter().any(|key| {
+        let id = &metadata[*key];
+        id.as_str() == Some(video_id) || id.as_u64().is_some_and(|id| numeric_id == Some(id))
+    }) {
+        return true;
+    }
+    // When the file metadata omits the video ID, a full numeric path segment can still identify it.
+    video_id.len() >= 10
+        && video_id.bytes().all(|byte| byte.is_ascii_digit())
+        && direct_url
+            .path_segments()
+            .is_some_and(|mut segments| segments.any(|segment| segment == video_id))
 }
 
 fn mixed_album(url: &Url, post: &GalleryDlPost) -> Option<Vec<MediaWithFormat>> {
@@ -436,6 +490,16 @@ fn mixed_album(url: &Url, post: &GalleryDlPost) -> Option<Vec<MediaWithFormat>> 
         return None;
     }
     let id = post.id.as_deref()?;
+    // Some extractors report the whole post for a deeper link to one attachment.
+    if url.path_segments().is_some_and(|segments| {
+        segments
+            .filter(|segment| !segment.is_empty())
+            .skip_while(|segment| *segment != id)
+            .nth(1)
+            .is_some()
+    }) {
+        return None;
+    }
     let first = post.media.first()?.metadata.as_ref()?;
     let mut items = Vec::with_capacity(count);
     let mut urls = HashSet::new();
@@ -766,6 +830,42 @@ mod tests {
     use super::parse_gallery_dl_json;
     use serde_json::Value;
     use url::Url;
+
+    #[test]
+    fn replacement_album_requires_a_complete_post_and_the_sent_video() {
+        use serde_json::json;
+
+        let url = Url::parse("https://example.test/entry").unwrap();
+        let events = [
+            json!([2, {"post_id": "entry", "count": 3}]),
+            json!([3, "https://cdn.example.test/first.jpg", {"num": 1}]),
+            json!([3, "https://cdn.example.test/video/123456789012/clip.mp4", {"num": 2}]),
+            json!([3, "https://cdn.example.test/last.jpg", {"num": 3}]),
+        ];
+        let extract = |url: &Url, events: &[Value], video_id| {
+            let posts = super::posts_from_events(events, url).unwrap();
+            super::album_for_video(url, events, &posts, video_id)
+        };
+        let album = extract(&url, &events, "123456789012").unwrap();
+        assert_eq!(album.video_index, 1);
+        assert_eq!(
+            album.photo_urls,
+            ["https://cdn.example.test/first.jpg", "https://cdn.example.test/last.jpg"]
+        );
+        assert!(extract(&url, &events, "123456789013").is_none());
+        assert!(extract(&url, &events[..3], "123456789012").is_none());
+        let mut unknown_count = events.clone();
+        unknown_count[0][1] = json!({"post_id": "entry"});
+        assert!(extract(&url, &unknown_count, "123456789012").is_none());
+
+        let selected = Url::parse("https://example.test/entry/video/2").unwrap();
+        assert!(extract(&selected, &events, "123456789012").is_none());
+        let mut explicit = events.clone();
+        explicit[2][2]["media_id"] = json!("synthetic-video-id");
+        assert!(extract(&url, &explicit, "synthetic-video-id").is_some());
+        explicit[3] = json!([3, "https://cdn.example.test/other.mp4", {"num": 3}]);
+        assert!(extract(&url, &explicit, "synthetic-video-id").is_none());
+    }
 
     #[test]
     fn mixed_album_requires_one_complete_ordered_post() {

@@ -47,6 +47,7 @@ mod description;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
 const PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(5);
 const INLINE_PROGRESS_EDIT_INTERVAL: Duration = Duration::from_secs(15);
+const PROGRESS_EDIT_TIMEOUT_SECS: f32 = 2.0;
 const WAIT_LIVENESS_INTERVAL: Duration = Duration::from_secs(30);
 const REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const ADMIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -213,7 +214,7 @@ impl MessengerPort for TelegramMessenger {
             }
         };
         if request.is_progress {
-            let result = perform_request(self, request.outcome, method, None).await;
+            let result = perform_request(self, request.outcome, method, Some(PROGRESS_EDIT_TIMEOUT_SECS)).await;
             if result.as_ref().err().is_none_or(|err| telegram_retry_after(err).is_none()) {
                 result?;
             }
@@ -783,7 +784,13 @@ impl MessengerPort for TelegramMessenger {
                             item.webpage_url.as_ref(),
                         )
                     };
-                    let file = InputFile::id(item.file_id.clone());
+                    let file = if item.media_type == MediaType::Photo
+                        && (item.file_id.starts_with("https://") || item.file_id.starts_with("http://"))
+                    {
+                        InputFile::url(item.file_id.clone())
+                    } else {
+                        InputFile::id(item.file_id.clone())
+                    };
                     match item.media_type {
                         MediaType::Photo => InputMediaPhoto::new(file)
                             .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
@@ -806,6 +813,9 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
+        if messages.len() != request.items.len() {
+            return Err(MessengerError::new("Telegram did not confirm every item in the media group"));
+        }
         Ok(messages.first().map(|message| SentMessage {
             message_id: message.message_id(),
         }))
@@ -1061,20 +1071,21 @@ fn caption_with_link(
     webpage_url: Option<&Url>,
 ) -> Option<String> {
     let link = webpage_url.zip(link_label).map(|(url, label)| media_link(url, label));
+    let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
         if description.is_empty() {
             return None;
         }
-        // Two line breaks and two invisible characters precede the visible link.
-        let footer_units = webpage_url.zip(link_label).map_or(0, |(_, label)| 4 + label.encode_utf16().count());
+        // One line break and two invisible characters precede the visible link.
+        let footer_units = webpage_url.zip(link_label).map_or(0, |(_, label)| 3 + label.encode_utf16().count());
         Some(html_expandable_blockquote(description::render(
             description,
             CAPTION_UNITS - footer_units,
         )))
     });
     match (caption, link) {
-        (Some(caption), Some(link)) => Some(format!("{caption}\n\n{link}")),
+        (Some(caption), Some(link)) => Some(format!("{caption}{separator}{link}")),
         (Some(text), None) | (None, Some(text)) => Some(text),
         (None, None) => None,
     }
@@ -1458,10 +1469,16 @@ mod rate_limit_tests {
         .to_string();
         let server = reply_once("200 OK", &response).await;
         let messenger = test_messenger(server.address, &fixture);
+        let photo_url = "https://cdn.example.test/photo.jpg";
         let items = [(1, MediaType::Video), (2, MediaType::Photo)].map(|(playlist_index, media_type)| MediaInPlaylist {
+            source_id: None,
             media_type,
             playlist_index,
-            file_id: format!("file-{playlist_index}"),
+            file_id: if media_type == MediaType::Photo {
+                photo_url.into()
+            } else {
+                "file-1".into()
+            },
             webpage_url: Some(Url::parse("https://example.test/post").unwrap()),
             description: Some("Synthetic <caption>".into()),
         });
@@ -1497,7 +1514,7 @@ mod rate_limit_tests {
             .unwrap()
             .contains("<blockquote expandable>Synthetic &lt;caption&gt;</blockquote>"));
         assert_eq!(media[1]["type"], "photo");
-        assert_eq!(media[1]["media"], "file-2");
+        assert_eq!(media[1]["media"], photo_url);
         assert!(media[1]["caption"].is_null());
     }
 
@@ -1518,6 +1535,7 @@ mod rate_limit_tests {
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: &[MediaInPlaylist {
+                    source_id: None,
                     media_type: MediaType::Photo,
                     playlist_index: 1,
                     file_id: "synthetic-photo".into(),
@@ -1550,6 +1568,7 @@ mod rate_limit_tests {
                 reply_to_message_id: None,
                 items: &[
                     MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Photo,
                         playlist_index: 1,
                         file_id: "synthetic-first-photo".into(),
@@ -1557,6 +1576,7 @@ mod rate_limit_tests {
                         description: Some("😀".repeat(512)),
                     },
                     MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Photo,
                         playlist_index: 2,
                         file_id: "synthetic-second-photo".into(),
@@ -1577,8 +1597,8 @@ mod rate_limit_tests {
         assert_eq!(
             media[0]["caption"],
             format!(
-                "<blockquote expandable>{}…</blockquote>\n\n{}",
-                "😀".repeat(506),
+                "<blockquote expandable>{}…</blockquote>\n{}",
+                "😀".repeat(507),
                 media_link(&url, "Ссылка"),
             )
         );
