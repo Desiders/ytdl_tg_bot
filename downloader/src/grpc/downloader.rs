@@ -91,29 +91,37 @@ impl Downloader for DownloaderService {
     }
 
     async fn list_media_formats(&self, request: Request<ListMediaFormatsRequest>) -> Result<Response<MediaFormatCatalog>, Status> {
+        let started_at = Instant::now();
         let request = request.into_inner();
         let url = parse_url(&request.url)?;
         let host = url.host();
         let cookie = self.cookies.get_path_by_optional_host(host.as_ref());
-        let source_url = if cookie.is_some() {
-            url
-        } else {
-            self.domain_replacer.replace_url(&url, MediaKind::Video).unwrap_or(url)
-        };
+        let replacement = cookie
+            .is_none()
+            .then(|| self.domain_replacer.replace_url(&url, MediaKind::Video))
+            .flatten();
+        let source_url = replacement.as_ref().unwrap_or(&url);
+        let audio_language = parse_language(&request.audio_language);
         let max_file_size = resolve_max_file_size(request.max_file_size, self.yt_dlp_cfg.max_file_size);
-        let playlist = ytdl::get_media_info(
-            source_url.as_str(),
-            FormatSelection::List,
-            &parse_language(&request.audio_language),
-            self.yt_dlp_cfg.as_ref(),
-            &self.yt_pot_provider_cfg.url,
-            &Range::default(),
-            false,
-            GET_INFO_TIMEOUT_SECS,
-            cookie.as_deref(),
-            self.user_agents.resolve(&source_url),
-        )
-        .await?;
+        let mut result = self
+            .list_native_formats(source_url, &audio_language, cookie.as_deref(), GET_INFO_TIMEOUT_SECS)
+            .await;
+        if source_url != &url
+            && result
+                .as_ref()
+                .is_err_and(|err| !matches!(err, ytdl::GetInfoErrorKind::Retryable(_)))
+        {
+            let remaining_secs = Duration::from_secs(GET_INFO_TIMEOUT_SECS)
+                .saturating_sub(started_at.elapsed())
+                .as_secs();
+            if remaining_secs > 0 {
+                debug!(%url, %source_url, "Retrying format lookup on the original URL");
+                result = self
+                    .list_native_formats(&url, &audio_language, cookie.as_deref(), remaining_secs)
+                    .await;
+            }
+        }
+        let playlist = result?;
         reject_active_livestreams(&playlist)?;
         let [(media, mut formats)] = playlist
             .inner
@@ -135,6 +143,28 @@ impl Downloader for DownloaderService {
 }
 
 impl DownloaderService {
+    async fn list_native_formats(
+        &self,
+        url: &Url,
+        audio_language: &Language,
+        cookie: Option<&Path>,
+        timeout_secs: u64,
+    ) -> Result<Playlist, ytdl::GetInfoErrorKind> {
+        ytdl::get_media_info(
+            url.as_str(),
+            FormatSelection::List,
+            audio_language,
+            &self.yt_dlp_cfg,
+            &self.yt_pot_provider_cfg.url,
+            &Range::default(),
+            false,
+            timeout_secs,
+            cookie,
+            self.user_agents.resolve(url),
+        )
+        .await
+    }
+
     async fn get_media_info_inner(&self, request: Request<MediaInfoRequest>) -> Result<Response<MediaInfoResponse>, Status> {
         let started_at = Instant::now();
         let request = request.into_inner();
@@ -2405,6 +2435,77 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         }
         assert_eq!(dimensions, Some((Some(1440), Some(2560))));
         assert!(complete);
+    }
+
+    #[tokio::test]
+    async fn format_catalog_retries_the_original_url_after_a_replacement_fails() {
+        use crate::{
+            config::{ReplaceDomainsConfig, ReplaceRule, YtDlpConfig},
+            services::DomainReplacer,
+        };
+        use proto::downloader::{downloader_server::Downloader as _, ListMediaFormatsRequest};
+        use std::{fs, sync::Arc};
+        use tonic::Request;
+
+        let directory = tempfile::tempdir().unwrap();
+        let attempts_path = directory.path().join("attempts");
+        let source = serde_json::json!({
+            "id": "synthetic", "ext": "mp4", "format_id": "3", "width": 720, "height": 1280,
+            "vcodec": "h264", "acodec": "aac", "filesize": 100
+        });
+        let mut service = test_service("exit 1", 1);
+        service.yt_dlp_cfg = Arc::new(YtDlpConfig {
+            command: vec![
+                "python3".into(),
+                "-c".into(),
+                r#"
+import json
+import sys
+from pathlib import Path
+
+url = sys.argv[-1]
+with Path(sys.argv[1]).open("a") as attempts:
+    print(url, file=attempts)
+if url == "https://mirror.example.test/reel/unavailable":
+    sys.exit("ERROR: [generic] Unable to download webpage: HTTP Error 404: Not Found")
+format_info = json.loads(sys.argv[2])
+format_info["webpage_url"] = url
+print(json.dumps(format_info))
+"#
+                .into(),
+                attempts_path.to_string_lossy().into_owned().into(),
+                source.to_string().into(),
+            ],
+            ..(*service.yt_dlp_cfg).clone()
+        });
+        service.domain_replacer = Arc::new(DomainReplacer::new(&ReplaceDomainsConfig {
+            video: vec![ReplaceRule {
+                from: r"^source\.example\.test$".into(),
+                to: "mirror.example.test".into(),
+            }],
+            ..Default::default()
+        }));
+
+        for expected_url in [
+            "https://mirror.example.test/reel/available",
+            "https://source.example.test/reel/unavailable",
+        ] {
+            let request = ListMediaFormatsRequest {
+                url: expected_url.replace("mirror.example.test", "source.example.test"),
+                ..Default::default()
+            };
+            let catalog = service.list_media_formats(Request::new(request)).await.unwrap().into_inner();
+            assert_eq!(catalog.webpage_url, expected_url);
+            assert_eq!(catalog.video_formats[0].format_id, "3");
+        }
+        assert_eq!(
+            fs::read_to_string(attempts_path).unwrap().lines().collect::<Vec<_>>(),
+            [
+                "https://mirror.example.test/reel/available",
+                "https://mirror.example.test/reel/unavailable",
+                "https://source.example.test/reel/unavailable",
+            ],
+        );
     }
 
     #[tokio::test]
