@@ -543,6 +543,7 @@ registry! {
             }
         ),
         provide(|
+            Inject(post): Inject<post::Display<Messenger>>,
             Inject(audio_first),
             Inject(get_video),
             Inject(get_audio),
@@ -550,10 +551,11 @@ registry! {
             Inject(video): Inject<video::DownloadQuiet<Messenger>>,
             Inject(audio): Inject<auto::AudioFulfiller<Messenger>>,
             Inject(photo): Inject<auto::PhotoFulfiller<Messenger>>| async move {
-                Ok(auto::AutoQuiet::new(audio_first, get_video, get_audio, get_photo, video, audio, photo))
+                Ok(auto::AutoQuiet::new(post, audio_first, get_video, get_audio, get_photo, video, audio, photo))
             }
         ),
         provide(|
+            Inject(post): Inject<post::Display<Messenger>>,
             Inject(audio_first),
             Inject(get_video),
             Inject(get_audio),
@@ -561,7 +563,7 @@ registry! {
             Inject(video): Inject<video::Download<Messenger>>,
             Inject(audio): Inject<audio::Download<Messenger>>,
             Inject(photo): Inject<photo::Download<Messenger>>| async move {
-                Ok(auto::Auto::new(audio_first, get_video, get_audio, get_photo, video, audio, photo))
+                Ok(auto::Auto::new(post, audio_first, get_video, get_audio, get_photo, video, audio, photo))
             }
         ),
         provide(|
@@ -609,6 +611,7 @@ registry! {
             }
         ),
         provide(|
+            Inject(post): Inject<post::Display<Messenger>>,
             Inject(audio_first),
             Inject(get_video),
             Inject(get_audio),
@@ -616,7 +619,7 @@ registry! {
             Inject(video): Inject<chosen_inline::DownloadVideo<Messenger>>,
             Inject(audio): Inject<chosen_inline::DownloadAudio<Messenger>>,
             Inject(photo): Inject<chosen_inline::DownloadPhoto<Messenger>>| async move {
-                Ok(chosen_inline::DownloadAuto::new(audio_first, get_video, get_audio, get_photo, video, audio, photo))
+                Ok(chosen_inline::DownloadAuto::new(post, audio_first, get_video, get_audio, get_photo, video, audio, photo))
             }
         ),
     ],

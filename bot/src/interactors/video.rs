@@ -11,7 +11,7 @@ use crate::{
     config::Config,
     entities::{language::Language, ChatConfig, Domains, MediaInPlaylist, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto::FulfillCtx, photo, ChatMediaDelivery, Interactor, SingleVideo},
+    interactors::{auto::FulfillCtx, photo, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -89,36 +89,11 @@ pub struct DownloadInput<'a> {
     pub video_preferences: VideoPreferences,
 }
 
-impl ChatMediaDelivery {
-    fn single(message: SentMessage, file_id: String, source_id: String, description: Option<String>) -> Self {
-        Self {
-            message,
-            single_video: Some(SingleVideo {
-                file_id,
-                source_id,
-                description,
-            }),
-        }
-    }
-
-    fn playlist(message: SentMessage, playlist: &[MediaInPlaylist], expected: usize) -> Self {
-        let single_video = match playlist {
-            [item] if expected == 1 && item.media_type == MediaType::Video => item.source_id.as_ref().map(|source_id| SingleVideo {
-                file_id: item.file_id.clone(),
-                source_id: source_id.clone(),
-                description: item.description.clone(),
-            }),
-            _ => None,
-        };
-        Self { message, single_video }
-    }
-}
-
 impl<Messenger> Interactor<DownloadInput<'_>> for &Download<Messenger>
 where
     Messenger: MessengerPort,
 {
-    type Output = Option<ChatMediaDelivery>;
+    type Output = Option<SentMessage>;
     type Err = HandlerError;
 
     #[instrument(skip_all, fields(message_id = input.message_id, url = input.url.as_str(), ?input.params))]
@@ -234,11 +209,7 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached {
-                file_id,
-                description,
-                source_id,
-            }) => {
+            Ok(SingleCached { file_id, description, .. }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -254,7 +225,7 @@ where
                         description: description.as_deref(),
                     })
                     .await
-                    .map(|message| sent_message = Some(ChatMediaDelivery::single(message, file_id, source_id, description)))
+                    .map(|message| sent_message = Some(message))
                 {
                     error!(err = %self.error_formatter.format(&err), "Send error");
                     let text = progress::send_error(&err, locale.as_str(), &self.error_formatter, false).render(Some(input.url), None);
@@ -304,7 +275,7 @@ where
                         {
                             Ok(uploaded) => {
                                 if let Some(message) = uploaded.message {
-                                    return Ok(Some(ChatMediaDelivery::from(message)));
+                                    return Ok(Some(message));
                                 }
                                 downloaded_playlist.push(MediaInPlaylist {
                                     source_id: None,
@@ -455,12 +426,7 @@ where
                     }
 
                     if let Some(message) = uploaded.message {
-                        return Ok(Some(ChatMediaDelivery::single(
-                            message,
-                            uploaded.remote_id.into(),
-                            media.id,
-                            media.description,
-                        )));
+                        return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
@@ -515,10 +481,7 @@ where
                 } else if playlist_len > 1 {
                     let _ = progress::delete(self.messenger.as_ref(), input.outcome, input.chat_id, progress_message_id).await;
                 }
-                sent_message = result
-                    .ok()
-                    .flatten()
-                    .map(|message| ChatMediaDelivery::playlist(message, &downloaded_playlist, playlist_len));
+                sent_message = result.ok().flatten();
             }
             Ok(Empty) => {
                 warn!("Empty playlist");
@@ -701,14 +664,10 @@ where
     Messenger: MessengerPort,
 {
     // Silent video download+send for an already-resolved result (shared with the auto path).
-    pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<ChatMediaDelivery> {
+    pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached {
-                file_id,
-                description,
-                source_id,
-            } => {
+            SingleCached { file_id, description, .. } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -724,18 +683,18 @@ where
                         description: description.as_deref(),
                     })
                     .await
-                    .map(|message| sent_message = Some(ChatMediaDelivery::single(message, file_id, source_id, description)))
+                    .map(|message| sent_message = Some(message))
                 {
                     error!(err = %self.error_formatter.format(&err), "Send error");
                 }
             }
-            Playlist { cached, uncached, skipped } => {
+            Playlist { cached, uncached, .. } => {
                 let single = UploadTarget::Reply {
                     chat_id: ctx.chat_id,
                     message_id: ctx.message_id,
                 };
                 let playlist_len = cached.len() + uncached.len();
-                let expected = playlist_len + skipped.len();
+
                 let target = send_media::upload::target(single, playlist_len, self.cfg.chat.receiver_chat_id);
                 let shared_caption = cached.iter().any(|item| item.media_type == MediaType::Photo)
                     || uncached.iter().any(|(media, formats)| media.photo_url(formats).is_some());
@@ -761,7 +720,7 @@ where
                         {
                             Ok(uploaded) => {
                                 if let Some(message) = uploaded.message {
-                                    return Some(ChatMediaDelivery::from(message));
+                                    return Some(message);
                                 }
                                 downloaded_playlist.push(MediaInPlaylist {
                                     source_id: None,
@@ -840,11 +799,7 @@ where
                     }
 
                     if let Some(message) = uploaded.message {
-                        return Some(if expected == 1 {
-                            ChatMediaDelivery::single(message, uploaded.remote_id.into(), media.id, media.description)
-                        } else {
-                            ChatMediaDelivery::from(message)
-                        });
+                        return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
@@ -871,9 +826,7 @@ where
                         caption: None,
                     })
                     .await
-                    .map(|message| {
-                        sent_message = message.map(|message| ChatMediaDelivery::playlist(message, &downloaded_playlist, expected))
-                    })
+                    .map(|message| sent_message = message)
                 {
                     error!(err = %self.error_formatter.format(&err), "Send error");
                 }

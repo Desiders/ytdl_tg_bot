@@ -55,7 +55,6 @@ use crate::{
 };
 
 const GET_INFO_TIMEOUT_SECS: u64 = 180;
-const GET_POST_TIMEOUT_SECS: u64 = 20;
 const DOWNLOAD_TIMEOUT_SECS: u64 = proto::MEDIA_EXECUTION_LIMIT_SECS;
 const DOWNLOAD_TASK_TIMEOUT_SECS: u64 = proto::MEDIA_EXECUTION_LIMIT_SECS;
 const AUDIO_EXT: &str = "m4a";
@@ -149,7 +148,7 @@ impl DownloaderService {
                 return Err(Status::invalid_argument("Post URL must use HTTP or HTTPS"));
             }
             let response = time::timeout(
-                Duration::from_secs(GET_INFO_TIMEOUT_SECS),
+                Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS),
                 self.get_post_info(&url, cookie.as_deref(), request.post_video_id.as_deref()),
             )
             .await
@@ -334,7 +333,7 @@ impl DownloaderService {
         } = gallery_dl::get_posts(
             url.as_str(),
             self.gallery_dl_cfg.as_ref(),
-            GET_POST_TIMEOUT_SECS,
+            proto::POST_INFO_TIMEOUT_SECS,
             cookie_path,
             video_id,
         )

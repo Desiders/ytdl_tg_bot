@@ -10,7 +10,7 @@ use url::Url;
 use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaInPlaylist, MediaOptions, Params, Range, Sections},
-    interactors::{photo, ChatMediaDelivery, Interactor, MediaDelivery},
+    interactors::{photo, post, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -19,7 +19,7 @@ use crate::{
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
             UncachedMedia,
         },
-        messenger::{MessengerPort, SentMessage, UploadTarget},
+        messenger::{EditTarget, MessengerPort, SentMessage, UploadTarget},
         send_media,
     },
     utils::ErrorFormatter,
@@ -27,19 +27,28 @@ use crate::{
 };
 
 pub enum AutoResult {
-    Sent(MediaDelivery),
-    SentSlideshow,
+    Handled,
     NoMedia,
-    Failed,
 }
 
-impl AutoResult {
-    fn from_delivery(delivery: Option<ChatMediaDelivery>, slideshow: bool) -> Self {
-        match delivery {
-            Some(_) if slideshow => Self::SentSlideshow,
-            Some(delivery) => Self::Sent(MediaDelivery::Chat(delivery)),
-            None => Self::Failed,
-        }
+async fn apply_caption(
+    display: &post::Display<impl MessengerPort>,
+    outcome: &ExecutionOutcome,
+    chat_id: i64,
+    message: Option<SentMessage>,
+    caption: Option<&str>,
+) {
+    if let Some((message, caption)) = message.zip(caption) {
+        display
+            .edit_caption(
+                outcome,
+                EditTarget::ChatMessage {
+                    chat_id,
+                    message_id: message.message_id,
+                },
+                caption,
+            )
+            .await;
     }
 }
 
@@ -361,6 +370,7 @@ where
 // Silent variant of `Auto`: the same video -> audio -> photo classification, but sends with no
 // progress message. Runs in the worker; used for group chats.
 pub struct AutoQuiet<Messenger> {
+    post: Arc<post::Display<Messenger>>,
     audio_first: Arc<AudioFirstConfig>,
     get_video: Arc<get_media::GetVideoByURL>,
     get_audio: Arc<get_media::GetAudioByURL>,
@@ -374,6 +384,7 @@ impl<Messenger> AutoQuiet<Messenger> {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
+        post: Arc<post::Display<Messenger>>,
         audio_first: Arc<AudioFirstConfig>,
         get_video: Arc<get_media::GetVideoByURL>,
         get_audio: Arc<get_media::GetAudioByURL>,
@@ -383,6 +394,7 @@ impl<Messenger> AutoQuiet<Messenger> {
         photo: Arc<PhotoFulfiller<Messenger>>,
     ) -> Self {
         Self {
+            post,
             audio_first,
             get_video,
             get_audio,
@@ -422,7 +434,7 @@ where
                 Ok(val) => val,
                 Err(err) => {
                     error!(%err, "Parse range error");
-                    return Ok(AutoResult::Failed);
+                    return Ok(AutoResult::Handled);
                 }
             },
             None => Range::default(),
@@ -432,7 +444,7 @@ where
                 Ok(val) => val,
                 Err(err) => {
                     error!(%err, "Parse sections error");
-                    return Ok(AutoResult::Failed);
+                    return Ok(AutoResult::Handled);
                 }
             }),
             None => None,
@@ -442,6 +454,7 @@ where
             None => Language::default(),
         };
         let overwrite_cache = input.params.get_bool("overwrite");
+        let allow_mixed_album = !input.params.0.contains_key("items") && !input.params.0.contains_key("crop");
 
         let ctx = FulfillCtx {
             chat_id: input.chat_id,
@@ -470,21 +483,35 @@ where
             overwrite_cache,
             input.video_preferences,
             is_audio_first(&self.audio_first, input.url),
-            !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
+            allow_mixed_album,
         )
         .await;
 
-        let Some(result) = result else {
+        let Some(mut result) = result else {
             debug!("Auto found no downloadable media");
             return Ok(AutoResult::NoMedia);
         };
-        let slideshow = is_slideshow(&result);
-        let delivery = match media_type {
+        let caption = self
+            .post
+            .prepare_media(
+                post::MetadataInput {
+                    outcome: input.outcome,
+                    url: input.url,
+                    audio_language: input.params.0.get("lang").map(String::as_str),
+                    link_label: input.link_is_visible.then_some(input.link_label),
+                },
+                &mut result,
+                media_type == MediaType::Video && allow_mixed_album && input.media_options.start_timestamp.is_none(),
+            )
+            .await;
+
+        let message = match media_type {
             MediaType::Video => self.video.fulfill(result, &ctx).await,
-            MediaType::Audio => self.audio.fulfill(result, &ctx).await.map(ChatMediaDelivery::from),
-            MediaType::Photo => self.photo.fulfill(result, &ctx).await.map(ChatMediaDelivery::from),
+            MediaType::Audio => self.audio.fulfill(result, &ctx).await,
+            MediaType::Photo => self.photo.fulfill(result, &ctx).await,
         };
-        Ok(AutoResult::from_delivery(delivery, slideshow))
+        apply_caption(&self.post, input.outcome, input.chat_id, message, caption.as_deref()).await;
+        Ok(AutoResult::Handled)
     }
 }
 
@@ -624,6 +651,7 @@ fn has_audio_stream(uncached: &[UncachedMedia]) -> bool {
 // Default bare-link download: classify the link (video -> audio -> photo), then run that type's
 // downloader with its progress message. Runs in the worker; used for private chats.
 pub struct Auto<Messenger> {
+    post: Arc<post::Display<Messenger>>,
     audio_first: Arc<AudioFirstConfig>,
     get_video: Arc<get_media::GetVideoByURL>,
     get_audio: Arc<get_media::GetAudioByURL>,
@@ -637,6 +665,7 @@ impl<Messenger> Auto<Messenger> {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
+        post: Arc<post::Display<Messenger>>,
         audio_first: Arc<AudioFirstConfig>,
         get_video: Arc<get_media::GetVideoByURL>,
         get_audio: Arc<get_media::GetAudioByURL>,
@@ -646,6 +675,7 @@ impl<Messenger> Auto<Messenger> {
         photo: Arc<super::photo::Download<Messenger>>,
     ) -> Self {
         Self {
+            post,
             audio_first,
             get_video,
             get_audio,
@@ -695,6 +725,7 @@ where
             .and_then(|raw| Language::from_str(raw).ok())
             .unwrap_or_default();
         let overwrite_cache = input.params.get_bool("overwrite");
+        let allow_mixed_album = !input.params.0.contains_key("items") && !input.params.0.contains_key("crop");
 
         let (media_type, prefetched) = classify(
             input.outcome,
@@ -708,17 +739,33 @@ where
             overwrite_cache,
             input.video_preferences,
             is_audio_first(&self.audio_first, input.url),
-            !input.params.0.contains_key("items") && !input.params.0.contains_key("crop"),
+            allow_mixed_album,
         )
         .await;
 
-        let Some(result) = &prefetched else {
+        let Some(mut result) = prefetched else {
             return Ok(AutoResult::NoMedia);
         };
-        let slideshow = is_slideshow(result);
+        let link = input
+            .link_is_visible
+            .then(|| rust_i18n::t!("download.link", locale = input.chat_cfg.locale().as_str()));
+        let caption = self
+            .post
+            .prepare_media(
+                post::MetadataInput {
+                    outcome: input.outcome,
+                    url: input.url,
+                    audio_language: input.params.0.get("lang").map(String::as_str),
+                    link_label: link.as_deref(),
+                },
+                &mut result,
+                media_type == MediaType::Video && allow_mixed_album && input.media_options.start_timestamp.is_none(),
+            )
+            .await;
+        let prefetched = Some(result);
 
         // Keep the large download futures off the worker stack in unoptimized builds.
-        let delivery = match media_type {
+        let message = match media_type {
             MediaType::Video => {
                 Box::pin(self.video.execute(super::video::DownloadInput {
                     current_message: input.current_message,
@@ -738,39 +785,42 @@ where
                 }))
                 .await?
             }
-            MediaType::Audio => Box::pin(self.audio.execute(super::audio::DownloadInput {
-                current_message: input.current_message,
-                message_id: input.message_id,
-                chat_id: input.chat_id,
-                params: input.params,
-                url: input.url,
-                chat_cfg: input.chat_cfg,
-                link_is_visible: input.link_is_visible,
-                media_options: input.media_options,
-                outcome: input.outcome,
-                progress_message_id: None,
-                base_text: None,
-                prefetched,
-                selected_media: None,
-            }))
-            .await?
-            .map(ChatMediaDelivery::from),
-            MediaType::Photo => Box::pin(self.photo.execute(super::photo::DownloadInput {
-                current_message: input.current_message,
-                message_id: input.message_id,
-                chat_id: input.chat_id,
-                params: input.params,
-                url: input.url,
-                chat_cfg: input.chat_cfg,
-                link_is_visible: input.link_is_visible,
-                media_options: input.media_options,
-                outcome: input.outcome,
-                prefetched,
-            }))
-            .await?
-            .map(ChatMediaDelivery::from),
+            MediaType::Audio => {
+                Box::pin(self.audio.execute(super::audio::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    media_options: input.media_options,
+                    outcome: input.outcome,
+                    progress_message_id: None,
+                    base_text: None,
+                    prefetched,
+                    selected_media: None,
+                }))
+                .await?
+            }
+            MediaType::Photo => {
+                Box::pin(self.photo.execute(super::photo::DownloadInput {
+                    current_message: input.current_message,
+                    message_id: input.message_id,
+                    chat_id: input.chat_id,
+                    params: input.params,
+                    url: input.url,
+                    chat_cfg: input.chat_cfg,
+                    link_is_visible: input.link_is_visible,
+                    media_options: input.media_options,
+                    outcome: input.outcome,
+                    prefetched,
+                }))
+                .await?
+            }
         };
-        Ok(AutoResult::from_delivery(delivery, slideshow))
+        apply_caption(&self.post, input.outcome, input.chat_id, message, caption.as_deref()).await;
+        Ok(AutoResult::Handled)
     }
 }
 

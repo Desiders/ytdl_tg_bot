@@ -8,6 +8,9 @@
 pub const MAX_MEDIA_GROUP: usize = 10;
 pub const PHOTO_FORMAT_ID: &str = "photo";
 
+/// Total budget for native post metadata before automatic media delivery.
+pub const POST_INFO_TIMEOUT_SECS: u64 = 4;
+
 /// Hard total budget for one admitted media execution, including streaming.
 pub const MEDIA_EXECUTION_LIMIT_SECS: u64 = 360;
 /// Generated slideshows already carry the post text from the photo extractor.

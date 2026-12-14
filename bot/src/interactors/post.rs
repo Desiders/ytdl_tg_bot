@@ -7,23 +7,23 @@ use telers::{
     errors::HandlerError,
     utils::text::{html_expandable_blockquote, html_quote, html_text_link},
 };
-use tracing::{debug, error, instrument, warn};
+use tracing::{debug, error, instrument};
 use url::Url;
 
 use crate::{
     entities::{DownloadJob, JobTarget, MediaInPlaylist},
     handlers_utils::progress,
-    interactors::{Interactor, MediaDelivery, SingleVideo},
+    interactors::{auto::is_slideshow, Interactor},
     services::{
+        get_media::GetMediaByURLKind::{self, Playlist, SingleCached},
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, TextFormat},
         node_router::{get_media_info, NodeRouter},
-        send_media::id::{SendPlaylist, SendPlaylistInput},
     },
     utils::{truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
-const POST_INFO_TIMEOUT: Duration = Duration::from_secs(30);
+const POST_INFO_TIMEOUT: Duration = Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS);
 
 pub struct Display<Messenger> {
     node_router: Arc<NodeRouter>,
@@ -34,24 +34,13 @@ pub struct Display<Messenger> {
 pub struct DisplayInput<'a> {
     pub outcome: &'a ExecutionOutcome,
     pub job: &'a DownloadJob,
-    pub media: Option<&'a MediaDelivery>,
 }
 
-impl DisplayInput<'_> {
-    fn replacement_video(&self) -> Option<&SingleVideo> {
-        let Some(MediaDelivery::Chat(delivery)) = self.media else {
-            return None;
-        };
-        let job = self.job;
-        if !matches!(job.target, JobTarget::Command { .. })
-            || job.params.0.contains_key("items")
-            || job.params.0.contains_key("crop")
-            || job.media_options.start_timestamp.is_some()
-        {
-            return None;
-        }
-        delivery.single_video.as_ref()
-    }
+pub struct MetadataInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub url: &'a Url,
+    pub audio_language: Option<&'a str>,
+    pub link_label: Option<&'a str>,
 }
 
 impl<Messenger> Display<Messenger> {
@@ -76,57 +65,59 @@ where
     async fn execute(self, input: DisplayInput<'_>) -> Result<Self::Output, Self::Err> {
         let job = input.job;
         let Some(url) = job.url.as_ref() else { return Ok(false) };
-        let has_media = input.media.is_some();
-        // TikTok video and slideshow metadata already include the caption.
-        if has_media
-            && url
-                .domain()
-                .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
-        {
-            return Ok(false);
-        }
-
-        let video = input.replacement_video();
-        let Some(response) = self.fetch_metadata(&input, url, video).await else {
-            return Ok(false);
-        };
         let link = job
             .link_is_visible
             .then(|| t!("download.link", locale = job.chat_cfg.locale().as_str()));
-        let text = response
-            .posts
-            .iter()
-            .any(|post| !post.text.trim().is_empty())
-            .then(|| render(&response.posts, url, has_media, link.as_deref()));
-
-        if let Some((video, album)) = video.zip(response.post_album) {
-            if self.replace_video(&input, video, album, text.as_deref(), link.as_deref()).await {
-                return Ok(true);
-            }
-        }
-
-        let Some(text) = text else { return Ok(false) };
-        if let Some(media) = input.media {
-            return Ok(self.edit_caption(&input, media, &text).await);
-        }
+        let metadata = MetadataInput {
+            outcome: input.outcome,
+            url,
+            audio_language: job.params.0.get("lang").map(String::as_str),
+            link_label: link.as_deref(),
+        };
+        let Some(response) = self.fetch_metadata(&metadata, None).await else {
+            return Ok(false);
+        };
+        let Some(text) = post_text(&response.posts, &metadata, false) else {
+            return Ok(false);
+        };
         self.deliver_post_text(&input, url, &text).await?;
         Ok(true)
     }
 }
 
 impl<Messenger: MessengerPort> Display<Messenger> {
-    async fn fetch_metadata(&self, input: &DisplayInput<'_>, url: &Url, video: Option<&SingleVideo>) -> Option<MediaInfoResponse> {
+    pub async fn prepare_media(&self, input: MetadataInput<'_>, media: &mut GetMediaByURLKind, allow_album: bool) -> Option<String> {
+        // These media already carry the post caption.
+        if is_slideshow(media)
+            || input
+                .url
+                .domain()
+                .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
+        {
+            return None;
+        }
+        let video_id = if allow_album { single_video_id(media) } else { None };
+        let response = self.fetch_metadata(&input, video_id).await?;
+        if video_id.is_some() {
+            if let Some(album) = response.post_album {
+                add_album_photos(media, album, input.url);
+            }
+        }
+        post_text(&response.posts, &input, true)
+    }
+
+    async fn fetch_metadata(&self, input: &MetadataInput<'_>, video_id: Option<&str>) -> Option<MediaInfoResponse> {
         let request = MediaInfoRequest {
-            url: url.to_string(),
-            audio_language: input.job.params.0.get("lang").cloned().unwrap_or_default(),
+            url: input.url.to_string(),
+            audio_language: input.audio_language.unwrap_or_default().to_owned(),
             media_type: "post".to_owned(),
             max_file_size: self.node_router.max_file_size(),
-            post_video_id: video.map(|video| video.source_id.clone()),
+            post_video_id: video_id.map(ToOwned::to_owned),
             ..Default::default()
         };
         match tokio::time::timeout(
             POST_INFO_TIMEOUT,
-            get_media_info(&self.node_router, input.outcome, url.domain(), request),
+            get_media_info(&self.node_router, input.outcome, input.url.domain(), request),
         )
         .await
         {
@@ -142,19 +133,11 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         }
     }
 
-    async fn edit_caption(&self, input: &DisplayInput<'_>, media: &MediaDelivery, text: &str) -> bool {
-        let target = match (&input.job.target, media) {
-            (JobTarget::Command { chat_id, .. }, MediaDelivery::Chat(delivery)) => EditTarget::ChatMessage {
-                chat_id: *chat_id,
-                message_id: delivery.message.message_id,
-            },
-            (JobTarget::Inline { inline_message_id, .. }, MediaDelivery::Inline) => EditTarget::InlineMessage { inline_message_id },
-            _ => return false,
-        };
+    pub async fn edit_caption(&self, outcome: &ExecutionOutcome, target: EditTarget<'_>, text: &str) {
         if let Err(err) = self
             .messenger
             .edit_caption(EditCaptionRequest {
-                outcome: Some(input.outcome),
+                outcome: Some(outcome),
                 target,
                 text,
                 format: Some(TextFormat::Html),
@@ -164,7 +147,6 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         {
             error!(err = %self.error_formatter.format(&err), "Display post text error");
         }
-        true
     }
 
     async fn deliver_post_text(&self, input: &DisplayInput<'_>, url: &Url, text: &str) -> Result<(), HandlerError> {
@@ -222,83 +204,93 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         // A known post delivery failure must not fall back to media extraction.
         Err(HandlerError::from_display(formatted))
     }
+}
 
-    async fn replace_video(
-        &self,
-        input: &DisplayInput<'_>,
-        video: &SingleVideo,
-        album: PostAlbum,
-        caption: Option<&str>,
-        link_label: Option<&str>,
-    ) -> bool {
-        let job = input.job;
-        let (JobTarget::Command { chat_id, message_id }, Some(MediaDelivery::Chat(delivery))) = (&job.target, input.media) else {
-            return false;
-        };
-        let Some(mut items) = replacement_items(album, video) else {
-            return false;
-        };
-        if caption.is_none() {
-            items[0].description.clone_from(&video.description);
-            items[0].webpage_url.clone_from(&job.url);
-        }
-        let sent = SendPlaylist::new(Arc::clone(&self.messenger))
-            .execute(SendPlaylistInput {
-                outcome: input.outcome,
-                media_options: job.media_options,
-                shared_caption: true,
-                chat_id: *chat_id,
-                reply_to_message_id: Some(*message_id),
-                edit_message_id: None,
-                playlist: &items,
-                link_label: link_label.filter(|_| caption.is_none()),
-                caption,
-            })
-            .await;
-        match sent {
-            Ok(Some(_)) => {}
-            Ok(None) => return false,
-            Err(err) => {
-                warn!(%err, "Replacement album was not confirmed");
-                return false;
-            }
-        }
-
-        if let Err(err) = progress::delete(self.messenger.as_ref(), input.outcome, *chat_id, delivery.message.message_id).await {
-            warn!(%err, "Delete original video after album delivery failed");
-        }
-        true
+fn single_video_id(media: &GetMediaByURLKind) -> Option<&str> {
+    match media {
+        SingleCached { source_id, .. } => Some(source_id),
+        Playlist { cached, uncached, skipped } if skipped.is_empty() => match (cached.as_slice(), uncached.as_slice()) {
+            ([item], []) if item.media_type == MediaType::Video => item.source_id.as_deref(),
+            ([], [(media, formats)]) if media.photo_url(formats).is_none() => Some(&media.id),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
-fn replacement_items(album: PostAlbum, video: &SingleVideo) -> Option<Vec<MediaInPlaylist>> {
-    let video_index = usize::try_from(album.video_index).ok()?;
-    let item_count = album.photo_urls.len() + 1;
-    if !(2..=proto::MAX_MEDIA_GROUP).contains(&item_count) || video_index >= item_count {
-        return None;
+fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) {
+    let count = album.photo_urls.len() + 1;
+    let Ok(video) = usize::try_from(album.video_index) else { return };
+    if !(2..=proto::MAX_MEDIA_GROUP).contains(&count) || video >= count {
+        return;
     }
-    let mut photos = album.photo_urls.into_iter();
-    (0..item_count)
-        .map(|index| {
-            let (media_type, file_id) = if index == video_index {
-                (MediaType::Video, video.file_id.clone())
-            } else {
-                let photo = photos.next()?;
-                if !Url::parse(&photo).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
-                    return None;
-                }
-                (MediaType::Photo, photo)
-            };
+    let Ok(video_position) = i16::try_from(video + 1) else { return };
+    let photos = album
+        .photo_urls
+        .into_iter()
+        .zip((1..=count).filter(|position| *position != video + 1))
+        .map(|(photo, position)| {
+            if !Url::parse(&photo).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+                return None;
+            }
             Some(MediaInPlaylist {
-                media_type,
-                file_id,
+                media_type: MediaType::Photo,
                 source_id: None,
+                file_id: photo,
                 description: None,
-                playlist_index: i16::try_from(index + 1).ok()?,
-                webpage_url: None,
+                playlist_index: i16::try_from(position).ok()?,
+                webpage_url: Some(url.clone()),
             })
         })
-        .collect()
+        .collect::<Option<Vec<_>>>();
+    let Some(mut photos) = photos else { return };
+
+    // The existing group sender accepts photo URLs alongside cached or freshly uploaded videos.
+    match media {
+        SingleCached {
+            file_id,
+            description,
+            source_id,
+        } => {
+            photos[0].description.clone_from(description);
+            photos.push(MediaInPlaylist {
+                media_type: MediaType::Video,
+                source_id: Some(std::mem::take(source_id)),
+                file_id: std::mem::take(file_id),
+                description: description.take(),
+                playlist_index: video_position,
+                webpage_url: Some(url.clone()),
+            });
+            *media = Playlist {
+                cached: photos,
+                uncached: Vec::new(),
+                skipped: Vec::new(),
+            };
+        }
+        Playlist { cached, uncached, skipped } if skipped.is_empty() => {
+            let description = match (cached.as_mut_slice(), uncached.as_mut_slice()) {
+                ([video], []) if video.media_type == MediaType::Video => {
+                    video.playlist_index = video_position;
+                    &video.description
+                }
+                ([], [(video, formats)]) if video.photo_url(formats).is_none() => {
+                    video.playlist_index = video_position;
+                    &video.description
+                }
+                _ => return,
+            };
+            photos[0].description.clone_from(description);
+            cached.extend(photos);
+        }
+        _ => {}
+    }
+}
+
+fn post_text(posts: &[PostEntry], input: &MetadataInput<'_>, has_media: bool) -> Option<String> {
+    posts
+        .iter()
+        .any(|post| !post.text.trim().is_empty())
+        .then(|| render(posts, input.url, has_media, input.link_label))
 }
 
 fn author_label(post: &PostEntry) -> String {

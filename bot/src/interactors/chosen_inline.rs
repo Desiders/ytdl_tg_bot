@@ -10,7 +10,7 @@ use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto, Interactor, MediaDelivery},
+    interactors::{auto, post, Interactor},
     services::{
         download::media,
         downloaded_media,
@@ -1012,6 +1012,7 @@ pub(crate) fn resolve_url(url: Option<&Url>, result_id: &str) -> Url {
 
 // Inline auto: classify the link (video -> audio -> photo), then run that type's inline downloader.
 pub struct DownloadAuto<Messenger> {
+    post: Arc<post::Display<Messenger>>,
     audio_first: Arc<AudioFirstConfig>,
     get_video: Arc<get_media::GetVideoByURL>,
     get_audio: Arc<get_media::GetAudioByURL>,
@@ -1025,6 +1026,7 @@ impl<Messenger> DownloadAuto<Messenger> {
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
+        post: Arc<post::Display<Messenger>>,
         audio_first: Arc<AudioFirstConfig>,
         get_video: Arc<get_media::GetVideoByURL>,
         get_audio: Arc<get_media::GetAudioByURL>,
@@ -1034,6 +1036,7 @@ impl<Messenger> DownloadAuto<Messenger> {
         photo: Arc<DownloadPhoto<Messenger>>,
     ) -> Self {
         Self {
+            post,
             audio_first,
             get_video,
             get_audio,
@@ -1088,23 +1091,44 @@ where
         )
         .await;
 
-        let Some(result) = &prefetched else {
+        let Some(mut result) = prefetched else {
             return Ok(auto::AutoResult::NoMedia);
         };
-        let slideshow = auto::is_slideshow(result);
-
-        let input = DownloadInput { prefetched, ..input };
+        let link = input
+            .link_is_visible
+            .then(|| t!("download.link", locale = input.chat_cfg.locale().as_str()));
+        let caption = if let Some(url) = input.url {
+            self.post
+                .prepare_media(
+                    post::MetadataInput {
+                        outcome: input.outcome,
+                        url,
+                        audio_language: input.params.0.get("lang").map(String::as_str),
+                        link_label: link.as_deref(),
+                    },
+                    &mut result,
+                    false,
+                )
+                .await
+        } else {
+            None
+        };
+        let input = DownloadInput {
+            prefetched: Some(result),
+            ..input
+        };
+        let outcome = input.outcome;
+        let inline_message_id = input.inline_message_id;
         let sent = match media_type {
             MediaType::Video => self.video.execute(input).await?,
             MediaType::Audio => self.audio.execute(input).await?,
             MediaType::Photo => self.photo.execute(input).await?,
         };
-        Ok(if !sent {
-            auto::AutoResult::Failed
-        } else if slideshow {
-            auto::AutoResult::SentSlideshow
-        } else {
-            auto::AutoResult::Sent(MediaDelivery::Inline)
-        })
+        if let Some(caption) = caption.filter(|_| sent) {
+            self.post
+                .edit_caption(outcome, EditTarget::InlineMessage { inline_message_id }, &caption)
+                .await;
+        }
+        Ok(auto::AutoResult::Handled)
     }
 }
