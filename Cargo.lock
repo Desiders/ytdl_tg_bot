@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "bot"
-version = "5.12.0"
+version = "5.12.1"
 dependencies = [
  "async-trait",
  "backoff",
@@ -1386,7 +1386,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "downloader"
-version = "1.8.0"
+version = "1.8.1"
 dependencies = [
  "backoff",
  "bytes",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
