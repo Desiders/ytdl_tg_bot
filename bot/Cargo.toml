@@ -32,7 +32,7 @@ tempfile = { version = "3.9", default-features = false }
 thiserror = { version = "2.0", default-features = false }
 time = { version = ">=0.3, <0.3.48", features = ["serde-human-readable"], default-features = false }
 tokio = { version = "1.36", features = ["rt-multi-thread", "process", "sync"], default-features = false }
-tokio-util = { version = "0.7", default-features = false }
+tokio-util = { version = "0.7", features = ["rt"], default-features = false }
 toml = { version = "1.0.6", features = ["parse", "serde"], default-features = false }
 tonic = { version = "0.14", features = ["transport", "tls-aws-lc"], default-features = false }
 tracing = { version = "0.1", default-features = false }

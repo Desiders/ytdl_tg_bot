@@ -10,7 +10,7 @@ use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaOptions, Params, Range, Sections},
     handlers_utils::progress,
-    interactors::{auto, Interactor},
+    interactors::{auto, Interactor, MediaDelivery},
     services::{
         download::media,
         downloaded_media,
@@ -245,7 +245,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -543,7 +543,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -811,7 +811,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached(file_id, description)) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -1104,7 +1104,7 @@ where
         } else if slideshow {
             auto::AutoResult::SentSlideshow
         } else {
-            auto::AutoResult::SentInline
+            auto::AutoResult::Sent(MediaDelivery::Inline)
         })
     }
 }

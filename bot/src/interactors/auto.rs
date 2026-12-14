@@ -10,7 +10,7 @@ use url::Url;
 use crate::{
     config::{AudioFirstConfig, Config},
     entities::{language::Language, ChatConfig, MediaInPlaylist, MediaOptions, Params, Range, Sections},
-    interactors::{photo, Interactor},
+    interactors::{photo, ChatMediaDelivery, Interactor, MediaDelivery},
     services::{
         download::media,
         downloaded_media,
@@ -27,11 +27,20 @@ use crate::{
 };
 
 pub enum AutoResult {
-    Sent(SentMessage),
-    SentInline,
+    Sent(MediaDelivery),
     SentSlideshow,
     NoMedia,
     Failed,
+}
+
+impl AutoResult {
+    fn from_delivery(delivery: Option<ChatMediaDelivery>, slideshow: bool) -> Self {
+        match delivery {
+            Some(_) if slideshow => Self::SentSlideshow,
+            Some(delivery) => Self::Sent(MediaDelivery::Chat(delivery)),
+            None => Self::Failed,
+        }
+    }
 }
 
 // Download context shared by the silent fulfillers, parsed once from the message params.
@@ -90,7 +99,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id, description) => {
+            SingleCached { file_id, description, .. } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -179,6 +188,7 @@ where
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Audio,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
@@ -251,7 +261,7 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached(file_id, description) => {
+            SingleCached { file_id, description, .. } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -313,6 +323,7 @@ where
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Photo,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
@@ -468,17 +479,12 @@ where
             return Ok(AutoResult::NoMedia);
         };
         let slideshow = is_slideshow(&result);
-        let sent_message = match media_type {
+        let delivery = match media_type {
             MediaType::Video => self.video.fulfill(result, &ctx).await,
-            MediaType::Audio => self.audio.fulfill(result, &ctx).await,
-            MediaType::Photo => self.photo.fulfill(result, &ctx).await,
+            MediaType::Audio => self.audio.fulfill(result, &ctx).await.map(ChatMediaDelivery::from),
+            MediaType::Photo => self.photo.fulfill(result, &ctx).await.map(ChatMediaDelivery::from),
         };
-
-        Ok(match sent_message {
-            Some(_) if slideshow => AutoResult::SentSlideshow,
-            Some(message) => AutoResult::Sent(message),
-            None => AutoResult::Failed,
-        })
+        Ok(AutoResult::from_delivery(delivery, slideshow))
     }
 }
 
@@ -533,7 +539,7 @@ pub(crate) async fn classify(
 async fn probe_video(get_video: &get_media::GetVideoByURL, input: get_media::GetMediaByURLInput<'_>) -> Option<GetMediaByURLKind> {
     let result = get_video.execute(input).await.ok()?;
     match &result {
-        SingleCached(..) => Some(result),
+        SingleCached { .. } => Some(result),
         Playlist { cached, uncached, .. } if has_video_stream(cached, uncached) => Some(result),
         _ => None,
     }
@@ -712,7 +718,7 @@ where
         let slideshow = is_slideshow(result);
 
         // Keep the large download futures off the worker stack in unoptimized builds.
-        let sent_message = match media_type {
+        let delivery = match media_type {
             MediaType::Video => {
                 Box::pin(self.video.execute(super::video::DownloadInput {
                     current_message: input.current_message,
@@ -730,47 +736,41 @@ where
                     progress_message_id: None,
                     video_preferences: input.video_preferences,
                 }))
-                .await
+                .await?
             }
-            MediaType::Audio => {
-                Box::pin(self.audio.execute(super::audio::DownloadInput {
-                    current_message: input.current_message,
-                    message_id: input.message_id,
-                    chat_id: input.chat_id,
-                    params: input.params,
-                    url: input.url,
-                    chat_cfg: input.chat_cfg,
-                    link_is_visible: input.link_is_visible,
-                    media_options: input.media_options,
-                    outcome: input.outcome,
-                    progress_message_id: None,
-                    base_text: None,
-                    prefetched,
-                    selected_media: None,
-                }))
-                .await
-            }
-            MediaType::Photo => {
-                Box::pin(self.photo.execute(super::photo::DownloadInput {
-                    current_message: input.current_message,
-                    message_id: input.message_id,
-                    chat_id: input.chat_id,
-                    params: input.params,
-                    url: input.url,
-                    chat_cfg: input.chat_cfg,
-                    link_is_visible: input.link_is_visible,
-                    media_options: input.media_options,
-                    outcome: input.outcome,
-                    prefetched,
-                }))
-                .await
-            }
-        }?;
-        Ok(match sent_message {
-            Some(_) if slideshow => AutoResult::SentSlideshow,
-            Some(message) => AutoResult::Sent(message),
-            None => AutoResult::Failed,
-        })
+            MediaType::Audio => Box::pin(self.audio.execute(super::audio::DownloadInput {
+                current_message: input.current_message,
+                message_id: input.message_id,
+                chat_id: input.chat_id,
+                params: input.params,
+                url: input.url,
+                chat_cfg: input.chat_cfg,
+                link_is_visible: input.link_is_visible,
+                media_options: input.media_options,
+                outcome: input.outcome,
+                progress_message_id: None,
+                base_text: None,
+                prefetched,
+                selected_media: None,
+            }))
+            .await?
+            .map(ChatMediaDelivery::from),
+            MediaType::Photo => Box::pin(self.photo.execute(super::photo::DownloadInput {
+                current_message: input.current_message,
+                message_id: input.message_id,
+                chat_id: input.chat_id,
+                params: input.params,
+                url: input.url,
+                chat_cfg: input.chat_cfg,
+                link_is_visible: input.link_is_visible,
+                media_options: input.media_options,
+                outcome: input.outcome,
+                prefetched,
+            }))
+            .await?
+            .map(ChatMediaDelivery::from),
+        };
+        Ok(AutoResult::from_delivery(delivery, slideshow))
     }
 }
 

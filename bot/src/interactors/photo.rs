@@ -154,7 +154,7 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached(file_id, description)) => {
+            Ok(SingleCached { file_id, description, .. }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -250,6 +250,7 @@ where
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
+                        source_id: None,
                         media_type: MediaType::Photo,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),

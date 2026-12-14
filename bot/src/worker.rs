@@ -20,7 +20,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::Instant,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ use crate::{
     config::{DomainsWithReactionsConfig, PROGRESS_REFRESH_INTERVAL_SECS},
     entities::{DownloadJob, JobTarget},
     handlers_utils::progress,
-    interactors::{audio, auto, chosen_inline, format, menu::Fsm, photo, post, video, Interactor as _},
+    interactors::{audio, auto, chosen_inline, format, menu::Fsm, photo, post, video, Interactor as _, MediaDelivery},
     services::{
         download::media::DownloadMediaErrorKind,
         messenger::{telegram::TelegramMessenger, MessengerError},
@@ -51,18 +51,75 @@ enum JobError {
     MissingUrl,
 }
 
-/// Starts one consumer. Its `JoinSet` owns every execution, including during shutdown.
+#[derive(Clone)]
+struct PostTasks {
+    tracker: TaskTracker,
+    shutdown: CancellationToken,
+}
+
+struct PostUpdate {
+    display: Arc<post::Display<TelegramMessenger>>,
+    media: MediaDelivery,
+}
+
+impl PostUpdate {
+    async fn execute(self, job: DownloadJob) -> Result<bool, HandlerError> {
+        let outcome = ExecutionOutcome::default();
+        self.display
+            .execute(post::DisplayInput {
+                outcome: &outcome,
+                job: &job,
+                media: Some(&self.media),
+            })
+            .await
+    }
+}
+
+impl PostTasks {
+    fn spawn(&self, update: impl Future<Output = Result<bool, HandlerError>> + Send + 'static) {
+        let shutdown = self.shutdown.clone();
+        self.tracker.spawn(async move {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => {}
+                result = update => {
+                    if let Err(err) = result {
+                        warn!(%err, "Post enrichment failed");
+                    }
+                }
+            }
+        });
+    }
+
+    async fn stop(self) {
+        self.shutdown.cancel();
+        self.tracker.close();
+        self.tracker.wait().await;
+    }
+}
+
+/// Starts one consumer, with separate ownership for optional updates to delivered posts.
 pub async fn spawn_dispatcher(container: Container, shutdown: CancellationToken) -> JoinHandle<()> {
     let queue = container.get::<RedisJobQueue>().await.unwrap();
     let router = container.get::<NodeRouter>().await.unwrap();
     queue.ensure_group().await.unwrap();
     let read_conn = container.get_transient::<ConnectionManager>().await.unwrap();
     let capacity = router.subscribe_capacity();
-    tokio::spawn(dispatch(queue.clone(), read_conn, capacity, shutdown, move |queued, consumer| {
-        let container = container.clone();
-        let queue = queue.clone();
-        async move { process(container, &queue, &consumer, queued).await }
-    }))
+    let post_tasks = PostTasks {
+        tracker: TaskTracker::new(),
+        shutdown: shutdown.child_token(),
+    };
+    tokio::spawn(async move {
+        let job_post_tasks = post_tasks.clone();
+        dispatch(queue.clone(), read_conn, capacity, shutdown, move |queued, consumer| {
+            let container = container.clone();
+            let queue = queue.clone();
+            let post_tasks = job_post_tasks.clone();
+            async move { process(container, &queue, &consumer, queued, &post_tasks).await }
+        })
+        .await;
+        post_tasks.stop().await;
+    })
 }
 
 async fn dispatch<F, Fut>(
@@ -152,14 +209,14 @@ async fn drain(tasks: &mut JoinSet<()>, grace: Duration) {
 }
 
 #[instrument(skip_all, fields(job_id = %queued.job.job_id, entry_id = queued.entry_id))]
-async fn process(container: Container, queue: &RedisJobQueue, consumer: &str, queued: QueuedJob) {
+async fn process(container: Container, queue: &RedisJobQueue, consumer: &str, queued: QueuedJob, post_tasks: &PostTasks) {
     let outcome = ExecutionOutcome::default();
     let initial_message = match queued.job.target {
         JobTarget::Command { chat_id, .. } => queued.job.progress_message_id.map(|id| (chat_id, id)),
         JobTarget::Inline { .. } => None,
     };
     let (current_message, message) = watch::channel(initial_message);
-    let running = process_inner(container.clone(), queue, consumer, &queued, &outcome, &current_message);
+    let running = process_inner(container.clone(), queue, consumer, &queued, &outcome, &current_message, post_tasks);
     if !run_with_queue_liveness(running, queue, consumer, &queued.entry_id, &outcome, PROGRESS_REFRESH_INTERVAL).await {
         warn!("Job lost queue liveness; stopping execution");
         let notification = tokio::time::timeout(Duration::from_secs(30), async {
@@ -246,6 +303,7 @@ async fn process_inner(
     queued: &QueuedJob,
     outcome: &ExecutionOutcome,
     current_message: &watch::Sender<Option<(i64, i64)>>,
+    post_tasks: &PostTasks,
 ) {
     match queue.is_done(queued.job.job_id).await {
         Ok(true) => {
@@ -264,7 +322,15 @@ async fn process_inner(
     let result = AssertUnwindSafe(run_job(container, &queued.job, outcome, current_message))
         .catch_unwind()
         .await;
-    finish(queue, consumer, queued, result, outcome).await;
+    let (result, update) = match result {
+        Ok(Ok(update)) => (Ok(Ok(())), update),
+        Ok(Err(err)) => (Ok(Err(err)), None),
+        Err(panic) => (Err(panic), None),
+    };
+    let acknowledged = finish(queue, consumer, queued, result, outcome).await;
+    if let (true, Some(update)) = (acknowledged, update) {
+        post_tasks.spawn(update.execute(queued.job.clone()));
+    }
 }
 
 async fn finish(
@@ -273,7 +339,7 @@ async fn finish(
     queued: &QueuedJob,
     result: std::thread::Result<Result<(), JobError>>,
     outcome: &ExecutionOutcome,
-) {
+) -> bool {
     if outcome.is_uncertain() {
         warn!("Remote execution outcome is uncertain; finishing without automatic re-execution");
     }
@@ -285,13 +351,17 @@ async fn finish(
     }
     if let Err(err) = queue.mark_done(queued.job.job_id).await {
         error!(%err, "Mark job done error");
-        return;
+        return false;
     }
     match queue.ack(&queued.entry_id, consumer).await {
-        Ok(true) => info!("Finished download queue delivery"),
+        Ok(true) => {
+            info!("Finished download queue delivery");
+            return true;
+        }
         Ok(false) => warn!("Job is no longer owned by this consumer"),
         Err(err) => error!(%err, "Ack job error"),
     }
+    false
 }
 
 async fn run_job(
@@ -299,7 +369,7 @@ async fn run_job(
     job: &DownloadJob,
     outcome: &ExecutionOutcome,
     current_message: &watch::Sender<Option<(i64, i64)>>,
-) -> Result<(), JobError> {
+) -> Result<Option<PostUpdate>, JobError> {
     let child = container.enter().with_scope(Request).build()?;
     let result = Box::pin(run_in_scope(&child, job, outcome, current_message)).await;
     // Clear the acknowledgment reaction once processing is done, on success or failure alike (the
@@ -317,7 +387,7 @@ async fn run_in_scope(
     job: &DownloadJob,
     outcome: &ExecutionOutcome,
     current_message: &watch::Sender<Option<(i64, i64)>>,
-) -> Result<(), JobError> {
+) -> Result<Option<PostUpdate>, JobError> {
     let mut media_options = job.media_options;
     if job.params.0.contains_key("crop") {
         media_options.start_timestamp = None;
@@ -380,38 +450,11 @@ async fn run_in_scope(
         };
         let display = child.get::<post::Display<TelegramMessenger>>().await.unwrap();
         match result {
-            auto::AutoResult::Sent(message) => {
-                Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: Some(&message),
-                    has_media: true,
-                }))
-                .await?;
-                return Ok(());
-            }
-            auto::AutoResult::SentInline => {
-                Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: None,
-                    has_media: true,
-                }))
-                .await?;
-                return Ok(());
-            }
-            auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(()),
+            auto::AutoResult::Sent(media) => return Ok(Some(PostUpdate { display, media })),
+            auto::AutoResult::SentSlideshow | auto::AutoResult::Failed => return Ok(None),
             auto::AutoResult::NoMedia => {
-                if Box::pin(display.execute(post::DisplayInput {
-                    outcome,
-                    job,
-                    message: None,
-                    has_media: false,
-                }))
-                .await?
-                    || job.quiet
-                {
-                    return Ok(());
+                if Box::pin(display.execute(post::DisplayInput { outcome, job, media: None })).await? || job.quiet {
+                    return Ok(None);
                 }
             }
         }
@@ -441,6 +484,7 @@ async fn run_in_scope(
                         video_preferences: job.video_preferences,
                     }))
                     .await
+                    .map(|delivery| delivery.map(|delivery| delivery.message))
                 }
                 MediaType::Audio => {
                     let interactor = child.get::<audio::Download<TelegramMessenger>>().await.unwrap();
@@ -535,7 +579,7 @@ async fn run_in_scope(
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 // Removes the acknowledgment reaction the middleware set on the user's message. The middleware sets
@@ -562,6 +606,22 @@ async fn clear_reaction(child: &Container, job: &DownloadJob, chat_id: i64, mess
 mod tests {
     use super::*;
     use crate::services::queue::test_support::Fixture;
+
+    #[tokio::test]
+    async fn post_enrichment_is_independent_and_stops_on_shutdown() {
+        let posts = PostTasks {
+            tracker: TaskTracker::new(),
+            shutdown: CancellationToken::new(),
+        };
+        let (started, ready) = tokio::sync::oneshot::channel();
+        posts.spawn(async move {
+            started.send(()).unwrap();
+            std::future::pending().await
+        });
+        ready.await.unwrap();
+        assert_eq!(posts.tracker.len(), 1);
+        tokio::time::timeout(Duration::from_secs(1), posts.stop()).await.unwrap();
+    }
 
     #[tokio::test]
     async fn progressing_playlist_outlives_cleanup_but_abandoned_work_is_discarded() {

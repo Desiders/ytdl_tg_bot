@@ -46,7 +46,7 @@ use super::{
     auto::{self, AudioFulfiller, FulfillCtx},
     chosen_inline, format,
     menu::Fsm,
-    photo, post, test_support, video, Interactor,
+    photo, post, test_support, video, ChatMediaDelivery, Interactor, MediaDelivery,
 };
 use crate::{
     config::Config,
@@ -84,6 +84,9 @@ struct State {
     catalog_error: Option<Status>,
     video_info: Mutex<Option<MediaInfoResponse>>,
     post_replies: Mutex<VecDeque<Result<MediaInfoResponse, Status>>>,
+    post_video_ids: Mutex<Vec<Option<String>>>,
+    replacement_albums: Mutex<Vec<Vec<(MediaType, String)>>>,
+    reject_replacement_album: bool,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
     post_metadata_active: AtomicBool,
@@ -161,6 +164,7 @@ impl Downloader for FakeNode {
             .iter()
             .any(|event| matches!(event.as_str(), "final command send" | "final command edit" | "final inline edit")));
         self.0.post_metadata_active.store(true, Relaxed);
+        self.0.post_video_ids.lock().unwrap().push(request.post_video_id);
         self.0.event("post metadata");
         self.0
             .post_replies
@@ -383,8 +387,12 @@ impl MessengerPort for RecordingMessenger {
         assert!(request.clear_inline_keyboard);
         self.0.post_edit(&request.target, request.text, true)
     }
-    async fn delete_message(&self, _: DeleteMessageRequest<'_>) -> Result<(), MessengerError> {
-        self.0.event("delete");
+    async fn delete_message(&self, request: DeleteMessageRequest<'_>) -> Result<(), MessengerError> {
+        if self.0.post_metadata_active.load(Relaxed) && !self.0.replacement_albums.lock().unwrap().is_empty() {
+            self.0.event(format!("delete original {}", request.message_id));
+        } else {
+            self.0.event("delete");
+        }
         Ok(())
     }
     async fn upload_video(&self, request: UploadVideoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
@@ -414,6 +422,20 @@ impl MessengerPort for RecordingMessenger {
     }
     async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         self.0.media_options.lock().unwrap().push(request.media_options);
+        if self.0.post_metadata_active.load(Relaxed) {
+            assert!(request.shared_caption);
+            let caption = request.caption.or_else(|| request.items[0].description.as_deref()).unwrap();
+            assert!(caption.contains("Synthetic caption"));
+            self.0
+                .replacement_albums
+                .lock()
+                .unwrap()
+                .push(request.items.iter().map(|item| (item.media_type, item.file_id.clone())).collect());
+            self.0.event("replacement album");
+            if self.0.reject_replacement_album {
+                return Err(MessengerError::new("Synthetic album failure"));
+            }
+        }
         if request.shared_caption {
             let order = request
                 .items
@@ -594,6 +616,17 @@ impl Fixture {
         prefetched: GetMediaByURLKind,
         progress: Option<(i64, &str)>,
     ) -> Option<SentMessage> {
+        self.command_delivery(media_type, prefetched, progress)
+            .await
+            .map(|delivery| delivery.message)
+    }
+
+    async fn command_delivery(
+        &self,
+        media_type: MediaType,
+        prefetched: GetMediaByURLKind,
+        progress: Option<(i64, &str)>,
+    ) -> Option<ChatMediaDelivery> {
         self.state.post_metadata_active.store(false, Relaxed);
         let params = Params::default();
         let chat = ChatConfig::new(1, false, "en".into());
@@ -616,6 +649,7 @@ impl Fixture {
             }))
             .await
             .unwrap()
+            .map(ChatMediaDelivery::from)
         } else if matches!(media_type, MediaType::Video) {
             let interactor = video::Download::new(
                 self.cfg.clone(),
@@ -681,6 +715,7 @@ impl Fixture {
             })
             .await
             .unwrap()
+            .map(ChatMediaDelivery::from)
         }
     }
 
@@ -787,6 +822,7 @@ impl Fixture {
             )
             .fulfill(playlist(count), &ctx)
             .await
+            .map(|delivery| delivery.message)
         }
     }
 }
@@ -850,7 +886,11 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
     assert!(fixture.inline(false).await);
     assert_eq!(*fixture.state.media_options.lock().unwrap(), [options; 4]);
 
-    let cached = || GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None);
+    let cached = || GetMediaByURLKind::SingleCached {
+        file_id: "synthetic-file-id".into(),
+        description: None,
+        source_id: "synthetic-source".into(),
+    };
     for expected in [options, MediaOptions::default()] {
         fixture.media_options = expected;
         fixture.state.media_options.lock().unwrap().clear();
@@ -873,6 +913,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             skipped: vec![],
             cached: (0..count)
                 .map(|index| MediaInPlaylist {
+                    source_id: None,
                     media_type,
                     description: None,
                     file_id: "synthetic-file-id".into(),
@@ -885,6 +926,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
         let mut mixed = playlist(1);
         if let GetMediaByURLKind::Playlist { cached, .. } = &mut mixed {
             cached.push(MediaInPlaylist {
+                source_id: None,
                 media_type,
                 description: None,
                 file_id: "cached-file-id".into(),
@@ -893,7 +935,14 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             });
         }
         for (message_id, metadata) in [
-            (1, GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None)),
+            (
+                1,
+                GetMediaByURLKind::SingleCached {
+                    file_id: "synthetic-file-id".into(),
+                    description: None,
+                    source_id: "synthetic-source".into(),
+                },
+            ),
             (1, cached(1)),
             (1, playlist(1)),
             (42, cached(2)),
@@ -947,7 +996,14 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
             ..Default::default()
         })
         .await;
-        for metadata in [GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None), playlist(1)] {
+        for metadata in [
+            GetMediaByURLKind::SingleCached {
+                file_id: "synthetic-file-id".into(),
+                description: None,
+                source_id: "synthetic-source".into(),
+            },
+            playlist(1),
+        ] {
             assert!(fixture.command_media(media_type, metadata, None).await.is_none());
             assert!(fixture
                 .state
@@ -995,7 +1051,14 @@ async fn audio_uploads_prefer_downloaded_tags_and_fall_back_per_field() {
 async fn audio_replaces_supplied_progress_and_keeps_recognition_text() {
     let fixture = Fixture::new(State::default()).await;
     let text = "<b>Synthetic artist — Synthetic song</b>";
-    for metadata in [GetMediaByURLKind::SingleCached("synthetic-file-id".into(), None), playlist(1)] {
+    for metadata in [
+        GetMediaByURLKind::SingleCached {
+            file_id: "synthetic-file-id".into(),
+            description: None,
+            source_id: "synthetic-source".into(),
+        },
+        playlist(1),
+    ] {
         let message = fixture.command_media(MediaType::Audio, metadata, Some((17, text))).await.unwrap();
         assert_eq!(message.message_id, 17);
         assert_eq!(
@@ -1413,19 +1476,93 @@ async fn quiet_playlists_also_finish_each_upload_before_next_download() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+async fn post_album_reuses_the_sent_video_and_deletes_it_only_after_delivery() {
+    use proto::downloader::PostAlbum;
+
+    for (rejected, has_post_caption) in [(false, true), (true, true), (false, false)] {
+        let fixture = Fixture::new(State {
+            post_replies: Mutex::new(VecDeque::from([Ok(MediaInfoResponse {
+                posts: vec![PostEntry {
+                    text: if has_post_caption {
+                        "Synthetic caption".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                }],
+                post_album: Some(PostAlbum {
+                    video_index: 1,
+                    photo_urls: vec!["https://example.test/first.jpg".into(), "https://example.test/last.jpg".into()],
+                }),
+                ..Default::default()
+            })])),
+            reject_replacement_album: rejected,
+            ..Default::default()
+        })
+        .await;
+        let mut video_playlist = playlist(1);
+        let GetMediaByURLKind::Playlist { uncached, .. } = &mut video_playlist else {
+            unreachable!();
+        };
+        uncached[0].0.description = Some("Synthetic caption from video metadata".into());
+        let delivery = fixture.command_delivery(MediaType::Video, video_playlist, None).await.unwrap();
+        let media = MediaDelivery::Chat(delivery);
+        let job = DownloadJob::new(
+            MediaType::Video,
+            Some(fixture.url.clone()),
+            Params::default(),
+            ChatConfig::new(1, false, "en".into()),
+            true,
+            JobTarget::Command { chat_id: 1, message_id: 9 },
+        );
+        let display = post::Display::new(fixture.router.clone(), fixture.messenger.clone(), fixture.formatter.clone());
+        assert!(display
+            .execute(post::DisplayInput {
+                outcome: &fixture.outcome,
+                job: &job,
+                media: Some(&media),
+            })
+            .await
+            .unwrap());
+        assert_eq!(*fixture.state.post_video_ids.lock().unwrap(), [Some("0".into())]);
+        assert_eq!(
+            *fixture.state.replacement_albums.lock().unwrap(),
+            [vec![
+                (MediaType::Photo, "https://example.test/first.jpg".into()),
+                (MediaType::Video, "synthetic-file-id".into()),
+                (MediaType::Photo, "https://example.test/last.jpg".into()),
+            ]]
+        );
+        let events = fixture.state.events.lock().unwrap();
+        assert_eq!(events.iter().filter(|event| *event == "upload started").count(), 1);
+        assert!(
+            events.iter().position(|event| event == "final command edit").unwrap()
+                < events.iter().position(|event| event == "post metadata").unwrap()
+        );
+        if rejected {
+            assert!(!events.iter().any(|event| event.starts_with("delete")));
+            assert!(events.last().unwrap().starts_with("post edit chat:1:1 caption=true: "));
+        } else {
+            assert_eq!(events.last().unwrap(), "delete original 1");
+            assert!(!events.iter().any(|event| event.starts_with("post edit")));
+        }
+    }
+}
+
+#[tokio::test]
 async fn post_text_enriches_delivered_media_without_repeating_downloads() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let short = "Synthetic <caption> & text";
         let footer = "<a href=\"https://example.test/playlist\">Link</a>";
         let short_text = "Synthetic &lt;caption&gt; &amp; text";
-        let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n\n{footer}");
+        let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n{footer}");
         let long = "Long caption 😀<&> ".repeat(110);
         let very_long = "Long post 😀<&> ".repeat(500);
         let assert_truncated = |event: &str, prefix: &str, limit: usize| {
             let html = event.strip_prefix(prefix).unwrap();
             assert!(html.contains("<blockquote expandable>"));
             assert!(html.contains("&lt;") && html.contains("&amp;"));
-            let (body, source) = html.rsplit_once("\n\n").unwrap();
+            let (body, source) = html.rsplit_once('\n').unwrap();
             assert!(body.ends_with("…</blockquote>"));
             assert_eq!(source, footer);
             let visible = regex::Regex::new("<[^>]*>")
@@ -1489,11 +1626,11 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 
         let message = fixture.command(false, 1).await.unwrap();
         assert_eq!(message.message_id, 1);
+        let chat_media = MediaDelivery::Chat(message.into());
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: Some(&message),
-                has_media: true
+                media: Some(&chat_media),
             })
             .await
             .unwrap());
@@ -1507,8 +1644,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: Some(&message),
-                has_media: true
+                media: Some(&chat_media),
             })
             .await
             .unwrap());
@@ -1518,8 +1654,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(!display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: Some(&message),
-                has_media: true
+                media: Some(&chat_media),
             })
             .await
             .unwrap());
@@ -1529,8 +1664,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: Some(&message),
-                has_media: true
+                media: Some(&chat_media),
             })
             .await
             .unwrap());
@@ -1548,8 +1682,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: true
+                media: Some(&MediaDelivery::Inline),
             })
             .await
             .unwrap());
@@ -1560,8 +1693,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: true
+                media: Some(&MediaDelivery::Inline),
             })
             .await
             .unwrap());
@@ -1574,8 +1706,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .unwrap());
@@ -1586,8 +1717,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .unwrap());
@@ -1601,8 +1731,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .unwrap());
@@ -1613,8 +1742,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .unwrap());
@@ -1628,8 +1756,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: Some(&message),
-                has_media: true
+                media: Some(&chat_media),
             })
             .await
             .unwrap());
@@ -1647,8 +1774,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let error = display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false,
+                media: None,
             })
             .await
             .unwrap_err();
@@ -1668,8 +1794,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .is_err());
@@ -1684,8 +1809,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(display
             .execute(post::DisplayInput { outcome: &fixture.outcome,
                 job: &job,
-                message: None,
-                has_media: false
+                media: None,
             })
             .await
             .is_err());
@@ -1802,7 +1926,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
     assert_eq!(cached[0].file_id, "synthetic-file-id");
     assert!(matches!(
         get_video.execute(input(VideoPreferences::default())).await.unwrap(),
-        GetMediaByURLKind::SingleCached(file_id, _) if file_id == "automatic-file"
+        GetMediaByURLKind::SingleCached { file_id, .. } if file_id == "automatic-file"
     ));
 }
 
