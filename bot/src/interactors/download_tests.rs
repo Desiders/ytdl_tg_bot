@@ -525,7 +525,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     fn send_photo_url(&self) -> Arc<send_media::upload::SendPhotoUrl<RecordingMessenger>> {
-        Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone(), self.router.clone()))
+        Arc::new(send_media::upload::SendPhotoUrl::new(
+            self.messenger.clone(),
+            Arc::new(media::DownloadPhoto::new(self.router.clone())),
+            Arc::new(send_media::upload::SendPhoto::new(self.messenger.clone())),
+        ))
     }
 
     fn send_playlist(&self) -> Arc<send_media::id::SendPlaylist<RecordingMessenger>> {
@@ -2065,6 +2069,7 @@ async fn photo_upload_falls_back_only_after_a_confirmed_url_rejection() {
         if downloaded {
             assert_eq!(requests[0].media_type, "photo");
             assert_eq!(requests[0].url, fixture.url.as_str());
+            assert_eq!(requests[0].max_file_size, fixture.router.max_file_size());
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&requests[0].raw_info_json).unwrap(),
                 serde_json::json!({ "direct_url": url })

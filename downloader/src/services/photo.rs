@@ -11,29 +11,31 @@ use url::{Host, Url};
 
 use crate::entities::is_photo_extension;
 
+const MAX_REDIRECTS: usize = 5;
+
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DownloadPhotoError {
+pub(crate) enum DownloadErrorKind {
     #[error("Photo URL must have a public HTTP or HTTPS destination and no credentials")]
     InvalidUrl,
     #[error("Photo URL did not return an image with a supported content type")]
     UnsupportedContentType,
     #[error("Photo exceeds the download size limit")]
     TooLarge,
-    #[error(transparent)]
+    #[error("IO error: {0}")]
     Io(#[from] io::Error),
     #[error("Photo request failed: {0}")]
     Http(reqwest::Error),
 }
 
-impl From<reqwest::Error> for DownloadPhotoError {
+impl From<reqwest::Error> for DownloadErrorKind {
     fn from(error: reqwest::Error) -> Self {
         Self::Http(error.without_url())
     }
 }
 
-pub(crate) async fn download(url: &Url, path: &Path, max_file_size: u64) -> Result<String, DownloadPhotoError> {
+pub(crate) async fn download(url: &Url, path: &Path, max_file_size: u64) -> Result<String, DownloadErrorKind> {
     if !allowed_url(url) {
-        return Err(DownloadPhotoError::InvalidUrl);
+        return Err(DownloadErrorKind::InvalidUrl);
     }
 
     // Keep DNS resolution under this client's control, including for redirects.
@@ -41,7 +43,7 @@ pub(crate) async fn download(url: &Url, path: &Path, max_file_size: u64) -> Resu
         .no_proxy()
         .dns_resolver(Arc::new(PublicDns))
         .redirect(Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 || !allowed_url(attempt.url()) {
+            if attempt.previous().len() >= MAX_REDIRECTS || !allowed_url(attempt.url()) {
                 attempt.error("Too many redirects or a non-public photo redirect")
             } else {
                 attempt.follow()
@@ -51,10 +53,10 @@ pub(crate) async fn download(url: &Url, path: &Path, max_file_size: u64) -> Resu
     download_with_client(&client, url, path, max_file_size).await
 }
 
-async fn download_with_client(client: &Client, url: &Url, path: &Path, max_file_size: u64) -> Result<String, DownloadPhotoError> {
+async fn download_with_client(client: &Client, url: &Url, path: &Path, max_file_size: u64) -> Result<String, DownloadErrorKind> {
     let mut response = client.get(url.clone()).send().await?.error_for_status()?;
     if response.content_length().is_some_and(|size| size > max_file_size) {
-        return Err(DownloadPhotoError::TooLarge);
+        return Err(DownloadErrorKind::TooLarge);
     }
 
     let content_type = response
@@ -70,13 +72,13 @@ async fn download_with_client(client: &Client, url: &Url, path: &Path, max_file_
         mime => mime
             .strip_prefix("image/")
             .filter(|ext| is_photo_extension(ext))
-            .ok_or(DownloadPhotoError::UnsupportedContentType)?,
+            .ok_or(DownloadErrorKind::UnsupportedContentType)?,
     };
 
     let mut file = File::create(path).await?;
     let mut remaining = max_file_size;
     while let Some(chunk) = response.chunk().await? {
-        remaining = remaining.checked_sub(chunk.len() as u64).ok_or(DownloadPhotoError::TooLarge)?;
+        remaining = remaining.checked_sub(chunk.len() as u64).ok_or(DownloadErrorKind::TooLarge)?;
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
@@ -164,12 +166,12 @@ mod tests {
         let path = dir.path().join("photo");
         let client = Client::builder().no_proxy().build().unwrap();
 
-        assert!(matches!(download(&url, &path, 1024).await, Err(DownloadPhotoError::InvalidUrl)));
+        assert!(matches!(download(&url, &path, 1024).await, Err(DownloadErrorKind::InvalidUrl)));
         assert_eq!(download_with_client(&client, &url, &path, 1024).await.unwrap(), "jpg");
         assert_eq!(tokio::fs::read(&path).await.unwrap(), image);
         assert!(matches!(
             download_with_client(&client, &url, &path, 1).await,
-            Err(DownloadPhotoError::TooLarge)
+            Err(DownloadErrorKind::TooLarge)
         ));
         server.await.unwrap();
     }

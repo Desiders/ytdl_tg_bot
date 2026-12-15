@@ -300,6 +300,7 @@ pub struct MediaInPlaylist {
 }
 
 impl MediaInPlaylist {
+    #[must_use]
     pub fn photo_url(&self) -> Option<&str> {
         (self.media_type == MediaType::Photo && (self.file_id.starts_with("https://") || self.file_id.starts_with("http://")))
             .then_some(self.file_id.as_str())

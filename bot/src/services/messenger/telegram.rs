@@ -1417,11 +1417,8 @@ mod rate_limit_tests {
     #[tokio::test]
     async fn photo_url_group_does_not_repeat_an_ambiguous_server_error() {
         let fixture = Fixture::new().await;
-        let server = reply_once(
-            "500 Internal Server Error",
-            r#"{"ok":false,"error_code":500,"description":"Synthetic ambiguous failure"}"#,
-        )
-        .await;
+        let response = json!({"ok": false, "error_code": 500, "description": "Synthetic ambiguous failure"});
+        let server = reply_once("500 Internal Server Error", &response.to_string()).await;
         let messenger = test_messenger(server.address, &fixture);
         let items = vec![
             InputMediaPhoto::new(InputFile::id("synthetic-photo-id")),

@@ -376,7 +376,7 @@ impl<Messenger> SendPlaylist<Messenger> {
             let photo_url = Url::parse(photo_url).map_err(|err| MessengerError::new(err.to_string()))?;
             let uploaded = self
                 .upload_photo
-                .upload_bytes(SendPhotoUrlInput {
+                .download_and_upload(SendPhotoUrlInput {
                     outcome: request.outcome,
                     media_options: request.media_options,
                     target: UploadTarget::Staging {

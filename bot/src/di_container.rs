@@ -17,8 +17,8 @@ use uuid::ContextV7;
 
 use crate::{
     config::{
-        BotConfig, Config, DatabaseConfig, DownloadConfig, RedisConfig, TelegramBotApiConfig, TimeoutsConfig, TrackingParamsConfig,
-        YtDlpConfig,
+        BotConfig, ChatConfig, Config, DatabaseConfig, DownloadConfig, RedisConfig, TelegramBotApiConfig, TimeoutsConfig,
+        TrackingParamsConfig, YtDlpConfig,
     },
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
     interactors::{
@@ -192,8 +192,8 @@ registry! {
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendVideo::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendPhoto::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>, Inject(node_router)| async move {
-            Ok(send_media::upload::SendPhotoUrl::new(messenger, node_router))
+        provide(|Inject(messenger): Inject<Messenger>, Inject(download_photo), Inject(upload_photo)| async move {
+            Ok(send_media::upload::SendPhotoUrl::new(messenger, download_photo, upload_photo))
         }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditVideo::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditAudio::new(messenger)) }),
@@ -201,8 +201,8 @@ registry! {
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPhoto::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditPhoto::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>, Inject(upload_photo), Inject(cfg): Inject<Config>| async move {
-            Ok(send_media::id::SendPlaylist::new(messenger, upload_photo, cfg.chat.receiver_chat_id))
+        provide(|Inject(messenger): Inject<Messenger>, Inject(upload_photo), Inject(cfg): Inject<ChatConfig>| async move {
+            Ok(send_media::id::SendPlaylist::new(messenger, upload_photo, cfg.receiver_chat_id))
         }),
 
         provide(|
@@ -234,6 +234,7 @@ registry! {
         provide(|Inject(node_router)| async move { Ok(node_router::GetStats::new(node_router)) }),
         provide(|Inject(node_router)| async move { Ok(media::DownloadVideo::new(node_router)) }),
         provide(|Inject(node_router)| async move { Ok(media::DownloadAudio::new(node_router)) }),
+        provide(|Inject(node_router)| async move { Ok(media::DownloadPhoto::new(node_router)) }),
 
         provide(|
             Inject(messenger): Inject<Messenger>,

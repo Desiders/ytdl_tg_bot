@@ -214,25 +214,56 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
     }
 }
 
-pub async fn download_photo_by_url(
-    node_router: &NodeRouter,
-    outcome: &ExecutionOutcome,
-    webpage_url: &Url,
-    photo_url: &Url,
-) -> Result<MediaForUpload, DownloadMediaErrorKind> {
-    let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(DownloadMediaErrorKind::TempDir)?;
-    let mut deadline = Instant::now() + Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
-    let request = DownloadRequest {
-        url: webpage_url.to_string(),
-        format_id: PHOTO_FORMAT_ID.to_owned(),
-        raw_info_json: serde_json::json!({ "direct_url": photo_url }).to_string(),
-        media_type: "photo".to_owned(),
-        max_file_size: node_router.max_file_size(),
-        ..Default::default()
-    };
-    let session = start_download(outcome, node_router, webpage_url.domain(), request, None, &mut deadline).await?;
-    let (file, _) = build_downloaded_media(session, temp_dir, deadline);
-    Ok(file)
+pub struct DownloadPhoto {
+    node_router: Arc<NodeRouter>,
+}
+
+impl DownloadPhoto {
+    #[must_use]
+    pub const fn new(node_router: Arc<NodeRouter>) -> Self {
+        Self { node_router }
+    }
+}
+
+pub struct DownloadPhotoInput<'a> {
+    pub outcome: &'a ExecutionOutcome,
+    pub webpage_url: &'a Url,
+    pub photo_url: &'a Url,
+    pub max_file_size: u64,
+}
+
+impl Interactor<DownloadPhotoInput<'_>> for &DownloadPhoto {
+    type Output = MediaForUpload;
+    type Err = DownloadMediaErrorKind;
+
+    #[instrument(skip_all)]
+    async fn execute(self, input: DownloadPhotoInput<'_>) -> Result<Self::Output, Self::Err> {
+        let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(Self::Err::TempDir)?;
+        let mut deadline = Instant::now() + Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
+        let max_file_size = match self.node_router.max_file_size() {
+            0 => input.max_file_size,
+            limit => limit.min(input.max_file_size),
+        };
+        let request = DownloadRequest {
+            url: input.webpage_url.to_string(),
+            format_id: PHOTO_FORMAT_ID.to_owned(),
+            raw_info_json: serde_json::json!({ "direct_url": input.photo_url }).to_string(),
+            media_type: "photo".to_owned(),
+            max_file_size,
+            ..Default::default()
+        };
+        let session = start_download(
+            input.outcome,
+            &self.node_router,
+            input.webpage_url.domain(),
+            request,
+            None,
+            &mut deadline,
+        )
+        .await?;
+        let (file, _) = build_downloaded_media(session, temp_dir, deadline);
+        Ok(file)
+    }
 }
 
 fn download_request(
@@ -314,8 +345,8 @@ fn build_downloaded_media(session: DownloadSession, temp_dir: TempDir, deadline:
         MediaForUpload {
             path,
             thumb_stream,
-            stream,
             temp_dir,
+            stream,
             deadline,
         },
         meta,

@@ -46,8 +46,7 @@ use crate::{
         domain_replacer::{DomainReplacer, MediaKind},
         download_and_convert, embed_thumbnail, extract_audio,
         gallery_dl::{self, GetInfoErrorKind},
-        photo::{self, DownloadPhotoError},
-        probe_video, remux_copy, render_slideshow,
+        photo, probe_video, remux_copy, render_slideshow,
         snapsave::{ResolvedMedia, SnapsaveOutcome, SnapsaveResolver},
         user_agent::UserAgentResolver,
         ytdl::{self, FormatSelection, FormatStrategy},
@@ -62,7 +61,6 @@ const AUDIO_EXT: &str = "m4a";
 const THUMBNAIL_TIMEOUT_SECS: u64 = 5;
 const FFMPEG_PATH: &str = "/usr/bin/ffmpeg";
 const FFPROBE_PATH: &str = "/usr/bin/ffprobe";
-const MAX_PHOTO_UPLOAD_SIZE: u64 = 10 * 1024 * 1024;
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const STREAM_BUFFER_CHUNKS: usize = 4;
 
@@ -527,14 +525,7 @@ async fn stream_download(
     let url = parse_url(&request.url)?;
     let effective_max_file_size = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
     if request.media_type == "photo" {
-        #[derive(serde::Deserialize)]
-        struct DirectPhoto {
-            direct_url: Url,
-        }
-
-        let photo: DirectPhoto =
-            serde_json::from_str(&request.raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid photo info: {err}")))?;
-        return stream_direct_photo(&url, &photo.direct_url, effective_max_file_size.min(MAX_PHOTO_UPLOAD_SIZE), tx).await;
+        return stream_direct_photo(&url, &request.raw_info_json, effective_max_file_size, tx).await;
     }
 
     let section = parse_section(request.section);
@@ -950,19 +941,28 @@ async fn stream_piped_download(
 
 async fn stream_direct_photo(
     webpage_url: &Url,
-    photo_url: &Url,
+    raw_info_json: &str,
     max_file_size: u64,
     tx: Sender<Result<DownloadChunk, Status>>,
 ) -> Result<(), Status> {
+    #[derive(serde::Deserialize)]
+    struct DirectPhoto {
+        direct_url: Url,
+    }
+
+    let photo: DirectPhoto =
+        serde_json::from_str(raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid photo info: {err}")))?;
     let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
     let photo_path = temp_dir.path().join("photo");
     let download = async {
-        photo::download(photo_url, &photo_path, max_file_size)
+        photo::download(&photo.direct_url, &photo_path, max_file_size)
             .await
             .map_err(|err| match err {
-                DownloadPhotoError::TooLarge => size_error(FILE_TOO_LARGE, max_file_size),
-                DownloadPhotoError::InvalidUrl | DownloadPhotoError::UnsupportedContentType => Status::invalid_argument(err.to_string()),
-                DownloadPhotoError::Io(_) | DownloadPhotoError::Http(_) => Status::internal(err.to_string()),
+                photo::DownloadErrorKind::TooLarge => size_error(FILE_TOO_LARGE, max_file_size),
+                photo::DownloadErrorKind::InvalidUrl | photo::DownloadErrorKind::UnsupportedContentType => {
+                    Status::invalid_argument(err.to_string())
+                }
+                photo::DownloadErrorKind::Io(_) | photo::DownloadErrorKind::Http(_) => Status::internal(err.to_string()),
             })
     };
     let ext = run_file_download(download, &photo_path, &tx).await?;
