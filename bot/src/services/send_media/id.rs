@@ -1,13 +1,15 @@
+use super::upload::{SendPhotoUrl, SendPhotoUrlInput};
 use crate::{
     entities::{MediaInPlaylist, MediaOptions},
     interactors::Interactor,
     services::messenger::{
         DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest,
-        SentMessage,
+        SentMessage, UploadTarget,
     },
     value_objects::MediaType,
 };
 use downloader_client::outcome::ExecutionOutcome;
+use futures_util::FutureExt as _;
 
 use std::sync::Arc;
 use url::Url;
@@ -350,12 +352,51 @@ where
 
 pub struct SendPlaylist<Messenger> {
     messenger: Arc<Messenger>,
+    upload_photo: Arc<SendPhotoUrl<Messenger>>,
+    receiver_chat_id: i64,
 }
 
 impl<Messenger> SendPlaylist<Messenger> {
     #[must_use]
-    pub const fn new(messenger: Arc<Messenger>) -> Self {
-        Self { messenger }
+    pub const fn new(messenger: Arc<Messenger>, upload_photo: Arc<SendPhotoUrl<Messenger>>, receiver_chat_id: i64) -> Self {
+        Self {
+            messenger,
+            upload_photo,
+            receiver_chat_id,
+        }
+    }
+
+    async fn resend_with_uploaded_photos(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError>
+    where
+        Messenger: MessengerPort,
+    {
+        let mut items = request.items.to_vec();
+        for item in &mut items {
+            let Some(photo_url) = item.photo_url() else { continue };
+            let photo_url = Url::parse(photo_url).map_err(|err| MessengerError::new(err.to_string()))?;
+            let uploaded = self
+                .upload_photo
+                .upload_bytes(SendPhotoUrlInput {
+                    outcome: request.outcome,
+                    media_options: request.media_options,
+                    target: UploadTarget::Staging {
+                        chat_id: self.receiver_chat_id,
+                    },
+                    photo_url: &photo_url,
+                    description: None,
+                    webpage_url: item.webpage_url.as_ref().unwrap_or(&photo_url),
+                    link_label: None,
+                })
+                .await?;
+            item.file_id = uploaded.remote_id.into();
+        }
+        self.messenger
+            .send_media_group(SendMediaGroupRequest {
+                items: &items,
+                retry_server_errors: false,
+                ..request
+            })
+            .await
     }
 }
 
@@ -393,17 +434,30 @@ where
                 .map(Some);
             }
         }
-        self.messenger
-            .send_media_group(SendMediaGroupRequest {
-                outcome: input.outcome,
-                media_options: input.media_options,
-                shared_caption: input.shared_caption,
-                chat_id: input.chat_id,
-                reply_to_message_id: input.reply_to_message_id,
-                items: input.playlist,
-                link_label: input.link_label,
-                caption: input.caption,
-            })
-            .await
+        let request = SendMediaGroupRequest {
+            outcome: input.outcome,
+            media_options: input.media_options,
+            shared_caption: input.shared_caption,
+            chat_id: input.chat_id,
+            reply_to_message_id: input.reply_to_message_id,
+            items: input.playlist,
+            link_label: input.link_label,
+            caption: input.caption,
+            retry_server_errors: true,
+        };
+        let result = self.messenger.send_media_group(request).await;
+
+        // Post expansion uses at most one Telegram group. Never resend a partial delivery.
+        let Err(MessengerError::PartialGroup { sent: 0, failures, .. }) = &result else {
+            return result;
+        };
+        if input.outcome.is_uncertain()
+            || !matches!(failures.as_slice(), [(range, MessengerError::MediaUrlFetchFailed(_))] if *range == (0..input.playlist.len()))
+            || !input.playlist.iter().any(|item| item.photo_url().is_some())
+        {
+            return result;
+        }
+
+        self.resend_with_uploaded_photos(request).boxed().await
     }
 }

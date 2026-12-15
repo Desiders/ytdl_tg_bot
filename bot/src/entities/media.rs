@@ -288,7 +288,7 @@ impl Playlist {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MediaInPlaylist {
     pub media_type: MediaType,
     pub source_id: Option<String>,
@@ -297,6 +297,13 @@ pub struct MediaInPlaylist {
     pub description: Option<String>,
     pub playlist_index: i16,
     pub webpage_url: Option<Url>,
+}
+
+impl MediaInPlaylist {
+    pub fn photo_url(&self) -> Option<&str> {
+        (self.media_type == MediaType::Photo && (self.file_id.starts_with("https://") || self.file_id.starts_with("http://")))
+            .then_some(self.file_id.as_str())
+    }
 }
 
 pub struct MediaByteStream {

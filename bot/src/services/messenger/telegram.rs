@@ -131,8 +131,12 @@ impl From<SessionErrorKind> for MessengerError {
             return Self::RetryAfter(delay.as_secs());
         }
         if let SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message }) = &value {
-            if message.strip_prefix("Bad Request: ").unwrap_or(message) == "BOT_NOT_ADMIN" {
+            let description = message.strip_prefix("Bad Request: ").unwrap_or(message);
+            if description == "BOT_NOT_ADMIN" {
                 return Self::AdministratorRequired(value.to_string().into());
+            }
+            if description.trim().eq_ignore_ascii_case("failed to get HTTP URL content") {
+                return Self::MediaUrlFetchFailed(value.to_string().into());
             }
         }
         Self::new(value.to_string())
@@ -784,13 +788,7 @@ impl MessengerPort for TelegramMessenger {
                             item.webpage_url.as_ref(),
                         )
                     };
-                    let file = if item.media_type == MediaType::Photo
-                        && (item.file_id.starts_with("https://") || item.file_id.starts_with("http://"))
-                    {
-                        InputFile::url(item.file_id.clone())
-                    } else {
-                        InputFile::id(item.file_id.clone())
-                    };
+                    let file = item.photo_url().map_or_else(|| InputFile::id(&item.file_id), InputFile::url);
                     match item.media_type {
                         MediaType::Photo => InputMediaPhoto::new(file)
                             .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
@@ -811,6 +809,7 @@ impl MessengerPort for TelegramMessenger {
                 .collect(),
             request.reply_to_message_id,
             Some(self.timeouts_cfg.send_by_id),
+            request.retry_server_errors,
         )
         .await?;
         if messages.len() != request.items.len() {
@@ -1229,6 +1228,7 @@ async fn media_groups(
     input_media_list: Vec<impl Into<InputMedia>>,
     reply_to_message_id: Option<i64>,
     request_timeout: Option<f32>,
+    retry_server_errors: bool,
 ) -> Result<Box<[Message]>, MessengerError> {
     use proto::MAX_MEDIA_GROUP;
 
@@ -1251,18 +1251,22 @@ async fn media_groups(
             remaining.len().min(MAX_MEDIA_GROUP)
         };
         let start = input_media_len - remaining.len();
-        if let Err(err) = send_media_group(
+        match send_media_group(
             messenger,
             outcome,
             &chat_id,
             remaining.drain(..group_len).collect(),
             reply_to_message_id,
             request_timeout,
-            &mut messages,
+            retry_server_errors,
         )
         .await
         {
-            failures.push((start..start + group_len, MessengerError::from(err)));
+            Ok(new_messages) => messages.extend(new_messages),
+            Err(err) => {
+                warn!("Skip {group_len} media count to send");
+                failures.push((start..start + group_len, MessengerError::from(err)));
+            }
         }
     }
 
@@ -1283,29 +1287,23 @@ async fn send_media_group(
     media_group: Vec<InputMedia>,
     reply_to_message_id: Option<i64>,
     request_timeout: Option<f32>,
-    messages: &mut Vec<Message>,
-) -> Result<(), SessionErrorKind> {
-    let media_group_len = media_group.len();
-    let res = with_retries(
+    retry_server_errors: bool,
+) -> Result<Box<[Message]>, SessionErrorKind> {
+    // A group with external photos can fall back after Telegram explicitly rejects the URLs.
+    // Avoid preceding that rejection with a retry whose outcome could be ambiguous.
+    let has_photo_url = media_group
+        .iter()
+        .any(|item| matches!(item, InputMedia::Photo(photo) if matches!(photo.media, InputFile::Url(_))));
+    with_retries(
         messenger,
         outcome,
         SendMediaGroup::new(chat_id.clone(), media_group)
             .disable_notification(true)
             .reply_parameters_option(reply_to_message_id.map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true))),
-        3,
+        if retry_server_errors && !has_photo_url { 3 } else { 0 },
         request_timeout,
     )
-    .await;
-    match res {
-        Ok(new_messages) => {
-            messages.extend(new_messages);
-            Ok(())
-        }
-        Err(err) => {
-            warn!("Skip {media_group_len} media count to send");
-            Err(err)
-        }
-    }
+    .await
 }
 
 #[cfg(test)]
@@ -1403,6 +1401,40 @@ mod rate_limit_tests {
         ));
     }
 
+    #[test]
+    fn photo_url_fetch_rejection_is_recognized_from_telegram_bad_request() {
+        let bad_request = |message: &str| SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { message: message.into() });
+        assert!(matches!(
+            MessengerError::from(bad_request("Bad Request: failed to get HTTP URL content")),
+            MessengerError::MediaUrlFetchFailed(_)
+        ));
+        assert!(matches!(
+            MessengerError::from(bad_request("Bad Request: wrong type of the web page content")),
+            MessengerError::Other(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn photo_url_group_does_not_repeat_an_ambiguous_server_error() {
+        let fixture = Fixture::new().await;
+        let server = reply_once(
+            "500 Internal Server Error",
+            r#"{"ok":false,"error_code":500,"description":"Synthetic ambiguous failure"}"#,
+        )
+        .await;
+        let messenger = test_messenger(server.address, &fixture);
+        let items = vec![
+            InputMediaPhoto::new(InputFile::id("synthetic-photo-id")),
+            InputMediaPhoto::new(InputFile::url("https://example.test/photo.jpg")),
+        ];
+        let error = media_groups(&messenger, None, 1, items, None, Some(5.0), true).await.unwrap_err();
+        let MessengerError::PartialGroup { sent: 0, failures, .. } = error else {
+            panic!("Expected an unconfirmed album");
+        };
+        assert!(failures[0].1.to_string().contains("Synthetic ambiguous failure"));
+        server.request.await.unwrap();
+    }
+
     #[tokio::test]
     async fn media_groups_report_a_failed_batch_without_sending_a_singleton_group() {
         let fixture = Fixture::new().await;
@@ -1445,7 +1477,7 @@ mod rate_limit_tests {
         let items = (0..11)
             .map(|index| InputMediaPhoto::new(InputFile::id(format!("synthetic-{index}"))))
             .collect();
-        let error = media_groups(&messenger, None, 1, items, None, Some(5.0)).await.unwrap_err();
+        let error = media_groups(&messenger, None, 1, items, None, Some(5.0), true).await.unwrap_err();
         let MessengerError::PartialGroup {
             sent: 9,
             total: 11,
@@ -1495,6 +1527,7 @@ mod rate_limit_tests {
                 items: &items,
                 link_label: Some("Link"),
                 caption: None,
+                retry_server_errors: true,
             })
             .await
             .unwrap()
@@ -1544,6 +1577,7 @@ mod rate_limit_tests {
                 }],
                 link_label: None,
                 caption: None,
+                retry_server_errors: true,
             })
             .await
             .unwrap();
@@ -1586,6 +1620,7 @@ mod rate_limit_tests {
                 ],
                 link_label: Some("Ссылка"),
                 caption: None,
+                retry_server_errors: true,
             })
             .await
             .unwrap();
@@ -1613,6 +1648,7 @@ mod rate_limit_tests {
                 items: &[],
                 link_label: None,
                 caption: None,
+                retry_server_errors: true,
             })
             .await
             .unwrap();

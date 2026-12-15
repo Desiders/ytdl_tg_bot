@@ -46,6 +46,7 @@ use crate::{
         domain_replacer::{DomainReplacer, MediaKind},
         download_and_convert, embed_thumbnail, extract_audio,
         gallery_dl::{self, GetInfoErrorKind},
+        photo::{self, DownloadPhotoError},
         probe_video, remux_copy, render_slideshow,
         snapsave::{ResolvedMedia, SnapsaveOutcome, SnapsaveResolver},
         user_agent::UserAgentResolver,
@@ -61,6 +62,7 @@ const AUDIO_EXT: &str = "m4a";
 const THUMBNAIL_TIMEOUT_SECS: u64 = 5;
 const FFMPEG_PATH: &str = "/usr/bin/ffmpeg";
 const FFPROBE_PATH: &str = "/usr/bin/ffprobe";
+const MAX_PHOTO_UPLOAD_SIZE: u64 = 10 * 1024 * 1024;
 const STREAM_CHUNK_SIZE: usize = 256 * 1024;
 const STREAM_BUFFER_CHUNKS: usize = 4;
 
@@ -523,8 +525,19 @@ async fn stream_download(
     guard: Arc<DownloadGuard>,
 ) -> Result<(), Status> {
     let url = parse_url(&request.url)?;
-    let section = parse_section(request.section);
     let effective_max_file_size = resolve_max_file_size(request.max_file_size, yt_dlp_cfg.max_file_size);
+    if request.media_type == "photo" {
+        #[derive(serde::Deserialize)]
+        struct DirectPhoto {
+            direct_url: Url,
+        }
+
+        let photo: DirectPhoto =
+            serde_json::from_str(&request.raw_info_json).map_err(|err| Status::invalid_argument(format!("Invalid photo info: {err}")))?;
+        return stream_direct_photo(&url, &photo.direct_url, effective_max_file_size.min(MAX_PHOTO_UPLOAD_SIZE), tx).await;
+    }
+
+    let section = parse_section(request.section);
     let host = url.host();
     let cookie = cookies.get_path_by_optional_host(host.as_ref());
 
@@ -935,6 +948,35 @@ async fn stream_piped_download(
     Ok(())
 }
 
+async fn stream_direct_photo(
+    webpage_url: &Url,
+    photo_url: &Url,
+    max_file_size: u64,
+    tx: Sender<Result<DownloadChunk, Status>>,
+) -> Result<(), Status> {
+    let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(|err| Status::internal(format!("Temp dir error: {err}")))?;
+    let photo_path = temp_dir.path().join("photo");
+    let download = async {
+        photo::download(photo_url, &photo_path, max_file_size)
+            .await
+            .map_err(|err| match err {
+                DownloadPhotoError::TooLarge => size_error(FILE_TOO_LARGE, max_file_size),
+                DownloadPhotoError::InvalidUrl | DownloadPhotoError::UnsupportedContentType => Status::invalid_argument(err.to_string()),
+                DownloadPhotoError::Io(_) | DownloadPhotoError::Http(_) => Status::internal(err.to_string()),
+            })
+    };
+    let ext = run_file_download(download, &photo_path, &tx).await?;
+    let file_size = validate_download_file(webpage_url, &photo_path, max_file_size).await?;
+    send_chunk(
+        &tx,
+        DownloadChunk {
+            payload: Some(Payload::Meta(DownloadMeta { ext, ..Default::default() })),
+        },
+    )
+    .await?;
+    stream_media_to_client(webpage_url, &photo_path, file_size, &tx).await
+}
+
 async fn stream_direct_audio(
     media: &Media,
     direct_url: &Url,
@@ -1053,11 +1095,11 @@ async fn stream_direct_video(
     Ok(())
 }
 
-async fn run_file_download(
-    download: impl Future<Output = Result<(), Status>>,
+async fn run_file_download<T>(
+    download: impl Future<Output = Result<T, Status>>,
     path: &std::path::Path,
     tx: &Sender<Result<DownloadChunk, Status>>,
-) -> Result<(), Status> {
+) -> Result<T, Status> {
     tokio::pin!(download);
     let mut samples = time::interval(Duration::from_secs(5));
     let mut last_size = 0;
@@ -1747,7 +1789,7 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(1);
         assert!(tokio::time::timeout(
             Duration::from_millis(100),
-            super::run_file_download(pending(), &directory.path().join("missing-media.bin"), &sender),
+            super::run_file_download::<()>(pending(), &directory.path().join("missing-media.bin"), &sender),
         )
         .await
         .is_err());

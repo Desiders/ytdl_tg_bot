@@ -192,14 +192,18 @@ registry! {
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendVideo::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendPhoto::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::upload::SendPhotoUrl::new(messenger)) }),
+        provide(|Inject(messenger): Inject<Messenger>, Inject(node_router)| async move {
+            Ok(send_media::upload::SendPhotoUrl::new(messenger, node_router))
+        }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditVideo::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendVideo::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendAudio::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPhoto::new(messenger)) }),
         provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::EditPhoto::new(messenger)) }),
-        provide(|Inject(messenger): Inject<Messenger>| async move { Ok(send_media::id::SendPlaylist::new(messenger)) }),
+        provide(|Inject(messenger): Inject<Messenger>, Inject(upload_photo), Inject(cfg): Inject<Config>| async move {
+            Ok(send_media::id::SendPlaylist::new(messenger, upload_photo, cfg.chat.receiver_chat_id))
+        }),
 
         provide(|
             Inject(cfg),

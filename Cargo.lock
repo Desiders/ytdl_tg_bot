@@ -1395,6 +1395,7 @@ dependencies = [
  "nix",
  "proto",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "snapsave-parser",

@@ -20,6 +20,8 @@ pub enum MessengerError {
     AdministratorRequired(Box<str>),
     #[error("Messenger error: {0}")]
     EditTargetUnavailable(Box<str>),
+    #[error("Messenger error: {0}")]
+    MediaUrlFetchFailed(Box<str>),
     #[error("Telegram requested a wait of {0} seconds")]
     RetryAfter(u64),
     #[error("Sent {sent} of {total} media items: {failures:?}")]
@@ -308,6 +310,7 @@ pub struct EditMediaByIdRequest<'a> {
     pub description: Option<&'a str>,
 }
 
+#[derive(Clone, Copy)]
 pub struct SendMediaGroupRequest<'a> {
     pub outcome: &'a ExecutionOutcome,
     pub media_options: MediaOptions,
@@ -317,6 +320,7 @@ pub struct SendMediaGroupRequest<'a> {
     pub items: &'a [MediaInPlaylist],
     pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
+    pub retry_server_errors: bool,
 }
 
 pub trait MessengerPort: Send + Sync {

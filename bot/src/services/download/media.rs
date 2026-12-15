@@ -3,11 +3,10 @@ use downloader_client::outcome::ExecutionOutcome;
 use futures_util::Stream;
 use proto::{
     downloader::{DownloadMeta, DownloadRequest, ExactFormat, Section},
-    FORMAT_UNAVAILABLE,
+    FORMAT_UNAVAILABLE, PHOTO_FORMAT_ID,
 };
 use std::{
     io,
-    path::{Path, PathBuf},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -133,23 +132,10 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadVideo {
                 &mut deadline,
             )
             .await
-            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
-                Ok(PreparedDownload {
-                    path,
-                    thumb_stream,
-                    format,
-                    meta,
-                    stream,
-                }) => {
-                    let media_for_upload = MediaForUpload {
-                        path,
-                        thumb_stream,
-                        temp_dir,
-                        stream,
-                        deadline,
-                    };
-                    return Ok(Some((media_for_upload, format, meta.duration)));
+                Ok(session) => {
+                    let (file, meta) = build_downloaded_media(session, temp_dir, deadline);
+                    return Ok(Some((file, downloaded_format(format, &meta), meta.duration)));
                 }
                 Err(DownloadMediaErrorKind::Download(err)) if !err.is_execution_uncertain() => err_sender.send(err)?,
                 Err(err) => return Err(err),
@@ -207,22 +193,10 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
                 &mut deadline,
             )
             .await
-            .map(|session| build_downloaded_media(session, temp_dir.path(), &format))
             {
-                Ok(PreparedDownload {
-                    path,
-                    thumb_stream,
-                    format,
-                    meta,
-                    stream,
-                }) => {
-                    let file = MediaForUpload {
-                        path,
-                        thumb_stream,
-                        temp_dir,
-                        stream,
-                        deadline,
-                    };
+                Ok(session) => {
+                    let (file, meta) = build_downloaded_media(session, temp_dir, deadline);
+                    let format = downloaded_format(format, &meta);
                     let audio = AudioForUpload {
                         file,
                         title: meta.audio_title.or_else(|| media.title.clone()),
@@ -240,12 +214,25 @@ impl Interactor<DownloadMediaInput<'_>> for &DownloadAudio {
     }
 }
 
-struct PreparedDownload {
-    path: PathBuf,
-    thumb_stream: Option<MediaByteStream>,
-    format: MediaFormat,
-    meta: DownloadMeta,
-    stream: MediaByteStream,
+pub async fn download_photo_by_url(
+    node_router: &NodeRouter,
+    outcome: &ExecutionOutcome,
+    webpage_url: &Url,
+    photo_url: &Url,
+) -> Result<MediaForUpload, DownloadMediaErrorKind> {
+    let temp_dir = TempDir::with_prefix("ytdl-tg-bot-").map_err(DownloadMediaErrorKind::TempDir)?;
+    let mut deadline = Instant::now() + Duration::from_secs(proto::MEDIA_EXECUTION_LIMIT_SECS);
+    let request = DownloadRequest {
+        url: webpage_url.to_string(),
+        format_id: PHOTO_FORMAT_ID.to_owned(),
+        raw_info_json: serde_json::json!({ "direct_url": photo_url }).to_string(),
+        media_type: "photo".to_owned(),
+        max_file_size: node_router.max_file_size(),
+        ..Default::default()
+    };
+    let session = start_download(outcome, node_router, webpage_url.domain(), request, None, &mut deadline).await?;
+    let (file, _) = build_downloaded_media(session, temp_dir, deadline);
+    Ok(file)
 }
 
 fn download_request(
@@ -306,15 +293,11 @@ async fn start_download(
         .map_err(Into::into)
 }
 
-fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_format: &MediaFormat) -> PreparedDownload {
+fn build_downloaded_media(session: DownloadSession, temp_dir: TempDir, deadline: Instant) -> (MediaForUpload, DownloadMeta) {
     let meta = session.meta().clone();
-    let path = output_dir.join(format!("media.{}", meta.ext));
+    let path = temp_dir.path().join(format!("media.{}", meta.ext));
     let (media_sender, media_receiver) = mpsc::channel(MEDIA_STREAM_CHANNEL_CAPACITY);
     let (thumb_sender, thumb_receiver) = mpsc::unbounded_channel();
-    let mut format = base_format.clone();
-    format.ext.clone_from(&meta.ext);
-    format.width = meta.width;
-    format.height = meta.height;
 
     tokio::spawn(forward_download_stream(
         session,
@@ -327,13 +310,23 @@ fn build_downloaded_media(session: DownloadSession, output_dir: &Path, base_form
         .has_thumbnail
         .then(|| MediaByteStream::new(ChannelByteStream::new(thumb_receiver)));
 
-    PreparedDownload {
-        path,
-        thumb_stream,
-        format,
+    (
+        MediaForUpload {
+            path,
+            thumb_stream,
+            stream,
+            temp_dir,
+            deadline,
+        },
         meta,
-        stream,
-    }
+    )
+}
+
+fn downloaded_format(mut format: MediaFormat, meta: &DownloadMeta) -> MediaFormat {
+    format.ext.clone_from(&meta.ext);
+    format.width = meta.width;
+    format.height = meta.height;
+    format
 }
 
 trait PollBytes: Send {

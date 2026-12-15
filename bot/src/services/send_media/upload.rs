@@ -1,12 +1,17 @@
 use crate::{
     entities::{AudioForUpload, MediaForUpload, MediaOptions},
     interactors::Interactor,
-    services::messenger::{
-        MessengerError, MessengerPort, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest,
-        UploadedMedia,
+    services::{
+        download::media::download_photo_by_url,
+        messenger::{
+            MessengerError, MessengerPort, UploadAudioRequest, UploadPhotoRequest, UploadPhotoUrlRequest, UploadTarget, UploadVideoRequest,
+            UploadedMedia,
+        },
+        node_router::NodeRouter,
     },
 };
 use downloader_client::outcome::ExecutionOutcome;
+use futures_util::FutureExt as _;
 
 use std::sync::Arc;
 use url::Url;
@@ -69,12 +74,34 @@ impl<Messenger> SendPhoto<Messenger> {
 
 pub struct SendPhotoUrl<Messenger> {
     messenger: Arc<Messenger>,
+    node_router: Arc<NodeRouter>,
 }
 
 impl<Messenger> SendPhotoUrl<Messenger> {
     #[must_use]
-    pub const fn new(messenger: Arc<Messenger>) -> Self {
-        Self { messenger }
+    pub const fn new(messenger: Arc<Messenger>, node_router: Arc<NodeRouter>) -> Self {
+        Self { messenger, node_router }
+    }
+
+    pub(super) async fn upload_bytes(&self, input: SendPhotoUrlInput<'_>) -> Result<UploadedMedia, MessengerError>
+    where
+        Messenger: MessengerPort,
+    {
+        let file = download_photo_by_url(&self.node_router, input.outcome, input.webpage_url, input.photo_url)
+            .await
+            .map_err(|err| MessengerError::new(format!("Couldn't download photo for upload: {err}")))?;
+        SendPhoto::new(Arc::clone(&self.messenger))
+            .execute(SendPhotoInput {
+                outcome: input.outcome,
+                media_options: input.media_options,
+                target: input.target,
+                media_for_upload: file,
+                name: "photo",
+                description: input.description,
+                webpage_url: input.webpage_url,
+                link_label: input.link_label,
+            })
+            .await
     }
 }
 
@@ -193,7 +220,8 @@ where
     type Err = MessengerError;
 
     async fn execute(self, input: SendPhotoUrlInput<'_>) -> Result<Self::Output, Self::Err> {
-        self.messenger
+        let result = self
+            .messenger
             .upload_photo_url(UploadPhotoUrlRequest {
                 outcome: input.outcome,
                 media_options: input.media_options,
@@ -203,6 +231,10 @@ where
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
             })
-            .await
+            .await;
+        match result {
+            Err(MessengerError::MediaUrlFetchFailed(_)) if !input.outcome.is_uncertain() => self.upload_bytes(input).boxed().await,
+            result => result,
+        }
     }
 }

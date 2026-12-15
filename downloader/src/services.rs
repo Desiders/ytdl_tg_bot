@@ -1,6 +1,7 @@
 pub mod domain_replacer;
 pub mod ffmpeg;
 pub mod gallery_dl;
+pub(crate) mod photo;
 pub mod snapsave;
 pub mod songrec;
 pub mod spotdl;

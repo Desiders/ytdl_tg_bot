@@ -89,6 +89,8 @@ struct State {
     post_delay: Duration,
     post_edit_error: Mutex<Option<MessengerError>>,
     post_send_error: Mutex<Option<MessengerError>>,
+    photo_url_error: Mutex<Option<MessengerError>>,
+    album_send_error: Mutex<Option<MessengerError>>,
     post_metadata_active: AtomicBool,
     edits: Mutex<Vec<String>>,
     media_edits: Mutex<Vec<String>>,
@@ -180,7 +182,9 @@ impl Downloader for FakeNode {
             return Ok(Response::new(Box::pin(stream::iter([Err(error)]))));
         }
         let state = self.0.clone();
-        let ext = if request.audio_ext.is_empty() {
+        let ext = if request.media_type == "photo" {
+            "jpg".into()
+        } else if request.audio_ext.is_empty() {
             "mp4".into()
         } else {
             request.audio_ext
@@ -413,11 +417,7 @@ impl MessengerPort for RecordingMessenger {
     }
     async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         self.0.media_options.lock().unwrap().push(request.media_options);
-        if request
-            .items
-            .iter()
-            .any(|item| item.media_type == MediaType::Photo && item.file_id.starts_with("https://"))
-        {
+        if request.items.iter().any(|item| item.photo_url().is_some()) || !request.retry_server_errors {
             assert!(request.shared_caption);
             self.0
                 .post_albums
@@ -425,6 +425,9 @@ impl MessengerPort for RecordingMessenger {
                 .unwrap()
                 .push(request.items.iter().map(|item| (item.media_type, item.file_id.clone())).collect());
             self.0.event("post album");
+        }
+        if let Some(error) = self.0.album_send_error.lock().unwrap().take() {
+            return Err(error);
         }
         if request.shared_caption {
             let order = request
@@ -472,13 +475,20 @@ impl MessengerPort for RecordingMessenger {
     async fn answer_inline_query(&self, _: AnswerInlineQueryRequest<'_>) -> Result<(), MessengerError> {
         unreachable!()
     }
-    async fn upload_photo(&self, _: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
-        unreachable!()
+    async fn upload_photo(&self, request: UploadPhotoRequest<'_>) -> Result<UploadedMedia, MessengerError> {
+        assert_eq!(request.media_for_upload.path.extension().unwrap(), "jpg");
+        self.0.media_options.lock().unwrap().push(request.media_options);
+        self.0.event("photo bytes upload");
+        self.upload(request.media_for_upload).await?;
+        self.uploaded("photo", request.target, None, request.description)
     }
     async fn upload_photo_url(&self, request: UploadPhotoUrlRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         self.0.media_options.lock().unwrap().push(request.media_options);
         assert_eq!(request.photo_url.host_str(), Some("example.test"));
         self.0.event("photo upload");
+        if let Some(error) = self.0.photo_url_error.lock().unwrap().take() {
+            return Err(error);
+        }
         self.uploaded("photo", request.target, None, request.description)
     }
     async fn send_photo_by_id(&self, _: SendMediaByIdRequest<'_>) -> Result<SentMessage, MessengerError> {
@@ -514,6 +524,18 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
+    fn send_photo_url(&self) -> Arc<send_media::upload::SendPhotoUrl<RecordingMessenger>> {
+        Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone(), self.router.clone()))
+    }
+
+    fn send_playlist(&self) -> Arc<send_media::id::SendPlaylist<RecordingMessenger>> {
+        Arc::new(send_media::id::SendPlaylist::new(
+            self.messenger.clone(),
+            self.send_photo_url(),
+            self.cfg.chat.receiver_chat_id,
+        ))
+    }
+
     async fn new(state: State) -> Self {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let state = Arc::new(state);
@@ -595,7 +617,7 @@ impl Fixture {
             Arc::new(media::DownloadAudio::new(self.router.clone())),
             Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
             Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
-            Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
+            self.send_playlist(),
             Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
         )
     }
@@ -640,9 +662,9 @@ impl Fixture {
                 Arc::new(media::DownloadVideo::new(self.router.clone())),
                 Arc::new(send_media::upload::SendVideo::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendVideo::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
+                self.send_playlist(),
                 Arc::new(downloaded_media::AddVideo::new(self.tx.clone())),
-                Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
+                self.send_photo_url(),
                 Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             );
             Box::pin(interactor.execute(video::DownloadInput {
@@ -673,9 +695,9 @@ impl Fixture {
                     self.cleaner.clone(),
                     self.tx.clone(),
                 )),
-                Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
+                self.send_photo_url(),
                 Arc::new(send_media::id::SendPhoto::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
+                self.send_playlist(),
                 Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             )
             .execute(photo::DownloadInput {
@@ -774,7 +796,7 @@ impl Fixture {
                 Arc::new(media::DownloadAudio::new(self.router.clone())),
                 Arc::new(send_media::upload::SendAudio::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendAudio::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
+                self.send_playlist(),
                 Arc::new(downloaded_media::AddAudio::new(self.tx.clone())),
             )
             .fulfill(playlist(count), &ctx)
@@ -791,9 +813,9 @@ impl Fixture {
                 Arc::new(media::DownloadVideo::new(self.router.clone())),
                 Arc::new(send_media::upload::SendVideo::new(self.messenger.clone())),
                 Arc::new(send_media::id::SendVideo::new(self.messenger.clone())),
-                Arc::new(send_media::id::SendPlaylist::new(self.messenger.clone())),
+                self.send_playlist(),
                 Arc::new(downloaded_media::AddVideo::new(self.tx.clone())),
-                Arc::new(send_media::upload::SendPhotoUrl::new(self.messenger.clone())),
+                self.send_photo_url(),
                 Arc::new(downloaded_media::AddPhoto::new(self.tx.clone())),
             )
             .fulfill(playlist(count), &ctx)
@@ -1998,6 +2020,139 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             "audio chat:1:3 id=synthetic-file-id caption=None description=Synthetic <audio> description",
         ],
     );
+}
+
+#[tokio::test]
+async fn photo_upload_falls_back_only_after_a_confirmed_url_rejection() {
+    let url = Url::parse("https://example.test/image.jpg").unwrap();
+    for (error, uncertain, downloaded, sent) in [
+        (None, false, false, true),
+        (Some(MessengerError::MediaUrlFetchFailed("Rejected URL".into())), false, true, true),
+        (Some(MessengerError::MediaUrlFetchFailed("Rejected URL".into())), true, false, false),
+        (Some(MessengerError::new("Request timed out")), false, false, false),
+    ] {
+        let fixture = Fixture::new(State {
+            photo_url_error: Mutex::new(error),
+            ..Default::default()
+        })
+        .await;
+        if uncertain {
+            fixture.outcome.mark_uncertain();
+        }
+        let target = UploadTarget::Edit { chat_id: 1, message_id: 5 };
+        let media_options = MediaOptions {
+            has_spoiler: true,
+            ..Default::default()
+        };
+        let result = fixture
+            .send_photo_url()
+            .execute(send_media::upload::SendPhotoUrlInput {
+                outcome: &fixture.outcome,
+                media_options,
+                target,
+                photo_url: &url,
+                description: Some("Synthetic caption"),
+                webpage_url: &fixture.url,
+                link_label: None,
+            })
+            .await;
+        assert_eq!(
+            result.ok().and_then(|upload| upload.message).map(|message| message.message_id),
+            sent.then_some(5)
+        );
+        let requests = fixture.state.download_requests.lock().unwrap();
+        assert_eq!(requests.len(), usize::from(downloaded));
+        if downloaded {
+            assert_eq!(requests[0].media_type, "photo");
+            assert_eq!(requests[0].url, fixture.url.as_str());
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&requests[0].raw_info_json).unwrap(),
+                serde_json::json!({ "direct_url": url })
+            );
+            assert_eq!(*fixture.state.media_options.lock().unwrap(), [media_options, media_options]);
+        }
+        let expected_targets = [target];
+        assert_eq!(
+            fixture.state.upload_targets.lock().unwrap().as_slice(),
+            &expected_targets[..usize::from(sent)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_group() {
+    let photo_url = "https://example.test/album-photo.jpg";
+    for sent in [0, 1] {
+        let fixture = Fixture::new(State {
+            album_send_error: Mutex::new(Some(MessengerError::PartialGroup {
+                sent,
+                total: 2,
+                failures: vec![(sent..2, MessengerError::MediaUrlFetchFailed("Rejected URL".into()))],
+            })),
+            ..Default::default()
+        })
+        .await;
+        let items = [
+            MediaInPlaylist {
+                media_type: MediaType::Video,
+                source_id: None,
+                file_id: "synthetic-video-id".into(),
+                description: None,
+                playlist_index: 1,
+                webpage_url: Some(fixture.url.clone()),
+            },
+            MediaInPlaylist {
+                media_type: MediaType::Photo,
+                source_id: None,
+                file_id: photo_url.into(),
+                description: None,
+                playlist_index: 2,
+                webpage_url: Some(fixture.url.clone()),
+            },
+        ];
+        let result = fixture
+            .send_playlist()
+            .execute(send_media::id::SendPlaylistInput {
+                outcome: &fixture.outcome,
+                media_options: MediaOptions::default(),
+                shared_caption: true,
+                chat_id: 1,
+                reply_to_message_id: Some(5),
+                edit_message_id: None,
+                playlist: &items,
+                link_label: None,
+                caption: Some("Synthetic caption"),
+            })
+            .await;
+        let albums = fixture.state.post_albums.lock().unwrap();
+        assert_eq!(
+            albums[0],
+            [
+                (MediaType::Video, "synthetic-video-id".into()),
+                (MediaType::Photo, photo_url.into())
+            ]
+        );
+        if sent == 0 {
+            assert_eq!(result.unwrap().unwrap().message_id, 42);
+            assert_eq!(albums.len(), 2);
+            assert_eq!(
+                albums[1],
+                [
+                    (MediaType::Video, "synthetic-video-id".into()),
+                    (MediaType::Photo, "synthetic-photo-id".into())
+                ]
+            );
+            assert_eq!(
+                *fixture.state.upload_targets.lock().unwrap(),
+                [UploadTarget::Staging { chat_id: 99 }]
+            );
+            assert_eq!(fixture.state.download_requests.lock().unwrap().len(), 1);
+        } else {
+            assert!(matches!(result, Err(MessengerError::PartialGroup { sent: 1, .. })));
+            assert_eq!(albums.len(), 1);
+            assert!(fixture.state.download_requests.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[tokio::test]
