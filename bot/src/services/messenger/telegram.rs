@@ -2368,10 +2368,14 @@ mod rate_limit_tests {
 
     #[tokio::test]
     async fn rich_preference_menu_serializes_button_rows_and_colors() {
-        use crate::{locale::Locale, services::messenger::format::render_preferences, value_objects::video_preferences::VideoPreferences};
+        use crate::{
+            locale::Locale,
+            services::messenger::format::render_preferences,
+            value_objects::{menu::Screen, video_preferences::VideoPreferences},
+        };
 
         let fixture = Fixture::new().await;
-        let blocks = render_preferences(VideoPreferences::default(), Locale::En);
+        let blocks = render_preferences(VideoPreferences::default(), Locale::En, Screen::Settings);
         let response = json!({
             "ok": true,
             "result": {
@@ -2422,6 +2426,9 @@ mod rate_limit_tests {
             .iter()
             .filter_map(|block| block["buttons"].as_array())
             .collect();
+        let (back_row, rows) = rows.split_last().unwrap();
+        assert_eq!(back_row.len(), 1);
+        assert_eq!(back_row[0]["callback_data"], "open:settings");
         let actions: Vec<Vec<_>> = rows
             .iter()
             .map(|row| {

@@ -1558,6 +1558,7 @@ async fn group_video_preferences_require_the_ephemeral_recipient() {
             access,
             rich_message_id: Some(0),
             action: VideoPreferenceAction::MaxHeight(Some(720)),
+            back_to: Screen::Settings,
             chat_cfg: &chat_cfg,
         })
     };
@@ -1582,15 +1583,45 @@ async fn group_video_preferences_require_the_ephemeral_recipient() {
     opener
         .execute(preferences::OpenInput {
             access: group,
-            reply_to_message_id: None,
+            message_id: Some(0),
             chat_cfg: &chat_cfg,
         })
         .await
         .unwrap();
-    assert_eq!(fixture.events().pop().unwrap(), "ephemeral rich -7:1:Some(2)");
+    let events = fixture.events();
+    assert_eq!(events[events.len() - 2], "ephemeral edit -7:1:2");
+    assert!(events.last().unwrap().ends_with("[◀️ Back open:settings]"));
     set(group).await.unwrap();
     assert_eq!(fixture.chat().await.config.video_preferences.max_height, Some(720));
-    assert!(fixture.events().iter().any(|event| event == "ephemeral edit -7:1:2"));
+    assert!(fixture.events().last().unwrap().ends_with("[◀️ Back open:settings]"));
+
+    fixture
+        .open_menu
+        .as_ref()
+        .execute(OpenMenuInput {
+            access: group,
+            target: MenuTarget::Edit {
+                message: MenuMessage::EphemeralMessage {
+                    chat_id: -7,
+                    receiver_user_id: CHAT_ID,
+                    ephemeral_message_id: 2,
+                },
+                callback_id: Some(CALLBACK_ID),
+            },
+            screen: Screen::Settings,
+            notice: None,
+            chat_cfg: &chat_cfg,
+            exclude_domains: &fixture.chat().await.exclude_domains,
+            fsm: &fixture.fsm,
+        })
+        .await
+        .unwrap();
+    let events = fixture.events();
+    assert_eq!(events[events.len() - 2], "ephemeral edit -7:1:2");
+    assert!(events
+        .last()
+        .unwrap()
+        .starts_with(&format!("edit {}", t!("menu.group_settings", locale = "en"))));
 
     *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::AdministratorRequired("BOT_NOT_ADMIN".into()));
     opener
@@ -1599,7 +1630,7 @@ async fn group_video_preferences_require_the_ephemeral_recipient() {
                 ephemeral_message_id: None,
                 ..access_input(-7, None)
             },
-            reply_to_message_id: Some(9),
+            message_id: Some(9),
             chat_cfg: &chat_cfg,
         })
         .await
@@ -1629,8 +1660,8 @@ async fn rich_video_preferences_save_only_for_the_menu_owner() {
     let chat_cfg = fixture.chat().await.config;
     opener
         .execute(preferences::OpenInput {
-            access: access_input(CHAT_ID, Some(CALLBACK_ID)),
-            reply_to_message_id: Some(2),
+            access: access_input(CHAT_ID, None),
+            message_id: Some(2),
             chat_cfg: &chat_cfg,
         })
         .await
@@ -1644,6 +1675,7 @@ async fn rich_video_preferences_save_only_for_the_menu_owner() {
     assert!(rendered.contains("Default [1440p video_preference:height.1440]"));
     assert!(rendered.contains("Default [2160p video_preference:height.2160]"));
     assert!(rendered.contains("Danger [Reset preferences video_preference:reset]"));
+    assert!(rendered.ends_with("[◀️ Back open:main]"));
     let setter = preferences::Set::new(
         messenger,
         Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
@@ -1654,6 +1686,7 @@ async fn rich_video_preferences_save_only_for_the_menu_owner() {
             access,
             rich_message_id: Some(3),
             action,
+            back_to: Screen::Main,
             chat_cfg: &chat_cfg,
         })
     };
@@ -1681,6 +1714,7 @@ async fn rich_video_preferences_save_only_for_the_menu_owner() {
     assert!(rendered.contains("Success [Auto (1080p) video_preference:height.auto]"));
     assert!(rendered.contains("Default [▸ 2160p video_preference:height.2160]"));
     assert!(rendered.contains("Default [▸ AV1 video_preference:codec.av1]"));
+    assert!(rendered.ends_with("[◀️ Back open:main]"));
 
     let hevc = SetVideoPreference::unpack("video_preference:codec.hevc").unwrap();
     set(hevc.action, access).await.unwrap();

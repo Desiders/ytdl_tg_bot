@@ -9,6 +9,7 @@ use crate::{
     services::messenger::{Button, ButtonAction, ButtonStyle, MenuMessage, RichBlock},
     value_objects::{
         format::{Action, Choice, SelectFormat, SetVideoPreference, VideoPreferenceAction, View, VIDEO_HEIGHTS},
+        menu::{OpenScreen, Screen},
         video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
         MediaType,
     },
@@ -30,7 +31,7 @@ const AUDIO_TAB: View = View::Audio { page: 0 };
 
 type Resolution = (i64, i64);
 
-pub fn render_preferences(preferences: VideoPreferences, locale: Locale) -> Vec<RichBlock> {
+pub fn render_preferences(preferences: VideoPreferences, locale: Locale, back_to: Screen) -> Vec<RichBlock> {
     let locale = locale.as_str();
     let automatic = t!("format.preferences.automatic", locale = locale);
     let mut blocks = vec![
@@ -77,6 +78,10 @@ pub fn render_preferences(preferences: VideoPreferences, locale: Locale) -> Vec<
         ),
         ButtonStyle::Danger,
     )]));
+    blocks.push(RichBlock::Buttons(vec![Button {
+        text: t!("menu.btn_back", locale = locale).into_owned(),
+        action: ButtonAction::Callback(OpenScreen { screen: back_to }.pack().expect("Menu callback data fits the limit")),
+    }]));
     blocks
 }
 

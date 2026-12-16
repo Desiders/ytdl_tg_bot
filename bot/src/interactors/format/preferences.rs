@@ -15,7 +15,7 @@ use crate::{
         messenger::{format::render_preferences, AnswerCallbackRequest, EditRichMenuRequest, MessengerPort, RichBlock},
     },
     utils::ErrorFormatter,
-    value_objects::format::VideoPreferenceAction,
+    value_objects::{format::VideoPreferenceAction, menu::Screen},
 };
 
 pub struct Open<Messenger> {
@@ -31,7 +31,7 @@ impl<Messenger> Open<Messenger> {
 
 pub struct OpenInput<'a> {
     pub access: MenuAccessInput<'a>,
-    pub reply_to_message_id: Option<i64>,
+    pub message_id: Option<i64>,
     pub chat_cfg: &'a ChatConfig,
 }
 
@@ -59,14 +59,25 @@ where
                 .messenger
                 .answer_callback(AnswerCallbackRequest { callback_id, text: None })
                 .await;
+            if let Some(target) = rich_target(&input.access, input.chat_cfg, input.message_id) {
+                let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale(), Screen::Settings);
+                self.messenger
+                    .edit_rich_menu(EditRichMenuRequest {
+                        outcome: None,
+                        target,
+                        blocks: &blocks,
+                    })
+                    .await?;
+            }
+            return Ok(());
         }
-        let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale());
+        let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale(), Screen::Main);
         send_rich_menu(
             self.messenger.as_ref(),
             None,
             input.access.chat_id,
             input.chat_cfg,
-            input.reply_to_message_id,
+            input.message_id.filter(|&id| id > 0),
             input.access.ephemeral_message_id,
             &blocks,
         )
@@ -96,6 +107,7 @@ pub struct SetInput<'a> {
     pub access: MenuAccessInput<'a>,
     pub rich_message_id: Option<i64>,
     pub action: VideoPreferenceAction,
+    pub back_to: Screen,
     pub chat_cfg: &'a ChatConfig,
 }
 
@@ -133,10 +145,10 @@ where
             VideoPreferenceAction::Reset => dto.with_video_max_height(None).with_video_codec(None).with_video_container(None),
         };
         let blocks = match self.update_chat_cfg.execute(UpdateChatConfigInput { dto }).await {
-            Ok(chat_cfg) => render_preferences(chat_cfg.video_preferences, chat_cfg.locale()),
+            Ok(chat_cfg) => render_preferences(chat_cfg.video_preferences, chat_cfg.locale(), input.back_to),
             Err(err) => {
                 error!(err = %self.error_formatter.format(&err), "Update video preferences error");
-                let mut blocks = render_preferences(input.chat_cfg.video_preferences, locale);
+                let mut blocks = render_preferences(input.chat_cfg.video_preferences, locale, input.back_to);
                 blocks.insert(
                     1,
                     RichBlock::Paragraph(t!("format.preferences.error", locale = locale.as_str()).into_owned()),
