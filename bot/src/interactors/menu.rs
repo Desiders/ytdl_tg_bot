@@ -243,12 +243,15 @@ where
         {
             match err {
                 MessengerError::AdministratorRequired(_) if ephemeral.is_some() => {
-                    self.send_notice(
-                        chat_id,
-                        command_message_id,
-                        Notice::new(t!("menu.bot_admin_required", locale = locale.as_str()).into_owned()),
-                    )
-                    .await;
+                    let locale = locale.as_str();
+                    let admin_notice = t!("menu.bot_admin_required", locale = locale);
+                    let text = if command_message_id.is_some() {
+                        let help = start_intro(&t!("menu.group_start_help", locale = locale), locale, true);
+                        format!("{help}\n\n{admin_notice}")
+                    } else {
+                        admin_notice.into_owned()
+                    };
+                    self.send_notice(chat_id, command_message_id, Notice::new(text)).await;
                 }
                 err => error!(err = %self.error_formatter.format(&err), "Send menu error"),
             }
@@ -819,6 +822,23 @@ struct View {
     keyboard: Keyboard,
 }
 
+fn main_menu_text(page: &Page<'_>) -> String {
+    let locale = page.locale.as_str();
+    let intro = t!("menu.main", locale = locale);
+    let choose = t!("menu.choose_section", locale = locale);
+    let intro = start_intro(&intro, locale, !page.is_group);
+    format!("{intro}\n\n{choose}")
+}
+
+fn start_intro(intro: &str, locale: &str, show_music_recognition: bool) -> String {
+    let mut text = intro.to_owned();
+    if show_music_recognition {
+        text.push(' ');
+        text.push_str(&t!("menu.music_recognition", locale = locale));
+    }
+    text
+}
+
 #[allow(clippy::too_many_lines)]
 fn render(screen: Screen, page: &Page<'_>) -> View {
     let locale = page.locale.as_str();
@@ -827,7 +847,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
 
     let (text, buttons) = match screen {
         Screen::Main => (
-            t!("menu.main", locale = locale).into_owned(),
+            main_menu_text(page),
             vec![
                 open(label("menu.btn_settings"), Screen::Settings),
                 open(label("menu.btn_language"), Screen::Language),

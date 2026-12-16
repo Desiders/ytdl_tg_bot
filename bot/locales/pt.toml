@@ -188,11 +188,10 @@ error = "Não foi possível mudar o idioma"
 name = "Português (Brasil)"
 
 [menu]
-main = """
-Envie um link para baixar um vídeo, um áudio ou uma foto.
-
-Escolha uma opção:\
-"""
+main = "Envie um link para baixar um vídeo, um áudio ou uma foto."
+choose_section = "Escolha uma opção:"
+group_start_help = "Envie um link para baixar um vídeo, um áudio, uma foto ou uma publicação."
+music_recognition = "Também posso identificar uma música a partir de uma gravação de áudio."
 settings = "<b>Configurações</b>"
 group_settings = "<b>Configurações</b>\nO idioma, o formato de vídeo e a exibição do link na legenda são preferências pessoais. A lista de exceções vale para toda a conversa."
 language = "<b>Idioma</b>"

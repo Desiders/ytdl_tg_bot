@@ -188,11 +188,10 @@ error = "Gagal mengubah bahasa"
 name = "Bahasa Indonesia"
 
 [menu]
-main = """
-Kirim tautan untuk mengunduh video, audio, atau foto.
-
-Pilih salah satu opsi:\
-"""
+main = "Kirim tautan untuk mengunduh video, audio, atau foto."
+choose_section = "Pilih salah satu opsi:"
+group_start_help = "Kirim tautan untuk mengunduh video, audio, foto, atau postingan."
+music_recognition = "Aku juga bisa mengenali lagu dari rekaman audio."
 settings = "<b>Pengaturan</b>"
 group_settings = "<b>Pengaturan</b>\nBahasa, format video, dan tampilan tautan di keterangan hanya berlaku untukmu. Daftar pengecualian berlaku untuk seluruh chat."
 language = "<b>Bahasa</b>"

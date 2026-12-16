@@ -188,11 +188,10 @@ error = "Failed to change language"
 name = "English"
 
 [menu]
-main = """
-Send me a link to download a video, audio file or photo.
-
-Choose an option below.\
-"""
+main = "Send me a link to download a video, audio file or photo."
+choose_section = "Choose an option below."
+group_start_help = "Send me a link to download a video, audio file, photo or post."
+music_recognition = "I can also identify a song from an audio recording."
 settings = "<b>Settings</b>"
 group_settings = "<b>Settings</b>\nLanguage, video format and caption links are personal. The list of excluded domains applies to everyone in this chat."
 language = "<b>Language</b>"

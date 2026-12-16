@@ -188,11 +188,10 @@ error = "Không thể đổi ngôn ngữ"
 name = "Tiếng Việt"
 
 [menu]
-main = """
-Gửi liên kết để tải video, âm thanh hoặc ảnh.
-
-Chọn một mục bên dưới:\
-"""
+main = "Gửi liên kết để tải video, âm thanh hoặc ảnh."
+choose_section = "Chọn một mục bên dưới:"
+group_start_help = "Gửi liên kết để tải video, âm thanh, ảnh hoặc bài đăng."
+music_recognition = "Tôi cũng có thể nhận diện bài hát từ bản ghi âm."
 settings = "<b>Cài đặt</b>"
 group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và việc hiển thị liên kết chỉ áp dụng cho bạn. Danh sách loại trừ áp dụng cho cả nhóm."
 language = "<b>Ngôn ngữ</b>"

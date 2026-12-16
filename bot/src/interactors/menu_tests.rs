@@ -986,17 +986,65 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
         assert_eq!(events.len(), 2 + usize::from(should_delete) + notice_events, "{events:?}");
         assert_eq!(events[0], "ephemeral send -2:1:None");
         assert!(events[1].starts_with("send "));
+        if screen == Screen::Main {
+            let intro = t!("menu.main", locale = locale.as_str());
+            let choose = t!("menu.choose_section", locale = locale.as_str());
+            assert!(events[1].starts_with(&format!("send {intro}\n\n{choose}")));
+        }
         if should_delete {
             assert_eq!(events[2], "delete -2:7");
         } else if should_notify {
-            assert_eq!(
-                events[2],
-                format!("notice -2 {}", t!("menu.bot_admin_required", locale = locale.as_str()))
-            );
+            let admin_notice = t!("menu.bot_admin_required", locale = locale.as_str());
             if screen == Screen::Main {
+                let help = t!("menu.group_start_help", locale = locale.as_str());
+                let music = t!("menu.music_recognition", locale = locale.as_str());
+                assert_eq!(events[2], format!("notice -2 {help} {music}\n\n{admin_notice}"));
                 assert_eq!(events[3], "reply 7");
+            } else {
+                assert_eq!(events[2], format!("notice -2 {admin_notice}"));
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn menu_delivery_for_private_start_does_not_send_a_group_notice() {
+    let fixture = Fixture::new(&[]).await;
+    let Saved { config, exclude_domains } = fixture.chat().await;
+    let main_menu = fixture.saved_menu(Screen::Main).await;
+    let locale = config.locale().as_str();
+    let intro = t!("menu.main", locale = locale);
+    let music = t!("menu.music_recognition", locale = locale);
+    let choose = t!("menu.choose_section", locale = locale);
+    assert!(main_menu.starts_with(&format!("{intro} {music}\n\n{choose}")));
+    assert!(!main_menu.contains(t!("menu.bot_admin_required", locale = locale).as_ref()));
+
+    for send_error in [
+        None,
+        Some(MessengerError::AdministratorRequired("Synthetic permission failure".into())),
+    ] {
+        fixture.events.lock().unwrap().clear();
+        *fixture.menu_send_error.lock().unwrap() = send_error;
+        fixture
+            .open_menu
+            .as_ref()
+            .execute(OpenMenuInput {
+                access: access_input(CHAT_ID, None),
+                target: MenuTarget::Send {
+                    chat_id: CHAT_ID,
+                    ephemeral: None,
+                    command_message_id: None,
+                },
+                screen: Screen::Main,
+                notice: None,
+                chat_cfg: &config,
+                exclude_domains: &exclude_domains,
+                fsm: &fixture.fsm,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(fixture.events(), [format!("send {main_menu}")]);
     }
 }
 
