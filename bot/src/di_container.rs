@@ -669,7 +669,7 @@ mod tests {
         let container = Container::new(registry! {
             provide(App, declare::<TelegramMessenger>()),
             scope(App) [
-                provide(instance(BotConfig { token: "123:synthetic".into(), src_url: "https://example.test".into() })),
+                provide(instance(BotConfig { token: "123:synthetic".into(), src_url: "https://example.test".into(), news_url: None })),
                 provide(instance(TimeoutsConfig::default())),
             ],
             provide(App, move || {

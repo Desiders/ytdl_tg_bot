@@ -188,6 +188,7 @@ where
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
             src_url: &self.cfg.bot.src_url,
+            news_url: self.cfg.bot.news_url.as_deref(),
             username: self.username(screen).await,
             stats: self.stats_text(screen, locale).await,
         };
@@ -813,6 +814,7 @@ struct Page<'a> {
     domains: &'a [String],
     max_file_size_in_mb: u64,
     src_url: &'a str,
+    news_url: Option<&'a str>,
     username: String,
     stats: String,
 }
@@ -846,9 +848,8 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
     let back = |to: Screen| open(label("menu.btn_back"), to);
 
     let (text, buttons) = match screen {
-        Screen::Main => (
-            main_menu_text(page),
-            vec![
+        Screen::Main => {
+            let mut buttons = vec![
                 open(label("menu.btn_settings"), Screen::Settings),
                 open(label("menu.btn_language"), Screen::Language),
                 open(label("menu.btn_help"), Screen::Help),
@@ -857,8 +858,18 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                     text: label("menu.btn_source"),
                     action: ButtonAction::Url(page.src_url.to_owned()),
                 },
-            ],
-        ),
+            ];
+            if let Some(url) = page.news_url.map(str::trim).filter(|url| !url.is_empty()) {
+                buttons.insert(
+                    0,
+                    Button {
+                        text: label("menu.btn_news"),
+                        action: ButtonAction::Url(url.to_owned()),
+                    },
+                );
+            }
+            (main_menu_text(page), buttons)
+        }
         Screen::Settings => (
             label(if page.is_group { "menu.group_settings" } else { "menu.settings" }),
             vec![
@@ -1010,6 +1021,7 @@ mod tests {
             domains,
             max_file_size_in_mb: 50,
             src_url: "https://example.com/source",
+            news_url: None,
             username: "test_bot".to_owned(),
             stats: "stats".to_owned(),
         }
@@ -1058,6 +1070,29 @@ mod tests {
             assert!(!view.text.is_empty(), "{screen:?}");
             assert!(view.keyboard.rows.iter().all(|row| row.len() == 1), "{screen:?}");
         }
+    }
+
+    #[test]
+    fn configured_news_link_appears_before_settings() {
+        let mut page = page(&[]);
+        let default = render(Screen::Main, &page);
+        assert_eq!(callbacks(&default)[0], "open:settings");
+
+        page.news_url = Some(" ");
+        let blank = render(Screen::Main, &page);
+        assert_eq!(blank.keyboard.rows.len(), default.keyboard.rows.len());
+        assert_eq!(callbacks(&blank), callbacks(&default));
+
+        page.news_url = Some("https://example.test/news");
+        let view = render(Screen::Main, &page);
+        assert_eq!(view.keyboard.rows.len(), default.keyboard.rows.len() + 1);
+        assert_eq!(view.keyboard.rows[0][0].text, "📰 News");
+        assert!(matches!(
+            &view.keyboard.rows[0][0].action,
+            ButtonAction::Url(url) if url == "https://example.test/news"
+        ));
+        assert!(matches!(&view.keyboard.rows[1][0].action, ButtonAction::Callback(data) if data == "open:settings"));
+        assert_eq!(callbacks(&view), callbacks(&default));
     }
 
     #[test]

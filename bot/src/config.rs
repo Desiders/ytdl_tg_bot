@@ -18,6 +18,7 @@ const DEFAULT_QUEUE_CLAIM_MIN_IDLE_MS: u64 =
 pub struct BotConfig {
     pub token: Box<str>,
     pub src_url: Box<str>,
+    pub news_url: Option<Box<str>>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

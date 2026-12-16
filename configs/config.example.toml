@@ -1,6 +1,8 @@
 [bot]
 token = "..."
 src_url = "https://github.com/.../..."
+# Optional link for the News button in the main menu.
+# news_url = "https://t.me/your_news_channel"
 
 [logging]
 dirs = "info,hyper=warn,reqwest=warn,tokio_util::codec=warn"
