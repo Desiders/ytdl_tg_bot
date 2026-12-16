@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use rust_i18n::t;
 use telers::{
@@ -7,7 +7,7 @@ use telers::{
     fsm::{storage::Error as FsmError, Context, MemoryStorage},
     utils::text::{html_code, html_expandable_blockquote, html_quote, html_text_link},
 };
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     config::Config,
@@ -16,6 +16,7 @@ use crate::{
     locale::Locale,
     services::{
         chat,
+        downloaded_media::GetSourceCount,
         menu_access::{MenuAccess, MenuAccessInput},
         menu_message_cache::MenuMessageCache,
         messenger::{
@@ -27,10 +28,12 @@ use crate::{
     value_objects::{
         format::OPEN_VIDEO_PREFERENCES,
         menu::{DeleteDomain, DomainKey, MenuState, OpenScreen, Screen, SetLanguage, SetLinkVisibility},
+        ChatType,
     },
 };
 
 pub type Fsm = Context<MemoryStorage>;
+const SOURCE_COUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub enum MenuTarget<'a> {
     Send {
@@ -66,6 +69,7 @@ pub struct OpenMenu<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     messenger: Arc<Messenger>,
     stats: Arc<stats::Stats<Messenger>>,
+    get_source_count: Arc<GetSourceCount>,
     access: Arc<MenuAccess<Messenger>>,
     message_cache: Arc<MenuMessageCache>,
 }
@@ -77,6 +81,7 @@ impl<Messenger> OpenMenu<Messenger> {
         error_formatter: Arc<ErrorFormatter>,
         messenger: Arc<Messenger>,
         stats: Arc<stats::Stats<Messenger>>,
+        get_source_count: Arc<GetSourceCount>,
         access: Arc<MenuAccess<Messenger>>,
         message_cache: Arc<MenuMessageCache>,
     ) -> Self {
@@ -85,6 +90,7 @@ impl<Messenger> OpenMenu<Messenger> {
             error_formatter,
             messenger,
             stats,
+            get_source_count,
             access,
             message_cache,
         }
@@ -191,6 +197,7 @@ where
             news_url: self.cfg.bot.news_url.as_deref(),
             username: self.username(screen).await,
             stats: self.stats_text(screen, locale).await,
+            source_count: self.source_count(screen, input.access.chat_type).await,
         };
         let mut view = render(screen, &page);
 
@@ -247,7 +254,7 @@ where
                     let locale = locale.as_str();
                     let admin_notice = t!("menu.bot_admin_required", locale = locale);
                     let text = if command_message_id.is_some() {
-                        let help = start_intro(&t!("menu.group_start_help", locale = locale), locale, true);
+                        let help = start_intro(&t!("menu.group_start_help", locale = locale), locale, true, None);
                         format!("{help}\n\n{admin_notice}")
                     } else {
                         admin_notice.into_owned()
@@ -340,6 +347,23 @@ where
             self.stats.text(locale.as_str()).await
         } else {
             String::new()
+        }
+    }
+
+    async fn source_count(&self, screen: Screen, chat_type: ChatType) -> Option<usize> {
+        if screen != Screen::Main || chat_type != ChatType::Private {
+            return None;
+        }
+        match tokio::time::timeout(SOURCE_COUNT_TIMEOUT, self.get_source_count.execute()).await {
+            Ok(Ok(count)) => Some(count),
+            Ok(Err(err)) => {
+                warn!(err = %self.error_formatter.format(&err), "Could not count download sources");
+                None
+            }
+            Err(_) => {
+                warn!("Counting download sources timed out");
+                None
+            }
         }
     }
 }
@@ -817,6 +841,7 @@ struct Page<'a> {
     news_url: Option<&'a str>,
     username: String,
     stats: String,
+    source_count: Option<usize>,
 }
 
 struct View {
@@ -828,15 +853,19 @@ fn main_menu_text(page: &Page<'_>) -> String {
     let locale = page.locale.as_str();
     let intro = t!("menu.main", locale = locale);
     let choose = t!("menu.choose_section", locale = locale);
-    let intro = start_intro(&intro, locale, !page.is_group);
+    let intro = start_intro(&intro, locale, !page.is_group, page.source_count);
     format!("{intro}\n\n{choose}")
 }
 
-fn start_intro(intro: &str, locale: &str, show_music_recognition: bool) -> String {
+fn start_intro(intro: &str, locale: &str, show_music_recognition: bool, source_count: Option<usize>) -> String {
     let mut text = intro.to_owned();
     if show_music_recognition {
         text.push(' ');
         text.push_str(&t!("menu.music_recognition", locale = locale));
+    }
+    if let Some(count) = source_count {
+        text.push_str("\n\n");
+        text.push_str(&t!("menu.successful_sources", locale = locale, count = count));
     }
     text
 }
@@ -1024,6 +1053,7 @@ mod tests {
             news_url: None,
             username: "test_bot".to_owned(),
             stats: "stats".to_owned(),
+            source_count: None,
         }
     }
 

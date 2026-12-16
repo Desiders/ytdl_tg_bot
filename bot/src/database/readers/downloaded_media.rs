@@ -142,6 +142,19 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             .collect())
     }
 
+    async fn get_domains(&self) -> Result<Vec<String>, ErrorKind<Infallible>> {
+        use downloaded_media::{Column::Domain, Entity};
+
+        Ok(Entity::find()
+            .select_only()
+            .column(Domain)
+            .distinct()
+            .filter(Domain.is_not_null())
+            .into_tuple::<String>()
+            .all(self.conn)
+            .await?)
+    }
+
     async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>> {
         use downloaded_media::{
             Column::{CreatedAt, Domain, FileId},

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
-    entities::{Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains},
+    entities::{language::Language, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains},
     locale::Locale,
     services::{
         chat, downloaded_media,
@@ -338,6 +338,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
+                Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
             )),
@@ -349,6 +350,23 @@ impl Fixture {
             _postgres: postgres,
             _redis: redis,
         }
+    }
+
+    async fn add_downloaded_video(&self, id: &str, domain: Option<&str>) {
+        downloaded_media::AddVideo::new(self.tx_manager.clone())
+            .execute(downloaded_media::AddMediaInput {
+                file_id: format!("file-{id}"),
+                id: id.into(),
+                display_id: None,
+                description: None,
+                media_format_id: None,
+                domain: domain.map(ToOwned::to_owned),
+                audio_language: Language::default(),
+                sections: None,
+                overwrite_cache: false,
+            })
+            .await
+            .unwrap();
     }
 
     async fn chat(&self) -> Saved {
@@ -931,6 +949,7 @@ async fn a_missing_cached_group_menu_sends_a_notice_without_changing_its_scope()
 #[tokio::test]
 async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
     let fixture = Fixture::new(&[]).await;
+    fixture.add_downloaded_video("example", Some("archive.example.org")).await;
     let Saved {
         mut config,
         exclude_domains,
@@ -986,6 +1005,8 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
         assert_eq!(events.len(), 2 + usize::from(should_delete) + notice_events, "{events:?}");
         assert_eq!(events[0], "ephemeral send -2:1:None");
         assert!(events[1].starts_with("send "));
+        let sources = t!("menu.successful_sources", locale = locale.as_str(), count = 1);
+        assert!(!events[1].contains(sources.as_ref()));
         if screen == Screen::Main {
             let intro = t!("menu.main", locale = locale.as_str());
             let choose = t!("menu.choose_section", locale = locale.as_str());
@@ -1011,12 +1032,28 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
 async fn menu_delivery_for_private_start_does_not_send_a_group_notice() {
     let fixture = Fixture::new(&[]).await;
     let Saved { config, exclude_domains } = fixture.chat().await;
+    assert!(fixture
+        .saved_menu(Screen::Main)
+        .await
+        .contains("Sources with successful downloads — 0."));
+    for (id, domain) in [
+        ("one", Some("first.example.co.uk")),
+        ("two", Some("first.example.co.uk")),
+        ("three", Some("MEDIA.Example.co.uk.")),
+        ("four", Some("example.co.uk")),
+        ("five", Some("another.co.uk")),
+        ("six", Some("example.net")),
+        ("seven", None),
+        ("eight", Some("")),
+    ] {
+        fixture.add_downloaded_video(id, domain).await;
+    }
     let main_menu = fixture.saved_menu(Screen::Main).await;
     let locale = config.locale().as_str();
     let intro = t!("menu.main", locale = locale);
     let music = t!("menu.music_recognition", locale = locale);
     let choose = t!("menu.choose_section", locale = locale);
-    assert!(main_menu.starts_with(&format!("{intro} {music}\n\n{choose}")));
+    assert!(main_menu.starts_with(&format!("{intro} {music}\n\nSources with successful downloads — 3.\n\n{choose}")));
     assert!(!main_menu.contains(t!("menu.bot_admin_required", locale = locale).as_ref()));
 
     for send_error in [

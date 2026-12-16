@@ -7,9 +7,11 @@ use crate::{
     value_objects::MediaType,
 };
 
-use std::{convert::Infallible, sync::Arc};
+use psl::Psl as _;
+use std::{collections::HashSet, convert::Infallible, sync::Arc};
 use time::OffsetDateTime;
 use tracing::{info, instrument};
+use url::Host;
 
 pub struct AddMediaInput {
     pub file_id: String,
@@ -261,6 +263,47 @@ impl Interactor<GetRandomMediaInput<'_>> for &GetRandomAudio {
 
         Ok(media)
     }
+}
+
+pub struct GetSourceCount {
+    tx_manager: Arc<Box<dyn TxManager>>,
+}
+
+impl GetSourceCount {
+    #[must_use]
+    pub const fn new(tx_manager: Arc<Box<dyn TxManager>>) -> Self {
+        Self { tx_manager }
+    }
+
+    pub async fn execute(&self) -> Result<usize, ErrorKind<Infallible>> {
+        let domains = self.tx_manager.downloaded_media_reader().get_domains().await?;
+        Ok(domains
+            .iter()
+            .filter_map(|domain| source_host(domain))
+            .collect::<HashSet<_>>()
+            .len())
+    }
+}
+
+fn source_host(host: &str) -> Option<String> {
+    let host = Host::parse(host.trim().trim_end_matches('.')).ok()?;
+    Some(match host {
+        Host::Domain(domain) => registrable_domain(&domain).unwrap_or(&domain).to_owned(),
+        ip => ip.to_string(),
+    })
+}
+
+fn registrable_domain(host: &str) -> Option<&str> {
+    let mut suffix = psl::List.suffix(host.as_bytes())?;
+    // Group private hosting suffixes with their parent site.
+    while suffix.typ() == Some(psl::Type::Private) {
+        let (_, parent) = std::str::from_utf8(suffix.as_bytes()).ok()?.split_once('.')?;
+        suffix = psl::List.suffix(parent.as_bytes())?;
+    }
+    let suffix_start = host.len() - suffix.as_bytes().len();
+    let name = host[..suffix_start].strip_suffix('.')?;
+    let domain_start = name.rfind('.').map_or(0, |dot| dot + 1);
+    Some(&host[domain_start..])
 }
 
 pub struct GetStats {

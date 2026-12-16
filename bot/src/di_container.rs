@@ -312,6 +312,7 @@ registry! {
             }
         ),
         provide(|Inject(tx_manager)| async move { Ok(downloaded_media::GetStats::new(tx_manager)) }),
+        provide(|Inject(tx_manager)| async move { Ok(downloaded_media::GetSourceCount::new(tx_manager)) }),
         provide(|Inject(cfg), Inject(tx_manager)| async move { Ok(downloaded_media::GetRandomVideo::new(cfg, tx_manager)) }),
         provide(|Inject(cfg), Inject(tx_manager)| async move { Ok(downloaded_media::GetRandomAudio::new(cfg, tx_manager)) }),
 
@@ -354,9 +355,10 @@ registry! {
             Inject(error_formatter),
             Inject(messenger): Inject<Messenger>,
             Inject(stats),
+            Inject(get_source_count),
             Inject(access),
             Inject(menu_message_cache)| async move {
-                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, access, menu_message_cache))
+                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, get_source_count, access, menu_message_cache))
             }
         ),
         provide(|

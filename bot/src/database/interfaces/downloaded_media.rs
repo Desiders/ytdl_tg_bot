@@ -26,6 +26,7 @@ pub trait DownloadedMediaReader: Send + Sync {
         media_type: MediaType,
         domains: &[String],
     ) -> Result<Vec<DownloadedMedia>, ErrorKind<Infallible>>;
+    async fn get_domains(&self) -> Result<Vec<String>, ErrorKind<Infallible>>;
     async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>>;
 }
 
