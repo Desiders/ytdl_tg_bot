@@ -114,6 +114,15 @@ queue_unavailable = "Unavailable"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
 
+trends_title = "Downloads and chats"
+trends_period = "%{days} days"
+trends_as_of = "Through %{date} UTC · %{chats} known chats"
+trends_axes = "Left axis, rolling average of up to 7 complete days in this bot run: 🔵 Downloads served, 🟢 from cache (included in downloads served). Right axis: 🟣 Known chats."
+trends_pending = "Delivery and cache averages appear after the first complete UTC day of this bot run. 🟣 Known chats use the right axis."
+trends_unavailable = "Trends are temporarily unavailable."
+trends_expired = "This snapshot has expired. Use Refresh to load current statistics."
+trends_overview = "Overview"
+
 [progress]
 sending = "Sending..."
 downloading = "Downloading..."

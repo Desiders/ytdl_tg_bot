@@ -39,6 +39,7 @@ use crate::{
             UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
+        stats_trends::{DeliveryStats, TrendSnapshots},
     },
     utils::ErrorFormatter,
     value_objects::{
@@ -248,6 +249,10 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
     for block in blocks {
         match block {
             RichBlock::Heading(text) | RichBlock::Paragraph(text) => lines.push(text.clone()),
+            RichBlock::Photo(bytes) => {
+                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+                lines.push("[chart photo]".into());
+            }
             RichBlock::Choice { button, selected, .. } => {
                 let marker = if *selected { "◉" } else { "○" };
                 lines.push(format!("{marker} {}", button_data(button)));
@@ -294,7 +299,7 @@ impl Fixture {
         Migrator::up(&conn, None).await.unwrap();
 
         let tx_manager: Arc<Box<dyn TxManager>> = Arc::new(Box::new(SeaOrmTxManager::new(
-            Arc::new(conn),
+            Arc::new(conn.clone()),
             Arc::new(TxManagerFactories::default()),
         )));
 
@@ -316,6 +321,7 @@ impl Fixture {
 
         let redis = queue::test_support::Fixture::new().await;
         let message_cache = Arc::new(MenuMessageCache::new(redis.connection()));
+        let delivery_stats = Arc::new(DeliveryStats::default());
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let menu_send_error = Arc::new(Mutex::new(None));
@@ -338,6 +344,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
+                Arc::new(TrendSnapshots::new(Arc::new(conn), delivery_stats)),
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
@@ -454,6 +461,56 @@ impl Fixture {
 
 fn domains(count: usize) -> Vec<String> {
     (0..count).map(|index| format!("site{index}.example")).collect()
+}
+
+#[tokio::test]
+async fn trend_period_edits_one_photo_and_reuses_the_snapshot() {
+    use crate::value_objects::menu::OpenScreen;
+    use telers::callback_data::CallbackData as _;
+
+    let fixture = Fixture::new(&[]).await;
+    let Saved { config, exclude_domains } = fixture.chat().await;
+    let open = |screen| {
+        fixture.open_menu.as_ref().execute(OpenMenuInput {
+            access: access_input(CHAT_ID, Some(CALLBACK_ID)),
+            target: EDIT,
+            screen,
+            notice: None,
+            chat_cfg: &config,
+            exclude_domains: &exclude_domains,
+            fsm: &fixture.fsm,
+        })
+    };
+    open(Screen::Trends).await.unwrap();
+    let events = fixture.events();
+    assert_eq!(events[0], "answer None");
+    assert!(events[1].starts_with("edit rich "));
+    assert_eq!(events[1].matches("[chart photo]").count(), 1);
+    assert!(events[1].contains("✓ 30 days"));
+    let callback = events[1]
+        .split_whitespace()
+        .find(|word| word.starts_with("open:trend.") && word.ends_with(".60]"))
+        .unwrap()
+        .trim_end_matches(']');
+    let screen = OpenScreen::unpack(callback).unwrap().screen;
+    assert!(matches!(screen, Screen::TrendPeriod { days: 60, .. }));
+
+    let mut group = Chat::new(-42, None, ChatType::Group);
+    group.created_at -= time::Duration::days(1);
+    chat::SaveChat::new(fixture.tx_manager.clone())
+        .execute(chat::SaveChatInput {
+            chat: group,
+            chat_config: ChatConfig::new(-42, false, "en".into()),
+        })
+        .await
+        .unwrap();
+    open(screen).await.unwrap();
+    let events = fixture.events();
+    assert!(events[3].contains("✓ 60 days"));
+    assert!(events[3].contains("0 known chats"));
+    assert_eq!(events[3].matches("[chart photo]").count(), 1);
+    open(Screen::Trends).await.unwrap();
+    assert!(fixture.events()[5].contains("1 known chats"));
 }
 
 #[tokio::test]

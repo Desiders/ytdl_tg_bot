@@ -234,6 +234,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
                 return None;
             }
             Some(MediaInPlaylist {
+                cache_hit: false,
                 media_type: MediaType::Photo,
                 source_id: None,
                 file_id: photo,
@@ -254,6 +255,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
         } => {
             photos[0].description.clone_from(description);
             photos.push(MediaInPlaylist {
+                cache_hit: true,
                 media_type: MediaType::Video,
                 source_id: Some(std::mem::take(source_id)),
                 file_id: std::mem::take(file_id),

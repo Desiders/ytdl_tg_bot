@@ -914,6 +914,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             skipped: vec![],
             cached: (0..count)
                 .map(|index| MediaInPlaylist {
+                    cache_hit: true,
                     source_id: None,
                     media_type,
                     description: None,
@@ -927,6 +928,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
         let mut mixed = playlist(1);
         if let GetMediaByURLKind::Playlist { cached, .. } = &mut mixed {
             cached.push(MediaInPlaylist {
+                cache_hit: true,
                 source_id: None,
                 media_type,
                 description: None,
@@ -2099,6 +2101,7 @@ async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_grou
         .await;
         let items = [
             MediaInPlaylist {
+                cache_hit: false,
                 media_type: MediaType::Video,
                 source_id: None,
                 file_id: "synthetic-video-id".into(),
@@ -2107,6 +2110,7 @@ async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_grou
                 webpage_url: Some(fixture.url.clone()),
             },
             MediaInPlaylist {
+                cache_hit: false,
                 media_type: MediaType::Photo,
                 source_id: None,
                 file_id: photo_url.into(),

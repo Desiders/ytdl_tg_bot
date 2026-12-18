@@ -647,6 +647,7 @@ mod tests {
     fn album_maps_failed_batches_to_original_indices_and_bounds_escaped_details() {
         let url = Url::parse("https://example.test/album").unwrap();
         let ready = [1, 2, 4, 5, 6, 8, 9, 10].map(|playlist_index| MediaInPlaylist {
+            cache_hit: false,
             source_id: None,
             media_type: MediaType::Video,
             file_id: String::new(),

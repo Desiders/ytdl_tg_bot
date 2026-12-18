@@ -1,6 +1,9 @@
 use telers::{CallbackData, CallbackDataError, CallbackDataValue};
+use uuid::Uuid;
 
 use crate::locale::Locale;
+
+pub const TREND_PERIODS: [u8; 3] = [30, 60, 90];
 
 /// A chat menu screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,8 @@ pub enum Screen {
     HelpInline,
     HelpGuest,
     Stats,
+    Trends,
+    TrendPeriod { snapshot: Uuid, days: u8 },
     Domains,
     DomainAdd,
     Domain { key: DomainKey },
@@ -90,6 +95,8 @@ impl CallbackDataValue for Screen {
             Self::HelpInline => "help_inline".to_owned(),
             Self::HelpGuest => "help_guest".to_owned(),
             Self::Stats => "stats".to_owned(),
+            Self::Trends => "trends".to_owned(),
+            Self::TrendPeriod { snapshot, days } => format!("trend.{}.{days}", snapshot.simple()),
             Self::Domains => "domains".to_owned(),
             Self::DomainAdd => "domain_add".to_owned(),
             Self::Domain { key } => format!("domain.{}", key.encode()?),
@@ -112,10 +119,17 @@ impl CallbackDataValue for Screen {
             "help_inline" => Self::HelpInline,
             "help_guest" => Self::HelpGuest,
             "stats" => Self::Stats,
+            "trends" => Self::Trends,
             "domains" => Self::Domains,
             "domain_add" => Self::DomainAdd,
             _ => {
                 let (name, key) = value.split_once('.').ok_or_else(invalid)?;
+                if name == "trend" {
+                    let (id, days) = key.split_once('.').ok_or_else(invalid)?;
+                    let snapshot = Uuid::parse_str(id).map_err(|_| invalid())?;
+                    let days = days.parse().ok().filter(|days| TREND_PERIODS.contains(days)).ok_or_else(invalid)?;
+                    return Ok(Self::TrendPeriod { snapshot, days });
+                }
                 let key = DomainKey::decode(key, field)?;
                 match name {
                     "domain" => Self::Domain { key },

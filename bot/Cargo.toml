@@ -17,6 +17,8 @@ futures-util = { version = "0.3", default-features = false }
 mutagen-rs = { version = "0.2.5", default-features = false }
 nix = { version = "0.31", features = ["fs"], default-features = false }
 proto = { path = "../proto" }
+plotters = { version = "0.3.7", features = ["ab_glyph", "bitmap_backend", "line_series", "point_series"], default-features = false }
+png = "0.18"
 psl = { version = "2.1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 redis = { version = "0.32", features = ["tokio-comp", "connection-manager", "streams"], default-features = false }

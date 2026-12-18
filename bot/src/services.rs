@@ -10,4 +10,5 @@ pub mod node_router;
 pub mod progress_throttle;
 pub mod queue;
 pub mod send_media;
+pub mod stats_trends;
 pub mod yt_toolkit;

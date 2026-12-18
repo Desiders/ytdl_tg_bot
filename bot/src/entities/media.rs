@@ -290,6 +290,8 @@ impl Playlist {
 
 #[derive(Clone, Debug)]
 pub struct MediaInPlaylist {
+    /// Whether this file ID came from the cache before preparing the playlist.
+    pub cache_hit: bool,
     pub media_type: MediaType,
     pub source_id: Option<String>,
     /// Telegram file ID, or an HTTP URL for a photo sent directly in a media group.

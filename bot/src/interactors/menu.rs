@@ -23,6 +23,7 @@ use crate::{
             AnswerCallbackRequest, Button, ButtonAction, DeleteMessageRequest, EditMenuRequest, EphemeralMessage, Keyboard, MenuMessage,
             MessengerError, MessengerPort, SendMenuRequest, SendTextRequest, TextFormat,
         },
+        stats_trends::TrendSnapshots,
     },
     utils::ErrorFormatter,
     value_objects::{
@@ -31,6 +32,8 @@ use crate::{
         ChatType,
     },
 };
+
+mod trends;
 
 pub type Fsm = Context<MemoryStorage>;
 const SOURCE_COUNT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -69,6 +72,7 @@ pub struct OpenMenu<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     messenger: Arc<Messenger>,
     stats: Arc<stats::Stats<Messenger>>,
+    trends: Arc<TrendSnapshots>,
     get_source_count: Arc<GetSourceCount>,
     access: Arc<MenuAccess<Messenger>>,
     message_cache: Arc<MenuMessageCache>,
@@ -76,11 +80,13 @@ pub struct OpenMenu<Messenger> {
 
 impl<Messenger> OpenMenu<Messenger> {
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         cfg: Arc<Config>,
         error_formatter: Arc<ErrorFormatter>,
         messenger: Arc<Messenger>,
         stats: Arc<stats::Stats<Messenger>>,
+        trends: Arc<TrendSnapshots>,
         get_source_count: Arc<GetSourceCount>,
         access: Arc<MenuAccess<Messenger>>,
         message_cache: Arc<MenuMessageCache>,
@@ -90,6 +96,7 @@ impl<Messenger> OpenMenu<Messenger> {
             error_formatter,
             messenger,
             stats,
+            trends,
             get_source_count,
             access,
             message_cache,
@@ -159,7 +166,10 @@ where
             self.answer(callback_id, input.notice.as_ref()).await;
         }
         let domains = &input.exclude_domains.0;
-        let screen = existing_screen(input.screen, domains);
+        let screen = match input.screen {
+            Screen::Trends | Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
+            screen => existing_screen(screen, domains),
+        };
         if let Err(err) = track_input(screen, input.fsm).await {
             error!(%err, "Menu state error");
         }
@@ -187,6 +197,10 @@ where
         }
 
         let locale = input.chat_cfg.locale();
+        if matches!(screen, Screen::Trends | Screen::TrendPeriod { .. }) {
+            self.show_trends(screen, input.target, locale).await;
+            return Ok(());
+        }
         let page = Page {
             locale,
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
@@ -882,7 +896,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                 open(label("menu.btn_settings"), Screen::Settings),
                 open(label("menu.btn_language"), Screen::Language),
                 open(label("menu.btn_help"), Screen::Help),
-                open(label("menu.btn_stats"), Screen::Stats),
+                open(label("menu.btn_stats"), if page.is_group { Screen::Stats } else { Screen::Trends }),
                 Button {
                     text: label("menu.btn_source"),
                     action: ButtonAction::Url(page.src_url.to_owned()),
@@ -959,8 +973,12 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
         ),
         Screen::Stats => (
             page.stats.clone(),
-            vec![open(label("menu.btn_refresh"), Screen::Stats), back(Screen::Main)],
+            vec![
+                open(label("menu.btn_refresh"), Screen::Stats),
+                back(if page.is_group { Screen::Main } else { Screen::Trends }),
+            ],
         ),
+        Screen::Trends | Screen::TrendPeriod { .. } => unreachable!("Trends have a Rich Message renderer"),
         Screen::Domains => {
             let text = t!(
                 "menu.domains",

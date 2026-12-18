@@ -249,6 +249,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: true,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -281,6 +282,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: media.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -399,6 +401,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: false,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -547,6 +550,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: true,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -579,6 +583,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: media.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -694,6 +699,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: false,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -815,6 +821,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: true,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -845,6 +852,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: media.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
@@ -920,6 +928,7 @@ where
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
+                    cache_hit: false,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
