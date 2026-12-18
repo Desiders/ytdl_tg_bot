@@ -1,6 +1,9 @@
 use telers::{CallbackData, CallbackDataError, CallbackDataValue};
+use uuid::Uuid;
 
 use crate::locale::Locale;
+
+pub const TREND_PERIODS: [u8; 3] = [30, 60, 90];
 
 /// A chat menu screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,8 @@ pub enum Screen {
     HelpInline,
     HelpGuest,
     Stats,
+    Trends,
+    TrendPeriod { days: u8 },
     Domains,
     DomainAdd,
     Domain { key: DomainKey },
@@ -90,6 +95,8 @@ impl CallbackDataValue for Screen {
             Self::HelpInline => "help_inline".to_owned(),
             Self::HelpGuest => "help_guest".to_owned(),
             Self::Stats => "stats".to_owned(),
+            Self::Trends => "trends".to_owned(),
+            Self::TrendPeriod { days } => format!("trend.{days}"),
             Self::Domains => "domains".to_owned(),
             Self::DomainAdd => "domain_add".to_owned(),
             Self::Domain { key } => format!("domain.{}", key.encode()?),
@@ -112,10 +119,22 @@ impl CallbackDataValue for Screen {
             "help_inline" => Self::HelpInline,
             "help_guest" => Self::HelpGuest,
             "stats" => Self::Stats,
+            "trends" => Self::Trends,
             "domains" => Self::Domains,
             "domain_add" => Self::DomainAdd,
             _ => {
                 let (name, key) = value.split_once('.').ok_or_else(invalid)?;
+                if name == "trend" {
+                    // Older messages included a snapshot ID before the period.
+                    let days = if let Some((id, days)) = key.split_once('.') {
+                        Uuid::parse_str(id).map_err(|_| invalid())?;
+                        days
+                    } else {
+                        key
+                    };
+                    let days = days.parse().ok().filter(|days| TREND_PERIODS.contains(days)).ok_or_else(invalid)?;
+                    return Ok(Self::TrendPeriod { days });
+                }
                 let key = DomainKey::decode(key, field)?;
                 match name {
                     "domain" => Self::Domain { key },
@@ -182,6 +201,10 @@ mod tests {
             Screen::HelpInline,
             Screen::HelpGuest,
             Screen::Stats,
+            Screen::Trends,
+            Screen::TrendPeriod { days: 30 },
+            Screen::TrendPeriod { days: 60 },
+            Screen::TrendPeriod { days: 90 },
             Screen::Domains,
             Screen::DomainAdd,
             Screen::Domain {
@@ -203,9 +226,18 @@ mod tests {
             "open:domain_add.1",
             "open:domain",
             "open:domain.-1",
+            "open:trend.7",
+            "open:trend.invalid.60",
         ] {
             assert!(OpenScreen::unpack(packed).is_err(), "{packed}");
         }
+    }
+
+    #[test]
+    fn older_trend_buttons_still_select_their_period() {
+        let callback = OpenScreen::unpack("open:trend.019b4a3c22f07110b43d9c0123456789.60").unwrap();
+        assert_eq!(callback.screen, Screen::TrendPeriod { days: 60 });
+        assert_eq!(callback.pack().unwrap(), "open:trend.60");
     }
 
     #[test]

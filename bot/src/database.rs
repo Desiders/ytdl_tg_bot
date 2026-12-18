@@ -1,3 +1,4 @@
+pub mod chat_trends;
 mod factories;
 mod readers;
 mod repos;

@@ -114,6 +114,16 @@ queue_unavailable = "Không khả dụng"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Không thể lấy thống kê"
 
+trends_title = "Lượt tải và cuộc trò chuyện"
+trends_period = "%{days} ngày"
+trends_as_of = "Đến %{date} UTC · %{chats} cuộc trò chuyện đã biết"
+trends_downloads_line = "Lượt tải đã gửi"
+trends_downloads_average = "Trung bình trượt tối đa 7 ngày trọn vẹn kể từ khi bot khởi chạy"
+trends_chats_line = "Cuộc trò chuyện đã biết"
+trends_pending = "Xuất hiện sau ngày UTC trọn vẹn đầu tiên kể từ khi bot khởi chạy"
+trends_unavailable = "Xu hướng tạm thời không khả dụng."
+trends_overview = "Tổng quan"
+
 [progress]
 sending = "Đang gửi..."
 downloading = "Đang tải xuống..."

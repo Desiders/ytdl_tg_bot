@@ -114,6 +114,16 @@ queue_unavailable = "Tidak tersedia"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Gagal mengambil statistik"
 
+trends_title = "Unduhan dan obrolan"
+trends_period = "%{days} hari"
+trends_as_of = "Hingga %{date} UTC · %{chats} obrolan dikenal"
+trends_downloads_line = "Unduhan terkirim"
+trends_downloads_average = "Rata-rata berjalan hingga 7 hari penuh sejak bot dijalankan"
+trends_chats_line = "Obrolan dikenal"
+trends_pending = "Data muncul setelah hari UTC penuh pertama sejak bot dijalankan"
+trends_unavailable = "Tren sementara tidak tersedia."
+trends_overview = "Ringkasan"
+
 [progress]
 sending = "Mengirim..."
 downloading = "Mengunduh..."

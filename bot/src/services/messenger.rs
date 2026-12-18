@@ -152,6 +152,7 @@ pub enum ButtonStyle {
 pub enum RichBlock {
     Heading(String),
     Paragraph(String),
+    Photo(bytes::Bytes),
     Choice { button: Button, selected: bool, is_best: bool },
     Buttons(Vec<Button>),
     StyledButtons(Vec<(Button, ButtonStyle)>),

@@ -98,7 +98,7 @@ where
         .execute(menu::OpenMenuInput {
             access: message_access_input(&message),
             target: send_target(&message),
-            screen: Screen::Stats,
+            screen: Screen::Trends,
             notice: None,
             chat_cfg,
             exclude_domains: &exclude_domains,

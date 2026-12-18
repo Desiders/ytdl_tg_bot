@@ -1,7 +1,7 @@
 use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
-    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
+    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle, stats_trends::DeliveryStats},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
 };
@@ -29,8 +29,8 @@ use telers::{
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
-        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent,
-        LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
+        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading, InputRichMessage,
+        InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
     Bot, Either,
@@ -67,6 +67,7 @@ pub struct TelegramMessenger {
     timeouts_cfg: Arc<TimeoutsConfig>,
     limits: Arc<Mutex<RequestLimits>>,
     progress_throttle: Arc<ProgressThrottle>,
+    delivery_stats: Option<Arc<DeliveryStats>>,
 }
 
 struct RequestLimits {
@@ -96,6 +97,19 @@ impl TelegramMessenger {
             timeouts_cfg,
             limits: Arc::new(Mutex::new(RequestLimits::default())),
             progress_throttle,
+            delivery_stats: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_delivery_stats(mut self, stats: Arc<DeliveryStats>) -> Self {
+        self.delivery_stats = Some(stats);
+        self
+    }
+
+    fn record_delivery(&self, delivered: i64) {
+        if let Some(stats) = &self.delivery_stats {
+            stats.record(time::OffsetDateTime::now_utc().date(), delivered);
         }
     }
 
@@ -617,6 +631,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -645,6 +660,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -674,6 +690,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -698,11 +715,13 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        media_edit_result(
-            with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
-                .await
-                .map(|_| ()),
-        )
+        let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
+            .await
+            .map(|_| ());
+        if result.is_ok() {
+            self.record_delivery(1);
+        }
+        media_edit_result(result)
     }
 
     async fn edit_audio_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
@@ -721,11 +740,13 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::ChatMessage { chat_id, message_id } => method.chat_id(chat_id).message_id(message_id),
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
-        media_edit_result(
-            with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
-                .await
-                .map(|_| ()),
-        )
+        let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
+            .await
+            .map(|_| ());
+        if result.is_ok() {
+            self.record_delivery(1);
+        }
+        media_edit_result(result)
     }
 
     async fn edit_photo_by_id(&self, request: EditMediaByIdRequest<'_>) -> Result<(), MessengerError> {
@@ -746,6 +767,7 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
         with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
+        self.record_delivery(1);
         Ok(())
     }
 
@@ -882,6 +904,7 @@ impl TelegramMessenger {
             self.spawn_delete_message(chat_id, message_id);
             None
         } else {
+            self.record_delivery(1);
             Some(SentMessage { message_id })
         };
         Ok(UploadedMedia {
@@ -968,6 +991,9 @@ impl From<&RichBlock> for InputRichBlock {
         match block {
             RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
             RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
+            RichBlock::Photo(png) => {
+                InputRichBlockPhoto::new(InputMediaPhoto::new(InputFile::buffered_with_name(png.clone(), "trends.png"))).into()
+            }
             RichBlock::Choice { button, selected, is_best } => {
                 let marker = if *selected { "◉" } else { "○" };
                 let label = format!("{marker} {}", button.text);
@@ -1262,7 +1288,12 @@ async fn media_groups(
         )
         .await
         {
-            Ok(new_messages) => messages.extend(new_messages),
+            Ok(new_messages) => {
+                if new_messages.len() == group_len {
+                    messenger.record_delivery(i64::try_from(group_len).expect("Telegram group length fits in i64"));
+                }
+                messages.extend(new_messages);
+            }
             Err(err) => {
                 warn!("Skip {group_len} media count to send");
                 failures.push((start..start + group_len, MessengerError::from(err)));
@@ -2261,6 +2292,33 @@ mod rate_limit_tests {
             server.request.await.unwrap();
             assert!(error.to_string().contains("message to edit not found"), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn rich_trends_edit_attaches_one_chart_photo() {
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let blocks = [RichBlock::Photo(Bytes::from_static(b"synthetic-chart-bytes"))];
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                outcome: None,
+                target: MenuMessage::ChatMessage {
+                    chat_id: 1,
+                    message_id: 42,
+                },
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+        let request = server.request.await.unwrap();
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        let blocks = payload["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "photo");
+        let attachment = blocks[0]["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
+        assert!(request.contains(&format!("name=\"{attachment}\"; filename=\"trends.png\"")));
+        assert!(request.contains("synthetic-chart-bytes"));
     }
 
     #[tokio::test]
