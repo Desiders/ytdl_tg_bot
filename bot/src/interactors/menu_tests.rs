@@ -509,7 +509,8 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
     assert!(events[3].contains("✓ 60 days"));
     assert!(events[3].contains("1 known chats"));
     assert_eq!(events[3].matches("[chart photo]").count(), 1);
-    assert!(events[3].contains("[Refresh open:trend.60]"));
+    let refresh = t!("menu.btn_refresh", locale = "en");
+    assert!(events[3].contains(&format!("[chart photo]\n[{refresh} open:trend.60]")));
 }
 
 #[tokio::test]

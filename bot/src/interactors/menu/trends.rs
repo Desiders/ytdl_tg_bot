@@ -12,9 +12,9 @@ use crate::{
 };
 
 impl<Messenger: MessengerPort> OpenMenu<Messenger> {
-    pub(super) async fn show_trends(&self, screen: Screen, target: MenuTarget<'_>, locale: Locale) {
+    pub(super) async fn show_trends(&self, screen: Screen, target: MenuTarget<'_>, language: Locale) {
         let chat_id = target.chat_id();
-        let locale = locale.as_str();
+        let locale = language.as_str();
         let days = match screen {
             Screen::TrendPeriod { days } => days,
             _ => TREND_PERIODS[0],
@@ -35,7 +35,7 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
         match self.trends.load(days).await {
             Ok(data) => {
                 let end = data.today.previous_day();
-                let chart = tokio::task::spawn_blocking(move || chart::render(&data, days))
+                let chart = tokio::task::spawn_blocking(move || chart::render(&data, days, language))
                     .await
                     .map_err(Into::into)
                     .and_then(|result| result);
@@ -46,12 +46,6 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
                             t!("stats.trends_as_of", locale = locale, date = date, chats = chart.chats).into_owned(),
                         ));
                         blocks.push(RichBlock::Photo(chart.png));
-                        let legend = if chart.shows_deliveries {
-                            "stats.trends_axes"
-                        } else {
-                            "stats.trends_pending"
-                        };
-                        blocks.push(RichBlock::Paragraph(t!(legend, locale = locale).into_owned()));
                     }
                     Err(err) => {
                         error!(%err, "Render trends chart failed");

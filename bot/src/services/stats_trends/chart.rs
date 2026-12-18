@@ -4,11 +4,15 @@ use bytes::Bytes;
 use plotters::prelude::*;
 
 use super::{TrendDay, TrendsData, AVERAGE_DAYS};
+use crate::locale::Locale;
+
+mod legend;
 
 type ChartError = Box<dyn Error + Send + Sync>;
 
-const SIZE: (u32, u32) = (800, 355);
+const SIZE: (u32, u32) = (800, 459);
 const FONT: &str = "Open Sans";
+const OPEN_SANS: &[u8] = include_bytes!("../../../assets/stats/open-sans-chart.ttf");
 const DELIVERIES: RGBColor = RGBColor(22, 100, 171);
 const CHATS: RGBColor = RGBColor(121, 78, 162);
 const GRID: RGBColor = RGBColor(225, 233, 241);
@@ -16,19 +20,11 @@ const GRID: RGBColor = RGBColor(225, 233, 241);
 pub struct TrendChart {
     pub png: Bytes,
     pub chats: i64,
-    pub shows_deliveries: bool,
 }
 
-pub fn render(data: &TrendsData, days: u8) -> Result<TrendChart, ChartError> {
+pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart, ChartError> {
     static FONT_READY: OnceLock<bool> = OnceLock::new();
-    if !*FONT_READY.get_or_init(|| {
-        plotters::style::register_font(
-            FONT,
-            FontStyle::Normal,
-            include_bytes!("../../../assets/stats/open-sans-numerals.ttf"),
-        )
-        .is_ok()
-    }) {
+    if !*FONT_READY.get_or_init(|| plotters::style::register_font(FONT, FontStyle::Normal, OPEN_SANS).is_ok()) {
         return Err(io::Error::other("Invalid stats chart font").into());
     }
     let (visible, deliveries) = series(data, days).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
@@ -42,8 +38,10 @@ pub fn render(data: &TrendsData, days: u8) -> Result<TrendChart, ChartError> {
     {
         let drawing = BitMapBackend::with_buffer(&mut buffer, SIZE).into_drawing_area();
         drawing.fill(&WHITE)?;
+        legend::draw(&drawing, locale, !deliveries.is_empty())?;
         let mut chart = ChartBuilder::on(&drawing)
             .margin(20)
+            .margin_top(124)
             .set_label_area_size(LabelAreaPosition::Left, 83)
             .set_label_area_size(LabelAreaPosition::Right, 83)
             .set_label_area_size(LabelAreaPosition::Bottom, 42)
@@ -55,6 +53,7 @@ pub fn render(data: &TrendsData, days: u8) -> Result<TrendChart, ChartError> {
             .light_line_style(TRANSPARENT)
             .bold_line_style(GRID)
             .label_style((FONT, 25).into_font())
+            .y_label_style((FONT, 25).into_font().color(&DELIVERIES))
             .x_labels(4)
             .y_labels(5)
             .x_label_formatter(&|x| visible[usize::try_from(*x).unwrap_or_default()].date.to_string())
@@ -82,11 +81,7 @@ pub fn render(data: &TrendsData, days: u8) -> Result<TrendChart, ChartError> {
         encoder.set_color(png::ColorType::Rgb);
         encoder.write_header()?.write_image_data(&buffer)?;
     }
-    Ok(TrendChart {
-        png: png.into(),
-        chats,
-        shows_deliveries: !deliveries.is_empty(),
-    })
+    Ok(TrendChart { png: png.into(), chats })
 }
 
 type DeliveryPoint = (i32, f64);
@@ -146,14 +141,14 @@ mod tests {
             assert_eq!(points[0].0, i32::from(period) - 8);
             assert!((points[0].1 - 92.0).abs() < f64::EPSILON);
             assert!((points[7].1 - 96.0).abs() < f64::EPSILON);
-            let chart = render(&data, period).unwrap();
-            assert!(chart.shows_deliveries);
+            let chart = render(&data, period, Locale::En).unwrap();
             assert!(chart.png.starts_with(b"\x89PNG\r\n\x1a\n"));
             let history = TrendsData {
                 tracked_from: today,
                 ..data
             };
-            assert!(!render(&history, period).unwrap().shows_deliveries);
+            assert!(series(&history, period).unwrap().1.is_empty());
+            assert_ne!(render(&history, period, Locale::En).unwrap().png, chart.png);
         }
     }
 }
