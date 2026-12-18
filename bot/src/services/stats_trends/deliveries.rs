@@ -4,15 +4,9 @@ use time::{Date, Duration, OffsetDateTime};
 
 use super::SNAPSHOT_DAYS;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct DeliveryDay {
-    pub delivered: i64,
-    pub cached: i64,
-}
-
 pub struct DeliveryStats {
     pub(super) first_full_day: Date,
-    days: Mutex<BTreeMap<Date, DeliveryDay>>,
+    days: Mutex<BTreeMap<Date, i64>>,
 }
 
 impl Default for DeliveryStats {
@@ -29,21 +23,19 @@ impl DeliveryStats {
         }
     }
 
-    pub fn record(&self, day: Date, delivered: i64, cached: i64) {
+    pub fn record(&self, day: Date, delivered: i64) {
         if day < self.first_full_day {
             return;
         }
         let mut days = self.days.lock().unwrap();
-        let current = days.entry(day).or_default();
-        current.delivered += delivered;
-        current.cached += cached;
+        *days.entry(day).or_default() += delivered;
         let oldest = day - Duration::days(SNAPSHOT_DAYS);
         while days.first_key_value().is_some_and(|(date, _)| *date < oldest) {
             days.pop_first();
         }
     }
 
-    pub(super) fn snapshot(&self) -> BTreeMap<Date, DeliveryDay> {
+    pub(super) fn snapshot(&self) -> BTreeMap<Date, i64> {
         self.days.lock().unwrap().clone()
     }
 }
@@ -57,14 +49,14 @@ mod tests {
         let started = OffsetDateTime::UNIX_EPOCH.date();
         let counters = DeliveryStats::new(started);
         let first = started + Duration::days(1);
-        counters.record(started, 9, 8);
-        counters.record(first, 4, 2);
-        counters.record(first, 7, 3);
+        counters.record(started, 9);
+        counters.record(first, 4);
+        counters.record(first, 7);
         let snapshot = counters.snapshot();
         assert!(!snapshot.contains_key(&started));
-        assert_eq!((snapshot[&first].delivered, snapshot[&first].cached), (11, 5));
+        assert_eq!(snapshot[&first], 11);
         let recent = first + Duration::days(SNAPSHOT_DAYS + 1);
-        counters.record(recent, 3, 1);
+        counters.record(recent, 3);
         assert_eq!(counters.snapshot().keys().copied().collect::<Vec<_>>(), [recent]);
     }
 }

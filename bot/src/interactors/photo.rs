@@ -158,7 +158,6 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
-                        cache_hit: true,
                         outcome: input.outcome,
                         media_options: input.media_options,
                         chat_id: input.chat_id,
@@ -251,7 +250,6 @@ where
                         return Ok(Some(message));
                     }
                     downloaded_playlist.push(MediaInPlaylist {
-                        cache_hit: false,
                         source_id: None,
                         media_type: MediaType::Photo,
                         description: media.description,

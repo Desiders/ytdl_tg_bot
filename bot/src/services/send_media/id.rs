@@ -15,7 +15,6 @@ use std::sync::Arc;
 use url::Url;
 
 pub struct SendMediaInput<'a> {
-    pub cache_hit: bool,
     pub outcome: &'a ExecutionOutcome,
     pub media_options: MediaOptions,
     pub chat_id: i64,
@@ -41,7 +40,6 @@ pub struct SendPlaylistInput<'a> {
 }
 
 pub struct EditMediaInput<'a> {
-    pub cache_hit: bool,
     pub outcome: &'a ExecutionOutcome,
     pub media_options: MediaOptions,
     pub inline_message_id: &'a str,
@@ -74,7 +72,6 @@ where
             match self
                 .messenger
                 .edit_video_by_id(EditMediaByIdRequest {
-                    cache_hit: input.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     target: EditTarget::ChatMessage {
@@ -97,7 +94,6 @@ where
         let sent = self
             .messenger
             .send_video_by_id(SendMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 chat_id: input.chat_id,
@@ -157,7 +153,6 @@ where
             match self
                 .messenger
                 .edit_audio_by_id(EditMediaByIdRequest {
-                    cache_hit: input.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     target: EditTarget::ChatMessage {
@@ -180,7 +175,6 @@ where
         let sent = self
             .messenger
             .send_audio_by_id(SendMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 chat_id: input.chat_id,
@@ -217,7 +211,6 @@ where
         if let Some(message_id) = input.edit_message_id {
             self.messenger
                 .edit_photo_by_id(EditMediaByIdRequest {
-                    cache_hit: input.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     target: EditTarget::ChatMessage {
@@ -235,7 +228,6 @@ where
         }
         self.messenger
             .send_photo_by_id(SendMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 chat_id: input.chat_id,
@@ -271,7 +263,6 @@ where
     async fn execute(self, input: EditMediaInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .edit_video_by_id(EditMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 target: EditTarget::InlineMessage {
@@ -319,7 +310,6 @@ where
     async fn execute(self, input: EditMediaInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .edit_audio_by_id(EditMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 target: EditTarget::InlineMessage {
@@ -345,7 +335,6 @@ where
     async fn execute(self, input: EditMediaInput<'_>) -> Result<Self::Output, Self::Err> {
         self.messenger
             .edit_photo_by_id(EditMediaByIdRequest {
-                cache_hit: input.cache_hit,
                 outcome: input.outcome,
                 media_options: input.media_options,
                 target: EditTarget::InlineMessage {
@@ -425,7 +414,6 @@ where
         if let [item] = input.playlist {
             if input.edit_message_id.is_some() {
                 let input = SendMediaInput {
-                    cache_hit: item.cache_hit,
                     outcome: input.outcome,
                     media_options: input.media_options,
                     chat_id: input.chat_id,

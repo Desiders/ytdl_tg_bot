@@ -10,7 +10,6 @@ type ChartError = Box<dyn Error + Send + Sync>;
 const SIZE: (u32, u32) = (800, 355);
 const FONT: &str = "Open Sans";
 const DELIVERIES: RGBColor = RGBColor(22, 100, 171);
-const CACHE: RGBColor = RGBColor(10, 123, 94);
 const CHATS: RGBColor = RGBColor(121, 78, 162);
 const GRID: RGBColor = RGBColor(225, 233, 241);
 
@@ -34,7 +33,7 @@ pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartEr
     }
     let (visible, deliveries) = series(snapshot, days).ok_or_else(|| io::Error::other("Incomplete stats snapshot"))?;
     let last = i32::from(days) - 1;
-    let left_max = deliveries.iter().map(|(_, total, _)| *total).fold(5.0_f64, f64::max) * 1.1;
+    let left_max = deliveries.iter().map(|(_, total)| *total).fold(5.0_f64, f64::max) * 1.1;
     let chats = visible.last().map_or(0, |row| row.chats);
     let low_chats = visible.first().map_or(0, |row| row.chats);
     let right_min = low_chats.saturating_sub(1).max(0);
@@ -70,14 +69,10 @@ pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartEr
             (0..=last).zip(visible.iter().map(|row| row.chats)),
             CHATS.stroke_width(3),
         ))?;
-        let total = deliveries.iter().map(|(x, total, _)| (*x, *total));
-        let cache = deliveries.iter().map(|(x, _, hits)| (*x, *hits));
-        if deliveries.len() == 1 {
-            chart.draw_series(total.map(|point| Circle::new(point, 4, DELIVERIES.filled())))?;
-            chart.draw_series(cache.map(|point| Circle::new(point, 4, CACHE.filled())))?;
+        if let [point] = deliveries.as_slice() {
+            chart.draw_series(std::iter::once(Circle::new(*point, 4, DELIVERIES.filled())))?;
         } else {
-            chart.draw_series(LineSeries::new(total, DELIVERIES.stroke_width(3)))?;
-            chart.draw_series(DashedLineSeries::new(cache, 8, 5, CACHE.stroke_width(3)))?;
+            chart.draw_series(LineSeries::new(deliveries.iter().copied(), DELIVERIES.stroke_width(3)))?;
         }
         drawing.present()?;
     }
@@ -94,7 +89,7 @@ pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartEr
     })
 }
 
-type DeliveryPoint = (i32, f64, f64);
+type DeliveryPoint = (i32, f64);
 
 fn series(snapshot: &TrendsSnapshot, days: u8) -> Option<(&[TrendDay], Vec<DeliveryPoint>)> {
     let days = usize::from(days);
@@ -112,19 +107,15 @@ fn series(snapshot: &TrendsSnapshot, days: u8) -> Option<(&[TrendDay], Vec<Deliv
         let window = &snapshot.days[end - average..end];
         let observed_start = window.partition_point(|day| day.date < snapshot.tracked_from);
         let observed = &window[observed_start..];
-        Some((
-            x,
-            average_count(observed, |day| day.delivered),
-            average_count(observed, |day| day.cached),
-        ))
+        Some((x, average_delivered(observed)))
     });
     Some((visible, points.collect()))
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn average_count(window: &[TrendDay], get_count: impl Fn(&TrendDay) -> i64) -> f64 {
+fn average_delivered(window: &[TrendDay]) -> f64 {
     let count = u8::try_from(window.len()).expect("Averages use up to seven days");
-    window.iter().map(get_count).sum::<i64>() as f64 / f64::from(count)
+    window.iter().map(|day| day.delivered).sum::<i64>() as f64 / f64::from(count)
 }
 
 #[cfg(test)]
@@ -142,7 +133,6 @@ mod tests {
                 .map(|offset| TrendDay {
                     date: today - Duration::days(96 - offset),
                     delivered: offset,
-                    cached: offset / 2,
                     chats: 120 + offset,
                 })
                 .collect(),

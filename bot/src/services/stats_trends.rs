@@ -33,7 +33,6 @@ pub struct TrendsSnapshot {
 pub struct TrendDay {
     pub date: Date,
     pub delivered: i64,
-    pub cached: i64,
     pub chats: i64,
 }
 
@@ -74,13 +73,8 @@ impl TrendSnapshots {
                 while let Some(row) = chat_days.next_if(|row| row.day <= date) {
                     chats += row.count;
                 }
-                let counts = deliveries.get(&date).copied().unwrap_or_default();
-                TrendDay {
-                    date,
-                    delivered: counts.delivered,
-                    cached: counts.cached,
-                    chats,
-                }
+                let delivered = deliveries.get(&date).copied().unwrap_or_default();
+                TrendDay { date, delivered, chats }
             })
             .collect();
         let snapshot = Arc::new(TrendsSnapshot {

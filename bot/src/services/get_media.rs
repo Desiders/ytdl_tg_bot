@@ -311,7 +311,6 @@ async fn get_media_by_url(
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
-                        cache_hit: true,
                         source_id: None,
                         media_type,
                         file_id,
@@ -548,7 +547,6 @@ async fn get_media_by_url(
                 .await?
             {
                 cached.push(MediaInPlaylist {
-                    cache_hit: true,
                     source_id: Some(media.id),
                     media_type,
                     file_id,

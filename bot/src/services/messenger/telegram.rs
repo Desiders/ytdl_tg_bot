@@ -107,9 +107,9 @@ impl TelegramMessenger {
         self
     }
 
-    fn record_delivery(&self, delivered: i64, cache_hits: i64) {
+    fn record_delivery(&self, delivered: i64) {
         if let Some(stats) = &self.delivery_stats {
-            stats.record(time::OffsetDateTime::now_utc().date(), delivered, cache_hits);
+            stats.record(time::OffsetDateTime::now_utc().date(), delivered);
         }
     }
 
@@ -631,7 +631,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.record_delivery(1, i64::from(request.cache_hit));
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -660,7 +660,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.record_delivery(1, i64::from(request.cache_hit));
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -690,7 +690,7 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.record_delivery(1, i64::from(request.cache_hit));
+        self.record_delivery(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -719,7 +719,7 @@ impl MessengerPort for TelegramMessenger {
             .await
             .map(|_| ());
         if result.is_ok() {
-            self.record_delivery(1, i64::from(request.cache_hit));
+            self.record_delivery(1);
         }
         media_edit_result(result)
     }
@@ -744,7 +744,7 @@ impl MessengerPort for TelegramMessenger {
             .await
             .map(|_| ());
         if result.is_ok() {
-            self.record_delivery(1, i64::from(request.cache_hit));
+            self.record_delivery(1);
         }
         media_edit_result(result)
     }
@@ -767,14 +767,13 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
         with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        self.record_delivery(1, i64::from(request.cache_hit));
+        self.record_delivery(1);
         Ok(())
     }
 
     async fn send_media_group(&self, request: SendMediaGroupRequest<'_>) -> Result<Option<SentMessage>, MessengerError> {
         if let [item] = request.items {
             let single = SendMediaByIdRequest {
-                cache_hit: item.cache_hit,
                 outcome: request.outcome,
                 media_options: request.media_options,
                 chat_id: request.chat_id,
@@ -800,7 +799,7 @@ impl MessengerPort for TelegramMessenger {
                 .items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| {
+                .map(|(index, item)| -> InputMedia {
                     let caption = if request.shared_caption && index != 0 {
                         None
                     } else {
@@ -812,7 +811,7 @@ impl MessengerPort for TelegramMessenger {
                         )
                     };
                     let file = item.photo_url().map_or_else(|| InputFile::id(&item.file_id), InputFile::url);
-                    let media = match item.media_type {
+                    match item.media_type {
                         MediaType::Photo => InputMediaPhoto::new(file)
                             .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
                             .caption_option(caption)
@@ -827,8 +826,7 @@ impl MessengerPort for TelegramMessenger {
                             .caption_option(caption)
                             .parse_mode(ParseMode::HTML)
                             .into(),
-                    };
-                    (media, item.cache_hit)
+                    }
                 })
                 .collect(),
             request.reply_to_message_id,
@@ -906,7 +904,7 @@ impl TelegramMessenger {
             self.spawn_delete_message(chat_id, message_id);
             None
         } else {
-            self.record_delivery(1, 0);
+            self.record_delivery(1);
             Some(SentMessage { message_id })
         };
         Ok(UploadedMedia {
@@ -1253,7 +1251,7 @@ async fn media_groups(
     messenger: &TelegramMessenger,
     outcome: Option<&ExecutionOutcome>,
     chat_id: impl Into<ChatIdKind>,
-    input_media_list: Vec<(InputMedia, bool)>,
+    input_media_list: Vec<impl Into<InputMedia>>,
     reply_to_message_id: Option<i64>,
     request_timeout: Option<f32>,
     retry_server_errors: bool,
@@ -1268,7 +1266,7 @@ async fn media_groups(
     }
 
     let mut messages = Vec::with_capacity(input_media_len);
-    let mut remaining = input_media_list;
+    let mut remaining = input_media_list.into_iter().map(Into::into).collect::<Vec<InputMedia>>();
     let mut failures = vec![];
 
     while !remaining.is_empty() {
@@ -1279,12 +1277,11 @@ async fn media_groups(
             remaining.len().min(MAX_MEDIA_GROUP)
         };
         let start = input_media_len - remaining.len();
-        let (media, cache_hits): (Vec<_>, Vec<_>) = remaining.drain(..group_len).unzip();
         match send_media_group(
             messenger,
             outcome,
             &chat_id,
-            media,
+            remaining.drain(..group_len).collect(),
             reply_to_message_id,
             request_timeout,
             retry_server_errors,
@@ -1293,11 +1290,7 @@ async fn media_groups(
         {
             Ok(new_messages) => {
                 if new_messages.len() == group_len {
-                    let cached = cache_hits.into_iter().filter(|hit| *hit).count();
-                    messenger.record_delivery(
-                        i64::try_from(group_len).expect("Telegram group length fits in i64"),
-                        i64::try_from(cached).expect("Telegram group length fits in i64"),
-                    );
+                    messenger.record_delivery(i64::try_from(group_len).expect("Telegram group length fits in i64"));
                 }
                 messages.extend(new_messages);
             }
@@ -1459,8 +1452,8 @@ mod rate_limit_tests {
         let server = reply_once("500 Internal Server Error", &response.to_string()).await;
         let messenger = test_messenger(server.address, &fixture);
         let items = vec![
-            (InputMediaPhoto::new(InputFile::id("synthetic-photo-id")).into(), true),
-            (InputMediaPhoto::new(InputFile::url("https://example.test/photo.jpg")).into(), false),
+            InputMediaPhoto::new(InputFile::id("synthetic-photo-id")),
+            InputMediaPhoto::new(InputFile::url("https://example.test/photo.jpg")),
         ];
         let error = media_groups(&messenger, None, 1, items, None, Some(5.0), true).await.unwrap_err();
         let MessengerError::PartialGroup { sent: 0, failures, .. } = error else {
@@ -1510,7 +1503,7 @@ mod rate_limit_tests {
         });
         let messenger = test_messenger(address, &fixture);
         let items = (0..11)
-            .map(|index| (InputMediaPhoto::new(InputFile::id(format!("synthetic-{index}"))).into(), false))
+            .map(|index| InputMediaPhoto::new(InputFile::id(format!("synthetic-{index}"))))
             .collect();
         let error = media_groups(&messenger, None, 1, items, None, Some(5.0), true).await.unwrap_err();
         let MessengerError::PartialGroup {
@@ -1538,7 +1531,6 @@ mod rate_limit_tests {
         let messenger = test_messenger(server.address, &fixture);
         let photo_url = "https://cdn.example.test/photo.jpg";
         let items = [(1, MediaType::Video), (2, MediaType::Photo)].map(|(playlist_index, media_type)| MediaInPlaylist {
-            cache_hit: false,
             source_id: None,
             media_type,
             playlist_index,
@@ -1604,7 +1596,6 @@ mod rate_limit_tests {
                 chat_id: 1,
                 reply_to_message_id: None,
                 items: &[MediaInPlaylist {
-                    cache_hit: false,
                     source_id: None,
                     media_type: MediaType::Photo,
                     playlist_index: 1,
@@ -1639,7 +1630,6 @@ mod rate_limit_tests {
                 reply_to_message_id: None,
                 items: &[
                     MediaInPlaylist {
-                        cache_hit: false,
                         source_id: None,
                         media_type: MediaType::Photo,
                         playlist_index: 1,
@@ -1648,7 +1638,6 @@ mod rate_limit_tests {
                         description: Some("😀".repeat(512)),
                     },
                     MediaInPlaylist {
-                        cache_hit: false,
                         source_id: None,
                         media_type: MediaType::Photo,
                         playlist_index: 2,
@@ -1753,7 +1742,6 @@ mod rate_limit_tests {
             let messenger = test_messenger(server.address, &fixture);
             messenger
                 .send_video_by_id(SendMediaByIdRequest {
-                    cache_hit: false,
                     outcome: &ExecutionOutcome::default(),
                     media_options: MediaOptions {
                         has_spoiler: enabled,
@@ -1812,7 +1800,6 @@ mod rate_limit_tests {
                     };
                     let caption = (!is_inline).then_some(base_text);
                     let input = EditMediaByIdRequest {
-                        cache_hit: false,
                         outcome: &ExecutionOutcome::default(),
                         media_options: MediaOptions {
                             has_spoiler: true,

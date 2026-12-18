@@ -112,7 +112,6 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
-                        cache_hit: true,
                         outcome: ctx.outcome,
                         media_options: ctx.media_options,
                         chat_id: ctx.chat_id,
@@ -198,7 +197,6 @@ where
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
-                        cache_hit: false,
                         source_id: None,
                         media_type: MediaType::Audio,
                         description: media.description,
@@ -276,7 +274,6 @@ where
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
-                        cache_hit: true,
                         outcome: ctx.outcome,
                         media_options: ctx.media_options,
                         chat_id: ctx.chat_id,
@@ -335,7 +332,6 @@ where
                         return Some(message);
                     }
                     downloaded_playlist.push(MediaInPlaylist {
-                        cache_hit: false,
                         source_id: None,
                         media_type: MediaType::Photo,
                         description: media.description,

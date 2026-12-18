@@ -289,7 +289,6 @@ pub struct UploadPhotoUrlRequest<'a> {
 }
 
 pub struct SendMediaByIdRequest<'a> {
-    pub cache_hit: bool,
     pub outcome: &'a ExecutionOutcome,
     pub media_options: MediaOptions,
     pub chat_id: i64,
@@ -302,7 +301,6 @@ pub struct SendMediaByIdRequest<'a> {
 }
 
 pub struct EditMediaByIdRequest<'a> {
-    pub cache_hit: bool,
     pub outcome: &'a ExecutionOutcome,
     pub media_options: MediaOptions,
     pub target: EditTarget<'a>,
