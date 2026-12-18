@@ -120,7 +120,6 @@ trends_as_of = "Đến %{date} UTC · %{chats} cuộc trò chuyện đã biết"
 trends_axes = "Trục trái, trung bình trượt tối đa 7 ngày trọn vẹn kể từ khi bot khởi chạy: 🔵 Lượt tải đã gửi. Trục phải: 🟣 Cuộc trò chuyện đã biết."
 trends_pending = "Trung bình lượt gửi xuất hiện sau ngày UTC trọn vẹn đầu tiên kể từ khi bot khởi chạy. 🟣 Cuộc trò chuyện đã biết dùng trục phải."
 trends_unavailable = "Xu hướng tạm thời không khả dụng."
-trends_expired = "Bản chụp này đã hết hạn. Dùng nút Làm mới để tải số liệu hiện tại."
 trends_overview = "Tổng quan"
 
 [progress]

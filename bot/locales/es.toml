@@ -120,7 +120,6 @@ trends_as_of = "Hasta el %{date} UTC · %{chats} chats conocidos"
 trends_axes = "Eje izquierdo, media móvil de hasta 7 días completos desde el inicio del bot: 🔵 Descargas entregadas. Eje derecho: 🟣 Chats conocidos."
 trends_pending = "Las medias de entregas se muestran tras el primer día completo en UTC desde el inicio del bot. 🟣 Los chats conocidos usan el eje derecho."
 trends_unavailable = "Las tendencias no están disponibles temporalmente."
-trends_expired = "Esta instantánea ha caducado. Pulsa Actualizar para cargar las estadísticas actuales."
 trends_overview = "Resumen"
 
 [progress]

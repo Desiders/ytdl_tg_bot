@@ -15,34 +15,27 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
     pub(super) async fn show_trends(&self, screen: Screen, target: MenuTarget<'_>, locale: Locale) {
         let chat_id = target.chat_id();
         let locale = locale.as_str();
-        let (days, snapshot) = match screen {
-            Screen::TrendPeriod { snapshot, days } => (days, Ok(self.trends.get(chat_id, snapshot).map(|row| (snapshot, row)))),
-            _ => (TREND_PERIODS[0], self.trends.open(chat_id).await.map(Some)),
+        let days = match screen {
+            Screen::TrendPeriod { days } => days,
+            _ => TREND_PERIODS[0],
         };
-        let mut blocks = vec![RichBlock::Heading(t!("stats.trends_title", locale = locale).into_owned())];
-        match snapshot {
-            Ok(Some((id, snapshot))) => {
-                let selected = TREND_PERIODS.map(|period| {
-                    let label = t!("stats.trends_period", locale = locale, days = period);
-                    let (text, style) = if period == days {
-                        (format!("✓ {label}"), ButtonStyle::Success)
-                    } else {
-                        (label.into_owned(), ButtonStyle::Default)
-                    };
-                    (
-                        open(
-                            text,
-                            Screen::TrendPeriod {
-                                snapshot: id,
-                                days: period,
-                            },
-                        ),
-                        style,
-                    )
-                });
-                blocks.push(RichBlock::StyledButtons(selected.into()));
-                let end = snapshot.today.previous_day();
-                let chart = tokio::task::spawn_blocking(move || chart::render(&snapshot, days))
+        let selected = TREND_PERIODS.map(|period| {
+            let label = t!("stats.trends_period", locale = locale, days = period);
+            let (text, style) = if period == days {
+                (format!("✓ {label}"), ButtonStyle::Success)
+            } else {
+                (label.into_owned(), ButtonStyle::Default)
+            };
+            (open(text, Screen::TrendPeriod { days: period }), style)
+        });
+        let mut blocks = vec![
+            RichBlock::Heading(t!("stats.trends_title", locale = locale).into_owned()),
+            RichBlock::StyledButtons(selected.into()),
+        ];
+        match self.trends.load(days).await {
+            Ok(data) => {
+                let end = data.today.previous_day();
+                let chart = tokio::task::spawn_blocking(move || chart::render(&data, days))
                     .await
                     .map_err(Into::into)
                     .and_then(|result| result);
@@ -66,14 +59,13 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
                     }
                 }
             }
-            Ok(None) => blocks.push(RichBlock::Paragraph(t!("stats.trends_expired", locale = locale).into_owned())),
             Err(err) => {
-                error!(%err, "Load trends snapshot failed");
+                error!(%err, "Load trends failed");
                 blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
             }
         }
         blocks.push(RichBlock::Buttons(vec![
-            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::Trends),
+            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
             open(t!("stats.trends_overview", locale = locale).into_owned(), Screen::Stats),
             open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
         ]));

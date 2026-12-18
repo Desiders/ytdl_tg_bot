@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use time::{Date, Duration, OffsetDateTime};
 
-use super::SNAPSHOT_DAYS;
+use super::DELIVERY_HISTORY_DAYS;
 
 pub struct DeliveryStats {
     pub(super) first_full_day: Date,
@@ -29,13 +29,13 @@ impl DeliveryStats {
         }
         let mut days = self.days.lock().unwrap();
         *days.entry(day).or_default() += delivered;
-        let oldest = day - Duration::days(SNAPSHOT_DAYS);
+        let oldest = day - Duration::days(DELIVERY_HISTORY_DAYS);
         while days.first_key_value().is_some_and(|(date, _)| *date < oldest) {
             days.pop_first();
         }
     }
 
-    pub(super) fn snapshot(&self) -> BTreeMap<Date, i64> {
+    pub(super) fn daily_counts(&self) -> BTreeMap<Date, i64> {
         self.days.lock().unwrap().clone()
     }
 }
@@ -52,11 +52,11 @@ mod tests {
         counters.record(started, 9);
         counters.record(first, 4);
         counters.record(first, 7);
-        let snapshot = counters.snapshot();
-        assert!(!snapshot.contains_key(&started));
-        assert_eq!(snapshot[&first], 11);
-        let recent = first + Duration::days(SNAPSHOT_DAYS + 1);
+        let counts = counters.daily_counts();
+        assert!(!counts.contains_key(&started));
+        assert_eq!(counts[&first], 11);
+        let recent = first + Duration::days(DELIVERY_HISTORY_DAYS + 1);
         counters.record(recent, 3);
-        assert_eq!(counters.snapshot().keys().copied().collect::<Vec<_>>(), [recent]);
+        assert_eq!(counters.daily_counts().keys().copied().collect::<Vec<_>>(), [recent]);
     }
 }

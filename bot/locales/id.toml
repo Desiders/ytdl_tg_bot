@@ -120,7 +120,6 @@ trends_as_of = "Hingga %{date} UTC · %{chats} obrolan dikenal"
 trends_axes = "Sumbu kiri, rata-rata berjalan hingga 7 hari penuh sejak bot dijalankan: 🔵 Unduhan terkirim. Sumbu kanan: 🟣 Obrolan dikenal."
 trends_pending = "Rata-rata pengiriman muncul setelah hari UTC penuh pertama sejak bot dijalankan. 🟣 Obrolan dikenal memakai sumbu kanan."
 trends_unavailable = "Tren sementara tidak tersedia."
-trends_expired = "Cuplikan ini kedaluwarsa. Gunakan Muat ulang untuk memuat statistik terkini."
 trends_overview = "Ringkasan"
 
 [progress]

@@ -34,7 +34,7 @@ use crate::{
         progress_throttle::ProgressThrottle,
         queue::RedisJobQueue,
         send_media,
-        stats_trends::{DeliveryStats, TrendSnapshots},
+        stats_trends::{DeliveryStats, Trends},
     },
     utils::{ErrorFormatter, UrlCleaner},
 };
@@ -128,7 +128,7 @@ registry! {
     provide(App, || async move { Ok(TxManagerFactories::default()) }),
     provide(App, || Ok(DeliveryStats::default())),
     provide(App, |Inject(conn): Inject<DatabaseConnection>, Inject(deliveries): Inject<DeliveryStats>| async move {
-        Ok(TrendSnapshots::new(conn, deliveries))
+        Ok(Trends::new(conn, deliveries))
     }),
     provide(
         Request,

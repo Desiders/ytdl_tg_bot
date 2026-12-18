@@ -3,7 +3,7 @@ use std::{error::Error, io, sync::OnceLock};
 use bytes::Bytes;
 use plotters::prelude::*;
 
-use super::{TrendDay, TrendsSnapshot, AVERAGE_DAYS};
+use super::{TrendDay, TrendsData, AVERAGE_DAYS};
 
 type ChartError = Box<dyn Error + Send + Sync>;
 
@@ -19,7 +19,7 @@ pub struct TrendChart {
     pub shows_deliveries: bool,
 }
 
-pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartError> {
+pub fn render(data: &TrendsData, days: u8) -> Result<TrendChart, ChartError> {
     static FONT_READY: OnceLock<bool> = OnceLock::new();
     if !*FONT_READY.get_or_init(|| {
         plotters::style::register_font(
@@ -31,7 +31,7 @@ pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartEr
     }) {
         return Err(io::Error::other("Invalid stats chart font").into());
     }
-    let (visible, deliveries) = series(snapshot, days).ok_or_else(|| io::Error::other("Incomplete stats snapshot"))?;
+    let (visible, deliveries) = series(data, days).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
     let last = i32::from(days) - 1;
     let left_max = deliveries.iter().map(|(_, total)| *total).fold(5.0_f64, f64::max) * 1.1;
     let chats = visible.last().map_or(0, |row| row.chats);
@@ -91,21 +91,21 @@ pub fn render(snapshot: &TrendsSnapshot, days: u8) -> Result<TrendChart, ChartEr
 
 type DeliveryPoint = (i32, f64);
 
-fn series(snapshot: &TrendsSnapshot, days: u8) -> Option<(&[TrendDay], Vec<DeliveryPoint>)> {
+fn series(data: &TrendsData, days: u8) -> Option<(&[TrendDay], Vec<DeliveryPoint>)> {
     let days = usize::from(days);
-    let start = snapshot.days.len().checked_sub(days)?;
+    let start = data.days.len().checked_sub(days)?;
     let average = usize::from(AVERAGE_DAYS);
     if start < average - 1 || days < 2 {
         return None;
     }
-    let visible = &snapshot.days[start..];
+    let visible = &data.days[start..];
     let points = (0..).zip(visible).filter_map(|(x, day)| {
-        if day.date < snapshot.tracked_from {
+        if day.date < data.tracked_from {
             return None;
         }
         let end = start + usize::try_from(x).ok()? + 1;
-        let window = &snapshot.days[end - average..end];
-        let observed_start = window.partition_point(|day| day.date < snapshot.tracked_from);
+        let window = &data.days[end - average..end];
+        let observed_start = window.partition_point(|day| day.date < data.tracked_from);
         let observed = &window[observed_start..];
         Some((x, average_delivered(observed)))
     });
@@ -126,33 +126,34 @@ mod tests {
     #[test]
     fn ranges_render_averages_from_complete_tracked_days() {
         let today = OffsetDateTime::UNIX_EPOCH.date() + Duration::days(20_000);
-        let snapshot = TrendsSnapshot {
-            today,
-            tracked_from: today - Duration::days(8),
-            days: (0..96)
-                .map(|offset| TrendDay {
-                    date: today - Duration::days(96 - offset),
-                    delivered: offset,
-                    chats: 120 + offset,
-                })
-                .collect(),
-        };
         for period in [30, 60, 90] {
-            let (days, points) = series(&snapshot, period).unwrap();
+            let history_days = i64::from(period) + i64::from(AVERAGE_DAYS) - 1;
+            let data = TrendsData {
+                today,
+                tracked_from: today - Duration::days(8),
+                days: (-history_days..0)
+                    .map(|offset| TrendDay {
+                        date: today + Duration::days(offset),
+                        delivered: 100 + offset,
+                        chats: 200 + offset,
+                    })
+                    .collect(),
+            };
+            let (days, points) = series(&data, period).unwrap();
             assert_eq!(days.len(), usize::from(period));
             assert_eq!(days[0].date, today - Duration::days(i64::from(period)));
             assert_eq!(points.len(), 8);
             assert_eq!(points[0].0, i32::from(period) - 8);
-            assert!((points[0].1 - 88.0).abs() < f64::EPSILON);
-            assert!((points[7].1 - 92.0).abs() < f64::EPSILON);
-            let chart = render(&snapshot, period).unwrap();
+            assert!((points[0].1 - 92.0).abs() < f64::EPSILON);
+            assert!((points[7].1 - 96.0).abs() < f64::EPSILON);
+            let chart = render(&data, period).unwrap();
             assert!(chart.shows_deliveries);
             assert!(chart.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            let history = TrendsData {
+                tracked_from: today,
+                ..data
+            };
+            assert!(!render(&history, period).unwrap().shows_deliveries);
         }
-        let history = TrendsSnapshot {
-            tracked_from: today,
-            ..snapshot
-        };
-        assert!(!render(&history, 30).unwrap().shows_deliveries);
     }
 }

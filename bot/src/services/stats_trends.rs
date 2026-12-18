@@ -1,14 +1,8 @@
-use std::{
-    collections::VecDeque,
-    error::Error,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{error::Error, sync::Arc, time::Duration};
 
 use sea_orm::DatabaseConnection;
 use time::{Date, OffsetDateTime};
-use tokio::time::{timeout, Instant};
-use uuid::Uuid;
+use tokio::time::timeout;
 
 use crate::{database::chat_trends::known_chat_days, value_objects::menu::TREND_PERIODS};
 
@@ -18,13 +12,11 @@ mod deliveries;
 pub use deliveries::DeliveryStats;
 
 const AVERAGE_DAYS: u8 = 7;
-const SNAPSHOT_DAYS: i64 = TREND_PERIODS[2] as i64 + AVERAGE_DAYS as i64 - 1;
-const SNAPSHOT_TTL: Duration = Duration::from_secs(900);
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_SNAPSHOTS: usize = 256;
-type SnapshotError = Box<dyn Error + Send + Sync>;
+const DELIVERY_HISTORY_DAYS: i64 = TREND_PERIODS[2] as i64 + AVERAGE_DAYS as i64 - 1;
+const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
+type TrendsError = Box<dyn Error + Send + Sync>;
 
-pub struct TrendsSnapshot {
+pub struct TrendsData {
     pub today: Date,
     pub tracked_from: Date,
     pub days: Vec<TrendDay>,
@@ -36,38 +28,27 @@ pub struct TrendDay {
     pub chats: i64,
 }
 
-struct SavedSnapshot {
-    id: Uuid,
-    chat_id: i64,
-    created: Instant,
-    data: Arc<TrendsSnapshot>,
-}
-
-pub struct TrendSnapshots {
+pub struct Trends {
     conn: Arc<DatabaseConnection>,
     deliveries: Arc<DeliveryStats>,
-    saved: Mutex<VecDeque<SavedSnapshot>>,
 }
 
-impl TrendSnapshots {
+impl Trends {
     pub fn new(conn: Arc<DatabaseConnection>, deliveries: Arc<DeliveryStats>) -> Self {
-        Self {
-            conn,
-            deliveries,
-            saved: Mutex::new(VecDeque::new()),
-        }
+        Self { conn, deliveries }
     }
 
-    pub async fn open(&self, chat_id: i64) -> Result<(Uuid, Arc<TrendsSnapshot>), SnapshotError> {
+    pub async fn load(&self, period: u8) -> Result<TrendsData, TrendsError> {
+        let history_days = i64::from(period) + i64::from(AVERAGE_DAYS) - 1;
         let today = OffsetDateTime::now_utc().date();
-        let start = today - time::Duration::days(SNAPSHOT_DAYS);
-        let mut chat_days = timeout(SNAPSHOT_TIMEOUT, known_chat_days(&self.conn, start, today))
+        let start = today - time::Duration::days(history_days);
+        let mut chat_days = timeout(LOAD_TIMEOUT, known_chat_days(&self.conn, start, today))
             .await??
             .into_iter()
             .peekable();
-        let deliveries = self.deliveries.snapshot();
+        let deliveries = self.deliveries.daily_counts();
         let mut chats = 0;
-        let days = (0..SNAPSHOT_DAYS)
+        let days = (0..history_days)
             .map(|offset| {
                 let date = start + time::Duration::days(offset);
                 while let Some(row) = chat_days.next_if(|row| row.day <= date) {
@@ -77,34 +58,10 @@ impl TrendSnapshots {
                 TrendDay { date, delivered, chats }
             })
             .collect();
-        let snapshot = Arc::new(TrendsSnapshot {
+        Ok(TrendsData {
             today,
             tracked_from: self.deliveries.first_full_day,
             days,
-        });
-        let id = Uuid::now_v7();
-        let mut saved = self.saved.lock().unwrap();
-        while saved
-            .front()
-            .is_some_and(|entry| entry.created.elapsed() >= SNAPSHOT_TTL || saved.len() >= MAX_SNAPSHOTS)
-        {
-            saved.pop_front();
-        }
-        saved.push_back(SavedSnapshot {
-            id,
-            chat_id,
-            created: Instant::now(),
-            data: snapshot.clone(),
-        });
-        Ok((id, snapshot))
-    }
-
-    pub fn get(&self, chat_id: i64, id: Uuid) -> Option<Arc<TrendsSnapshot>> {
-        self.saved
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.id == id && entry.chat_id == chat_id && entry.created.elapsed() < SNAPSHOT_TTL)
-            .map(|entry| entry.data.clone())
+        })
     }
 }

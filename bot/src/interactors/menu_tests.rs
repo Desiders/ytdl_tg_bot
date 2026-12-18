@@ -39,7 +39,7 @@ use crate::{
             UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
-        stats_trends::{DeliveryStats, TrendSnapshots},
+        stats_trends::{DeliveryStats, Trends},
     },
     utils::ErrorFormatter,
     value_objects::{
@@ -344,7 +344,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
-                Arc::new(TrendSnapshots::new(Arc::new(conn), delivery_stats)),
+                Arc::new(Trends::new(Arc::new(conn), delivery_stats)),
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
@@ -464,7 +464,7 @@ fn domains(count: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn trend_period_edits_one_photo_and_reuses_the_snapshot() {
+async fn trend_period_edits_one_photo_with_current_chat_counts() {
     use crate::value_objects::menu::OpenScreen;
     use telers::callback_data::CallbackData as _;
 
@@ -489,11 +489,11 @@ async fn trend_period_edits_one_photo_and_reuses_the_snapshot() {
     assert!(events[1].contains("✓ 30 days"));
     let callback = events[1]
         .split_whitespace()
-        .find(|word| word.starts_with("open:trend.") && word.ends_with(".60]"))
+        .find(|word| *word == "open:trend.60]")
         .unwrap()
         .trim_end_matches(']');
     let screen = OpenScreen::unpack(callback).unwrap().screen;
-    assert!(matches!(screen, Screen::TrendPeriod { days: 60, .. }));
+    assert_eq!(screen, Screen::TrendPeriod { days: 60 });
 
     let mut group = Chat::new(-42, None, ChatType::Group);
     group.created_at -= time::Duration::days(1);
@@ -507,10 +507,9 @@ async fn trend_period_edits_one_photo_and_reuses_the_snapshot() {
     open(screen).await.unwrap();
     let events = fixture.events();
     assert!(events[3].contains("✓ 60 days"));
-    assert!(events[3].contains("0 known chats"));
+    assert!(events[3].contains("1 known chats"));
     assert_eq!(events[3].matches("[chart photo]").count(), 1);
-    open(Screen::Trends).await.unwrap();
-    assert!(fixture.events()[5].contains("1 known chats"));
+    assert!(events[3].contains("[Refresh open:trend.60]"));
 }
 
 #[tokio::test]
