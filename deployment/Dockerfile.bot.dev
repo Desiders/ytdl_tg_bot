@@ -47,6 +47,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM base AS final
 WORKDIR /app
 COPY --from=build /usr/src/app/bin/bot /app/bot
-COPY bot/CHART-FONT-NOTICES /usr/share/doc/bot/chart-fonts.txt
+COPY README.md /usr/share/doc/bot/README.md
 ENV RUST_BACKTRACE=full
 ENTRYPOINT ["/app/bot"]

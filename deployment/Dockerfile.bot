@@ -42,6 +42,6 @@ RUN upx --best --lzma target/x86_64-unknown-linux-musl/release/bot
 FROM base AS final
 WORKDIR /app
 COPY --from=build /usr/src/app/target/x86_64-unknown-linux-musl/release/bot /app/bot
-COPY bot/CHART-FONT-NOTICES /usr/share/doc/bot/chart-fonts.txt
+COPY README.md /usr/share/doc/bot/README.md
 ENV RUST_BACKTRACE=full
 ENTRYPOINT ["/app/bot"]
