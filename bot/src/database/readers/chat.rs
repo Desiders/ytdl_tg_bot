@@ -1,13 +1,18 @@
 use async_trait::async_trait;
-use sea_orm::{prelude::Expr, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QuerySelect as _};
+use sea_orm::{
+    sea_query::{Alias, Expr, Func},
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
+    QuerySelect as _,
+};
 use std::convert::Infallible;
+use time::{Date, Duration};
 
 use crate::{
     database::{
         interfaces::chat::ChatReader,
         models::{chats, sea_orm_active_enums},
     },
-    entities::{ChatStats, ChatTypeCount},
+    entities::{ChatStats, ChatTypeCount, DailyChatCount},
     errors::ErrorKind,
 };
 
@@ -59,5 +64,30 @@ impl<Conn: ConnectionTrait> ChatReader for SeaOrmChatReader<'_, Conn> {
             .collect();
 
         Ok(ChatStats { count, by_type })
+    }
+
+    async fn count_known_chats_by_day(&self, start: Date, today: Date) -> Result<Vec<DailyChatCount>, ErrorKind<Infallible>> {
+        use chats::Column::{ChatType, CreatedAt, TgId};
+        use sea_orm_active_enums::ChatType::{Channel, Group, Supergroup};
+
+        let baseline = start - Duration::days(1);
+        let utc_date = Func::cust(Alias::new("timezone"))
+            .arg("UTC")
+            .arg(Expr::col(CreatedAt))
+            .cast_as(Alias::new("date"));
+        let bucket = Expr::case(utc_date.clone().lt(baseline), baseline).finally(utc_date);
+        let day = Expr::col(Alias::new("day"));
+        let rows = chats::Entity::find()
+            .select_only()
+            .expr_as(bucket, "day")
+            .expr_as(TgId.count(), "count")
+            .filter(ChatType.is_in([Group, Supergroup, Channel]))
+            .filter(CreatedAt.lt(today.midnight().assume_utc()))
+            .group_by(day.clone())
+            .order_by_asc(day)
+            .into_tuple::<(Date, i64)>()
+            .all(self.conn)
+            .await?;
+        Ok(rows.into_iter().map(|(day, count)| DailyChatCount { day, count }).collect())
     }
 }

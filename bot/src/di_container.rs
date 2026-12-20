@@ -72,7 +72,7 @@ registry! {
     provide(
         App,
         |Inject(bot): Inject<Bot>, Inject(error_formatter): Inject<ErrorFormatter>, Inject(cfg): Inject<TimeoutsConfig>, Inject(progress_throttle): Inject<ProgressThrottle>, Inject(stats): Inject<DeliveryStats>| async move {
-            Ok(TelegramMessenger::new(bot, error_formatter, cfg, progress_throttle).with_delivery_stats(stats))
+            Ok(TelegramMessenger::new(bot, error_formatter, cfg, progress_throttle, stats))
         },
     ),
 }
@@ -126,10 +126,6 @@ registry! {
         },
     ),
     provide(App, || async move { Ok(TxManagerFactories::default()) }),
-    provide(App, || Ok(DeliveryStats::default())),
-    provide(App, |Inject(conn): Inject<DatabaseConnection>, Inject(deliveries): Inject<DeliveryStats>| async move {
-        Ok(Trends::new(conn, deliveries))
-    }),
     provide(
         Request,
         |Inject(pool): Inject<DatabaseConnection>, Inject(factories): Inject<TxManagerFactories>| async move {
@@ -181,6 +177,7 @@ registry! {
 #[froodi::fragment(interactors_registry)]
 registry! {
     scope(App) [
+        provide(|| Ok(DeliveryStats::default())),
         provide(|| async move { Ok(Mutex::new(ContextV7::new())) }),
         provide(|| async move { Ok(MemoryStorage::new()) }),
         provide(|| async move { Ok(Client::new()) }),
@@ -277,6 +274,7 @@ registry! {
     ],
 
     scope(Request) [
+        provide(|Inject(tx_manager), Inject(deliveries)| async move { Ok(Trends::new(tx_manager, deliveries)) }),
         provide(|
             Inject(messenger): Inject<Messenger>,
             Inject(node_router),

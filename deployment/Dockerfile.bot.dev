@@ -2,6 +2,7 @@ FROM debian:bookworm-slim AS base
 RUN apt update && apt install -y --no-install-recommends \
         bash \
         ca-certificates \
+        fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 
 FROM rust:1.94-bookworm AS build

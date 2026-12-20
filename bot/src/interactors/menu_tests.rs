@@ -299,7 +299,7 @@ impl Fixture {
         Migrator::up(&conn, None).await.unwrap();
 
         let tx_manager: Arc<Box<dyn TxManager>> = Arc::new(Box::new(SeaOrmTxManager::new(
-            Arc::new(conn.clone()),
+            Arc::new(conn),
             Arc::new(TxManagerFactories::default()),
         )));
 
@@ -344,7 +344,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
-                Arc::new(Trends::new(Arc::new(conn), delivery_stats)),
+                Arc::new(Trends::new(tx_manager.clone(), delivery_stats)),
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),

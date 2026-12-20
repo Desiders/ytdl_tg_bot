@@ -1,6 +1,6 @@
 use crate::{database::models::chats::Model, value_objects::ChatType};
 
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 #[derive(Debug)]
 pub struct Chat {
@@ -32,6 +32,12 @@ pub struct ChatStats {
 #[derive(Debug)]
 pub struct ChatTypeCount {
     pub kind: Option<ChatType>,
+    pub count: i64,
+}
+
+#[derive(Debug)]
+pub struct DailyChatCount {
+    pub day: Date,
     pub count: i64,
 }
 

@@ -1,7 +1,18 @@
-use std::{error::Error, io, sync::OnceLock};
+use std::{error::Error, io, sync::LazyLock};
 
 use bytes::Bytes;
-use plotters::prelude::*;
+use plotters::{
+    backend::SVGBackend,
+    chart::{ChartBuilder, LabelAreaPosition},
+    drawing::IntoDrawingArea as _,
+    element::Circle,
+    series::LineSeries,
+    style::{Color as _, IntoFont as _, RGBColor, TRANSPARENT, WHITE},
+};
+use resvg::{
+    tiny_skia::{Pixmap, Transform},
+    usvg::{FontdbResolver, Options, Resolvers, Tree},
+};
 
 use super::{TrendDay, TrendsData, AVERAGE_DAYS};
 use crate::locale::Locale;
@@ -11,8 +22,7 @@ mod legend;
 type ChartError = Box<dyn Error + Send + Sync>;
 
 const SIZE: (u32, u32) = (800, 459);
-const FONT: &str = "Open Sans";
-const OPEN_SANS: &[u8] = include_bytes!("../../../assets/stats/open-sans-chart.ttf");
+const FONT: &str = "Noto Sans";
 const DELIVERIES: RGBColor = RGBColor(22, 100, 171);
 const CHATS: RGBColor = RGBColor(121, 78, 162);
 const GRID: RGBColor = RGBColor(225, 233, 241);
@@ -23,10 +33,6 @@ pub struct TrendChart {
 }
 
 pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart, ChartError> {
-    static FONT_READY: OnceLock<bool> = OnceLock::new();
-    if !*FONT_READY.get_or_init(|| plotters::style::register_font(FONT, FontStyle::Normal, OPEN_SANS).is_ok()) {
-        return Err(io::Error::other("Invalid stats chart font").into());
-    }
     let (visible, deliveries) = series(data, days).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
     let last = i32::from(days) - 1;
     let left_max = deliveries.iter().map(|(_, total)| *total).fold(5.0_f64, f64::max) * 1.1;
@@ -34,9 +40,9 @@ pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart,
     let low_chats = visible.first().map_or(0, |row| row.chats);
     let right_min = low_chats.saturating_sub(1).max(0);
     let right_max = chats.saturating_add(((chats - low_chats) / 10).max(2));
-    let mut buffer = vec![255; (SIZE.0 * SIZE.1 * 3) as usize];
+    let mut svg = String::new();
     {
-        let drawing = BitMapBackend::with_buffer(&mut buffer, SIZE).into_drawing_area();
+        let drawing = SVGBackend::with_string(&mut svg, SIZE).into_drawing_area();
         drawing.fill(&WHITE)?;
         legend::draw(&drawing, locale, !deliveries.is_empty())?;
         let mut chart = ChartBuilder::on(&drawing)
@@ -52,8 +58,8 @@ pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart,
             .disable_x_mesh()
             .light_line_style(TRANSPARENT)
             .bold_line_style(GRID)
-            .label_style((FONT, 25).into_font())
-            .y_label_style((FONT, 25).into_font().color(&DELIVERIES))
+            .label_style((FONT, 30).into_font())
+            .y_label_style((FONT, 30).into_font().color(&DELIVERIES))
             .x_labels(4)
             .y_labels(5)
             .x_label_formatter(&|x| visible[usize::try_from(*x).unwrap_or_default()].date.to_string())
@@ -62,7 +68,7 @@ pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart,
         chart
             .configure_secondary_axes()
             .y_labels(5)
-            .label_style((FONT, 25).into_font().color(&CHATS))
+            .label_style((FONT, 30).into_font().color(&CHATS))
             .draw()?;
         chart.draw_secondary_series(LineSeries::new(
             (0..=last).zip(visible.iter().map(|row| row.chats)),
@@ -75,13 +81,25 @@ pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart,
         }
         drawing.present()?;
     }
-    let mut png = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png, SIZE.0, SIZE.1);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.write_header()?.write_image_data(&buffer)?;
-    }
-    Ok(TrendChart { png: png.into(), chats })
+    let tree = parse_svg(&svg)?;
+    let mut pixels = Pixmap::new(SIZE.0, SIZE.1).ok_or_else(|| io::Error::other("Invalid stats chart dimensions"))?;
+    resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
+    Ok(TrendChart {
+        png: pixels.encode_png()?.into(),
+        chats,
+    })
+}
+
+fn parse_svg(svg: &str) -> Result<Tree, resvg::usvg::Error> {
+    static FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
+    Tree::from_str(
+        svg,
+        &Options::default(),
+        &Resolvers {
+            font: &*FONTS,
+            ..Resolvers::default()
+        },
+    )
 }
 
 type DeliveryPoint = (i32, f64);
@@ -115,7 +133,8 @@ fn average_delivered(window: &[TrendDay]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{render, series, TrendDay, TrendsData, AVERAGE_DAYS};
+    use crate::locale::Locale;
     use time::{Duration, OffsetDateTime};
 
     #[test]

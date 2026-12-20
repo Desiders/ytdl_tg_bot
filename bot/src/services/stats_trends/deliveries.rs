@@ -23,7 +23,11 @@ impl DeliveryStats {
         }
     }
 
-    pub fn record(&self, day: Date, delivered: i64) {
+    pub fn record(&self, delivered: i64) {
+        self.record_on(OffsetDateTime::now_utc().date(), delivered);
+    }
+
+    fn record_on(&self, day: Date, delivered: i64) {
         if day < self.first_full_day {
             return;
         }
@@ -42,21 +46,22 @@ impl DeliveryStats {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{DeliveryStats, DELIVERY_HISTORY_DAYS};
+    use time::{Duration, OffsetDateTime};
 
     #[test]
     fn only_complete_tracking_days_contribute_to_recent_counts() {
         let started = OffsetDateTime::UNIX_EPOCH.date();
         let counters = DeliveryStats::new(started);
         let first = started + Duration::days(1);
-        counters.record(started, 9);
-        counters.record(first, 4);
-        counters.record(first, 7);
+        counters.record_on(started, 9);
+        counters.record_on(first, 4);
+        counters.record_on(first, 7);
         let counts = counters.daily_counts();
         assert!(!counts.contains_key(&started));
         assert_eq!(counts[&first], 11);
         let recent = first + Duration::days(DELIVERY_HISTORY_DAYS + 1);
-        counters.record(recent, 3);
+        counters.record_on(recent, 3);
         assert_eq!(counters.daily_counts().keys().copied().collect::<Vec<_>>(), [recent]);
     }
 }

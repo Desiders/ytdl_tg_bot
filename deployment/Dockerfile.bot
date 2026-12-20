@@ -1,3 +1,7 @@
+FROM debian:bookworm-slim AS chart-fonts
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*
+
 FROM alpine:3.22 AS base
 RUN apk add --no-cache \
         bash \
@@ -42,5 +46,10 @@ RUN upx --best --lzma target/x86_64-unknown-linux-musl/release/bot
 FROM base AS final
 WORKDIR /app
 COPY --from=build /usr/src/app/target/x86_64-unknown-linux-musl/release/bot /app/bot
+COPY --from=chart-fonts /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf \
+    /usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf \
+    /usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf \
+    /usr/share/fonts/truetype/noto/
+COPY --from=chart-fonts /usr/share/doc/fonts-noto-core/copyright /usr/share/doc/fonts-noto-core/copyright
 ENV RUST_BACKTRACE=full
 ENTRYPOINT ["/app/bot"]

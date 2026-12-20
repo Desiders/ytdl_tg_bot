@@ -1,10 +1,9 @@
 use std::{error::Error, sync::Arc, time::Duration};
 
-use sea_orm::DatabaseConnection;
 use time::{Date, OffsetDateTime};
 use tokio::time::timeout;
 
-use crate::{database::chat_trends::known_chat_days, value_objects::menu::TREND_PERIODS};
+use crate::{database::TxManager, value_objects::menu::TREND_PERIODS};
 
 pub mod chart;
 mod deliveries;
@@ -29,20 +28,21 @@ pub struct TrendDay {
 }
 
 pub struct Trends {
-    conn: Arc<DatabaseConnection>,
+    tx_manager: Arc<Box<dyn TxManager>>,
     deliveries: Arc<DeliveryStats>,
 }
 
 impl Trends {
-    pub fn new(conn: Arc<DatabaseConnection>, deliveries: Arc<DeliveryStats>) -> Self {
-        Self { conn, deliveries }
+    pub fn new(tx_manager: Arc<Box<dyn TxManager>>, deliveries: Arc<DeliveryStats>) -> Self {
+        Self { tx_manager, deliveries }
     }
 
     pub async fn load(&self, period: u8) -> Result<TrendsData, TrendsError> {
         let history_days = i64::from(period) + i64::from(AVERAGE_DAYS) - 1;
         let today = OffsetDateTime::now_utc().date();
         let start = today - time::Duration::days(history_days);
-        let mut chat_days = timeout(LOAD_TIMEOUT, known_chat_days(&self.conn, start, today))
+        let chat_reader = self.tx_manager.chat_reader();
+        let mut chat_days = timeout(LOAD_TIMEOUT, chat_reader.count_known_chats_by_day(start, today))
             .await??
             .into_iter()
             .peekable();
