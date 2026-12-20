@@ -19,7 +19,7 @@ const DETAIL: RGBColor = RGBColor(70, 87, 105);
 pub(super) fn draw(drawing: &DrawingArea<SVGBackend<'_>, Shift>, locale: Locale, shows_deliveries: bool) -> Result<(), ChartError> {
     let (font, align) = match locale {
         Locale::Ar | Locale::Fa => ("Noto Sans Arabic", HPos::Right),
-        Locale::Hi => ("Noto Sans Devanagari", HPos::Left),
+        Locale::Hi => (headless_fonts::DEVANAGARI, HPos::Left),
         _ => (FONT, HPos::Left),
     };
     let width = i32::try_from(drawing.dim_in_pixel().0)?;

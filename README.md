@@ -208,9 +208,6 @@ override. Modules are declared in `bot/src/database/models.rs`, so remove the ge
 
 ## Checks
 
-Install Noto Sans, Noto Sans Arabic, and Noto Sans Devanagari before running the bot or its chart tests
-on the host (`fonts-noto-core` on Debian). Both bot images provide these fonts.
-
 Run checks from the host:
 
 ```bash

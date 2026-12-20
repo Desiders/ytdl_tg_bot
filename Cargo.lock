@@ -698,6 +698,7 @@ dependencies = [
  "downloader_client",
  "froodi",
  "futures-util",
+ "headless-fonts",
  "migration",
  "mutagen-rs",
  "nix",
@@ -711,6 +712,7 @@ dependencies = [
  "resvg",
  "rust-i18n",
  "rustls",
+ "rwml-fonts",
  "sea-orm",
  "serde",
  "serde_json",
@@ -1706,21 +1708,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "fontconfig-parser"
-version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
-dependencies = [
- "roxmltree",
-]
-
-[[package]]
 name = "fontdb"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
 dependencies = [
- "fontconfig-parser",
  "log",
  "slotmap",
  "tinyvec",
@@ -2050,6 +2042,12 @@ checksum = "824e001ac4f3012dd16a264bec811403a67ca9deb6c102fc5049b32c4574b35f"
 dependencies = [
  "hashbrown 0.16.1",
 ]
+
+[[package]]
+name = "headless-fonts"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b28840e229001cc78994f06a23343fac2521c89667b0892d15cf9fa057c03ed"
 
 [[package]]
 name = "heck"
@@ -4190,6 +4188,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rwml-fonts"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db4356a4ac2d7acb4d645ac7eec5d479c5994730ce25f34e0ad0294c3d83f94f"
 
 [[package]]
 name = "ryu"

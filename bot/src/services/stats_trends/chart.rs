@@ -1,4 +1,8 @@
-use std::{error::Error, io, sync::LazyLock};
+use std::{
+    error::Error,
+    io,
+    sync::{Arc, LazyLock},
+};
 
 use bytes::Bytes;
 use plotters::{
@@ -11,7 +15,10 @@ use plotters::{
 };
 use resvg::{
     tiny_skia::{Pixmap, Transform},
-    usvg::{FontdbResolver, Options, Resolvers, Tree},
+    usvg::{
+        fontdb::{Database, Source},
+        FontdbResolver, Options, Resolvers, Tree,
+    },
 };
 
 use super::{TrendDay, TrendsData, AVERAGE_DAYS};
@@ -22,7 +29,7 @@ mod legend;
 type ChartError = Box<dyn Error + Send + Sync>;
 
 const SIZE: (u32, u32) = (800, 459);
-const FONT: &str = "Noto Sans";
+const FONT: &str = headless_fonts::SANS;
 const DELIVERIES: RGBColor = RGBColor(22, 100, 171);
 const CHATS: RGBColor = RGBColor(121, 78, 162);
 const GRID: RGBColor = RGBColor(225, 233, 241);
@@ -91,7 +98,19 @@ pub fn render(data: &TrendsData, days: u8, locale: Locale) -> Result<TrendChart,
 }
 
 fn parse_svg(svg: &str) -> Result<Tree, resvg::usvg::Error> {
-    static FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
+    static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| {
+        FontdbResolver::new(|| {
+            let mut fonts = Database::new();
+            let regular_faces = headless_fonts::FACES
+                .iter()
+                .filter(|face| matches!(face.family, FONT | headless_fonts::DEVANAGARI) && face.weight == 400 && !face.italic)
+                .map(|face| face.data);
+            for data in regular_faces.chain([rwml_fonts::noto_sans_arabic_subset()]) {
+                fonts.load_font_source(Source::Binary(Arc::new(data)));
+            }
+            fonts
+        })
+    });
     Tree::from_str(
         svg,
         &Options::default(),
