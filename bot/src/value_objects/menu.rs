@@ -18,7 +18,7 @@ pub enum Screen {
     HelpGuest,
     Stats,
     Trends,
-    TrendPeriod { days: u8 },
+    TrendPeriod { days: Option<u8> },
     Domains,
     DomainAdd,
     Domain { key: DomainKey },
@@ -96,7 +96,8 @@ impl CallbackDataValue for Screen {
             Self::HelpGuest => "help_guest".to_owned(),
             Self::Stats => "stats".to_owned(),
             Self::Trends => "trends".to_owned(),
-            Self::TrendPeriod { days } => format!("trend.{days}"),
+            Self::TrendPeriod { days: Some(days) } => format!("trend.{days}"),
+            Self::TrendPeriod { days: None } => "trend.all".to_owned(),
             Self::Domains => "domains".to_owned(),
             Self::DomainAdd => "domain_add".to_owned(),
             Self::Domain { key } => format!("domain.{}", key.encode()?),
@@ -120,6 +121,7 @@ impl CallbackDataValue for Screen {
             "help_guest" => Self::HelpGuest,
             "stats" => Self::Stats,
             "trends" => Self::Trends,
+            "trend.all" => Self::TrendPeriod { days: None },
             "domains" => Self::Domains,
             "domain_add" => Self::DomainAdd,
             _ => {
@@ -133,7 +135,7 @@ impl CallbackDataValue for Screen {
                         key
                     };
                     let days = days.parse().ok().filter(|days| TREND_PERIODS.contains(days)).ok_or_else(invalid)?;
-                    return Ok(Self::TrendPeriod { days });
+                    return Ok(Self::TrendPeriod { days: Some(days) });
                 }
                 let key = DomainKey::decode(key, field)?;
                 match name {
@@ -202,9 +204,10 @@ mod tests {
             Screen::HelpGuest,
             Screen::Stats,
             Screen::Trends,
-            Screen::TrendPeriod { days: 30 },
-            Screen::TrendPeriod { days: 60 },
-            Screen::TrendPeriod { days: 90 },
+            Screen::TrendPeriod { days: Some(30) },
+            Screen::TrendPeriod { days: Some(60) },
+            Screen::TrendPeriod { days: Some(90) },
+            Screen::TrendPeriod { days: None },
             Screen::Domains,
             Screen::DomainAdd,
             Screen::Domain {
@@ -236,7 +239,7 @@ mod tests {
     #[test]
     fn older_trend_buttons_still_select_their_period() {
         let callback = OpenScreen::unpack("open:trend.019b4a3c22f07110b43d9c0123456789.60").unwrap();
-        assert_eq!(callback.screen, Screen::TrendPeriod { days: 60 });
+        assert_eq!(callback.screen, Screen::TrendPeriod { days: Some(60) });
         assert_eq!(callback.pack().unwrap(), "open:trend.60");
     }
 

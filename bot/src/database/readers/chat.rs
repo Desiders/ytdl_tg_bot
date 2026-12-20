@@ -66,16 +66,21 @@ impl<Conn: ConnectionTrait> ChatReader for SeaOrmChatReader<'_, Conn> {
         Ok(ChatStats { count, by_type })
     }
 
-    async fn count_known_chats_by_day(&self, start: Date, today: Date) -> Result<Vec<DailyChatCount>, ErrorKind<Infallible>> {
+    async fn count_known_chats_by_day(&self, start: Option<Date>, today: Date) -> Result<Vec<DailyChatCount>, ErrorKind<Infallible>> {
         use chats::Column::{ChatType, CreatedAt, TgId};
         use sea_orm_active_enums::ChatType::{Channel, Group, Supergroup};
 
-        let baseline = start - Duration::days(1);
         let utc_date = Func::cust(Alias::new("timezone"))
             .arg("UTC")
             .arg(Expr::col(CreatedAt))
             .cast_as(Alias::new("date"));
-        let bucket = Expr::case(utc_date.clone().lt(baseline), baseline).finally(utc_date);
+        let bucket = match start {
+            Some(start) => {
+                let baseline = start - Duration::days(1);
+                Expr::case(utc_date.clone().lt(baseline), baseline).finally(utc_date).into()
+            }
+            None => utc_date,
+        };
         let day = Expr::col(Alias::new("day"));
         let rows = chats::Entity::find()
             .select_only()

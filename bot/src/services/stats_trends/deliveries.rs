@@ -2,8 +2,6 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use time::{Date, Duration, OffsetDateTime};
 
-use super::DELIVERY_HISTORY_DAYS;
-
 pub struct DeliveryStats {
     pub(super) first_full_day: Date,
     days: Mutex<BTreeMap<Date, i64>>,
@@ -33,10 +31,6 @@ impl DeliveryStats {
         }
         let mut days = self.days.lock().unwrap();
         *days.entry(day).or_default() += delivered;
-        let oldest = day - Duration::days(DELIVERY_HISTORY_DAYS);
-        while days.first_key_value().is_some_and(|(date, _)| *date < oldest) {
-            days.pop_first();
-        }
     }
 
     pub(super) fn daily_counts(&self) -> BTreeMap<Date, i64> {
@@ -46,11 +40,11 @@ impl DeliveryStats {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeliveryStats, DELIVERY_HISTORY_DAYS};
+    use super::DeliveryStats;
     use time::{Duration, OffsetDateTime};
 
     #[test]
-    fn only_complete_tracking_days_contribute_to_recent_counts() {
+    fn keeps_complete_tracking_days_across_the_bot_run() {
         let started = OffsetDateTime::UNIX_EPOCH.date();
         let counters = DeliveryStats::new(started);
         let first = started + Duration::days(1);
@@ -60,8 +54,8 @@ mod tests {
         let counts = counters.daily_counts();
         assert!(!counts.contains_key(&started));
         assert_eq!(counts[&first], 11);
-        let recent = first + Duration::days(DELIVERY_HISTORY_DAYS + 1);
+        let recent = first + Duration::days(365);
         counters.record_on(recent, 3);
-        assert_eq!(counters.daily_counts().keys().copied().collect::<Vec<_>>(), [recent]);
+        assert_eq!(counters.daily_counts().into_iter().collect::<Vec<_>>(), [(first, 11), (recent, 3)]);
     }
 }

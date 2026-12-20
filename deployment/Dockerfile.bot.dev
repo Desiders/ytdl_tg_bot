@@ -42,20 +42,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     touch proto/src/lib.rs proto/build.rs proto/proto/downloader.proto downloader_client/src/lib.rs bot/src/main.rs \
     && cargo build --locked --profile k8s-dev -p bot \
     && mkdir -p /usr/src/app/bin \
-    && cp /usr/src/app/target/k8s-dev/bot /usr/src/app/bin/bot \
-    && headless_fonts=$(cargo pkgid --offline --locked headless-fonts) \
-    && rwml_fonts=$(cargo pkgid --offline --locked rwml-fonts) \
-    && { \
-        printf '%s\n' 'Noto Sans: Copyright 2015 Google Inc. All Rights Reserved.' \
-            'Noto Sans Devanagari: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)'; \
-        cat "$CARGO_HOME"/registry/src/*/headless-fonts-"${headless_fonts##*@}"/assets/fonts/Noto-LICENSE-OFL.txt \
-            "$CARGO_HOME"/registry/src/*/headless-fonts-"${headless_fonts##*@}"/LICENSE \
-            "$CARGO_HOME"/registry/src/*/rwml-fonts-"${rwml_fonts##*@}"/OFL-NotoSansArabic.txt; \
-    } > /usr/src/app/bin/chart-font-notices.txt
+    && cp /usr/src/app/target/k8s-dev/bot /usr/src/app/bin/bot
 
 FROM base AS final
 WORKDIR /app
 COPY --from=build /usr/src/app/bin/bot /app/bot
-COPY --from=build /usr/src/app/bin/chart-font-notices.txt /usr/share/doc/bot/chart-fonts.txt
+COPY bot/CHART-FONT-NOTICES /usr/share/doc/bot/chart-fonts.txt
 ENV RUST_BACKTRACE=full
 ENTRYPOINT ["/app/bot"]

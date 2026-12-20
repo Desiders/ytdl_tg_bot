@@ -116,6 +116,7 @@ get_error = "Gagal mengambil statistik"
 
 trends_title = "Unduhan dan obrolan"
 trends_period = "%{days} hari"
+trends_all_time = "Sepanjang waktu"
 trends_as_of = "Hingga %{date} UTC · %{chats} obrolan dikenal"
 trends_downloads_line = "Unduhan terkirim"
 trends_downloads_average = "Rata-rata berjalan hingga 7 hari penuh sejak bot dijalankan"

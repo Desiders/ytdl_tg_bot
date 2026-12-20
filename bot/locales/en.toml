@@ -116,6 +116,7 @@ get_error = "Failed to fetch statistics"
 
 trends_title = "Downloads and chats"
 trends_period = "%{days} days"
+trends_all_time = "All time"
 trends_as_of = "Through %{date} UTC · %{chats} known chats"
 trends_downloads_line = "Downloads served"
 trends_downloads_average = "Rolling average of up to 7 complete days in this bot run"

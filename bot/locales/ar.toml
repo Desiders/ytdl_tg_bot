@@ -116,6 +116,7 @@ get_error = "تعذّر جلب الإحصاءات"
 
 trends_title = "التنزيلات والمحادثات"
 trends_period = "%{days} يومًا"
+trends_all_time = "كل الوقت"
 trends_as_of = "حتى %{date} UTC · %{chats} محادثة معروفة"
 trends_downloads_line = "التنزيلات المُسلّمة"
 trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة منذ تشغيل البوت"

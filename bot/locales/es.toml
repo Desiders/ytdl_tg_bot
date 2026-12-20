@@ -116,6 +116,7 @@ get_error = "No se pudieron obtener las estadísticas"
 
 trends_title = "Descargas y chats"
 trends_period = "%{days} días"
+trends_all_time = "Todo el tiempo"
 trends_as_of = "Hasta el %{date} UTC · %{chats} chats conocidos"
 trends_downloads_line = "Descargas entregadas"
 trends_downloads_average = "Media móvil de hasta 7 días completos desde el inicio del bot"

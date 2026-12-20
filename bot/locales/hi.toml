@@ -116,6 +116,7 @@ get_error = "आँकड़े नहीं मिल सके"
 
 trends_title = "डाउनलोड और चैट"
 trends_period = "%{days} दिन"
+trends_all_time = "पूरे समय"
 trends_as_of = "%{date} UTC तक · %{chats} ज्ञात चैट"
 trends_downloads_line = "भेजे गए डाउनलोड"
 trends_downloads_average = "बॉट के इस सत्र के अधिकतम 7 पूरे दिनों का रोलिंग औसत"

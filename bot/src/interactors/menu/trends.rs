@@ -17,25 +17,33 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
         let locale = language.as_str();
         let days = match screen {
             Screen::TrendPeriod { days } => days,
-            _ => TREND_PERIODS[0],
+            _ => Some(TREND_PERIODS[0]),
         };
-        let selected = TREND_PERIODS.map(|period| {
-            let label = t!("stats.trends_period", locale = locale, days = period);
-            let (text, style) = if period == days {
-                (format!("✓ {label}"), ButtonStyle::Success)
-            } else {
-                (label.into_owned(), ButtonStyle::Default)
-            };
-            (open(text, Screen::TrendPeriod { days: period }), style)
-        });
+        let periods = TREND_PERIODS
+            .into_iter()
+            .map(Some)
+            .chain([None])
+            .map(|period| {
+                let label = match period {
+                    Some(days) => t!("stats.trends_period", locale = locale, days = days),
+                    None => t!("stats.trends_all_time", locale = locale),
+                };
+                let (text, style) = if period == days {
+                    (format!("✓ {label}"), ButtonStyle::Success)
+                } else {
+                    (label.into_owned(), ButtonStyle::Default)
+                };
+                (open(text, Screen::TrendPeriod { days: period }), style)
+            })
+            .collect();
         let mut blocks = vec![
             RichBlock::Heading(t!("stats.trends_title", locale = locale).into_owned()),
-            RichBlock::StyledButtons(selected.into()),
+            RichBlock::StyledButtons(periods),
         ];
         match self.trends.load(days).await {
             Ok(data) => {
                 let end = data.today.previous_day();
-                let chart = tokio::task::spawn_blocking(move || chart::render(&data, days, language))
+                let chart = tokio::task::spawn_blocking(move || chart::render(&data, language))
                     .await
                     .map_err(Into::into)
                     .and_then(|result| result);

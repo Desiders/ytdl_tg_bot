@@ -487,13 +487,14 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
     assert!(events[1].starts_with("edit rich "));
     assert_eq!(events[1].matches("[chart photo]").count(), 1);
     assert!(events[1].contains("✓ 30 days"));
+    assert!(events[1].contains("[All time open:trend.all]"));
     let callback = events[1]
         .split_whitespace()
         .find(|word| *word == "open:trend.60]")
         .unwrap()
         .trim_end_matches(']');
     let screen = OpenScreen::unpack(callback).unwrap().screen;
-    assert_eq!(screen, Screen::TrendPeriod { days: 60 });
+    assert_eq!(screen, Screen::TrendPeriod { days: Some(60) });
 
     let mut group = Chat::new(-42, None, ChatType::Group);
     group.created_at -= time::Duration::days(1);
@@ -511,6 +512,27 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
     assert_eq!(events[3].matches("[chart photo]").count(), 1);
     let refresh = t!("menu.btn_refresh", locale = "en");
     assert!(events[3].contains(&format!("[chart photo]\n[{refresh} open:trend.60]")));
+
+    let mut older_group = Chat::new(-43, None, ChatType::Supergroup);
+    older_group.created_at -= time::Duration::days(365);
+    let oldest_chat = older_group.created_at.date();
+    chat::SaveChat::new(fixture.tx_manager.clone())
+        .execute(chat::SaveChatInput {
+            chat: older_group,
+            chat_config: ChatConfig::new(-43, false, "en".into()),
+        })
+        .await
+        .unwrap();
+    let all_time = OpenScreen::unpack("open:trend.all").unwrap().screen;
+    open(all_time).await.unwrap();
+    let events = fixture.events();
+    assert!(events[5].contains("✓ All time"));
+    assert!(events[5].contains("2 known chats"));
+    assert_eq!(events[5].matches("[chart photo]").count(), 1);
+    assert!(events[5].contains(&format!("[chart photo]\n[{refresh} open:trend.all]")));
+
+    let trends = Trends::new(fixture.tx_manager.clone(), Arc::new(DeliveryStats::default()));
+    assert_eq!(trends.load(None).await.unwrap().days.first().unwrap().date, oldest_chat);
 }
 
 #[tokio::test]
