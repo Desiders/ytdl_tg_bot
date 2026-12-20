@@ -114,6 +114,17 @@ queue_unavailable = "Недоступна"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Не удалось получить статистику"
 
+trends_title = "Загрузки и чаты"
+trends_period = "%{days} дней"
+trends_all_time = "За всё время"
+trends_as_of = "По %{date} UTC · Известных чатов: %{chats}"
+trends_downloads_line = "Отправленные загрузки"
+trends_downloads_average = "Скользящее среднее за период до 7 полных дней с запуска бота"
+trends_chats_line = "Известные чаты"
+trends_pending = "Данные появятся после первого полного дня по UTC с запуска бота"
+trends_unavailable = "Графики временно недоступны."
+trends_overview = "Сводка"
+
 [progress]
 sending = "Отправляю…"
 downloading = "Скачиваю…"

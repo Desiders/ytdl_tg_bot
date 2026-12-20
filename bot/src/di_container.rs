@@ -34,6 +34,7 @@ use crate::{
         progress_throttle::ProgressThrottle,
         queue::RedisJobQueue,
         send_media,
+        stats_trends::{DeliveryStats, Trends},
     },
     utils::{ErrorFormatter, UrlCleaner},
 };
@@ -70,8 +71,8 @@ registry! {
     ],
     provide(
         App,
-        |Inject(bot): Inject<Bot>, Inject(error_formatter): Inject<ErrorFormatter>, Inject(cfg): Inject<TimeoutsConfig>, Inject(progress_throttle): Inject<ProgressThrottle>| async move {
-            Ok(TelegramMessenger::new(bot, error_formatter, cfg, progress_throttle))
+        |Inject(bot): Inject<Bot>, Inject(error_formatter): Inject<ErrorFormatter>, Inject(cfg): Inject<TimeoutsConfig>, Inject(progress_throttle): Inject<ProgressThrottle>, Inject(stats): Inject<DeliveryStats>| async move {
+            Ok(TelegramMessenger::new(bot, error_formatter, cfg, progress_throttle, stats))
         },
     ),
 }
@@ -176,6 +177,7 @@ registry! {
 #[froodi::fragment(interactors_registry)]
 registry! {
     scope(App) [
+        provide(|| Ok(DeliveryStats::default())),
         provide(|| async move { Ok(Mutex::new(ContextV7::new())) }),
         provide(|| async move { Ok(MemoryStorage::new()) }),
         provide(|| async move { Ok(Client::new()) }),
@@ -272,6 +274,7 @@ registry! {
     ],
 
     scope(Request) [
+        provide(|Inject(tx_manager), Inject(deliveries)| async move { Ok(Trends::new(tx_manager, deliveries)) }),
         provide(|
             Inject(messenger): Inject<Messenger>,
             Inject(node_router),
@@ -355,10 +358,11 @@ registry! {
             Inject(error_formatter),
             Inject(messenger): Inject<Messenger>,
             Inject(stats),
+            Inject(trends),
             Inject(get_source_count),
             Inject(access),
             Inject(menu_message_cache)| async move {
-                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, get_source_count, access, menu_message_cache))
+                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, trends, get_source_count, access, menu_message_cache))
             }
         ),
         provide(|
@@ -673,6 +677,7 @@ mod tests {
             scope(App) [
                 provide(instance(BotConfig { token: "123:synthetic".into(), src_url: "https://example.test".into(), news_url: None })),
                 provide(instance(TimeoutsConfig::default())),
+                provide(instance(DeliveryStats::default())),
             ],
             provide(App, move || {
                 let conn = conn.clone();

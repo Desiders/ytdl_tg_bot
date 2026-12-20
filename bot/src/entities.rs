@@ -14,7 +14,7 @@ pub mod sections;
 pub mod yt_toolkit;
 
 pub use cached_media::{CachedMedia, CachedMediaFormat};
-pub use chat::{Chat, ChatStats, ChatTypeCount};
+pub use chat::{Chat, ChatStats, ChatTypeCount, DailyChatCount};
 pub use chat_config::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate, OwnChatConfig};
 pub use domains::Domains;
 pub use download_job::{DownloadJob, JobTarget, MediaOptions};
