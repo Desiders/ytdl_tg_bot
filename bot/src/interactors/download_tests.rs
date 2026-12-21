@@ -843,7 +843,6 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                         description: None,
                         id: index.to_string(),
                         scoped_cache_id: None,
-                        request_key: None,
                         display_id: None,
                         webpage_url: Url::parse(&format!("https://example.test/watch?v={index}&list=synthetic")).unwrap(),
                         direct_url: Some(Url::parse(&format!("https://example.test/{index}.jpg")).unwrap()),
@@ -1853,7 +1852,6 @@ async fn automatic_cache_separates_pages_with_the_same_extracted_identity() {
             domain: first.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
-            request: None,
             overwrite_cache: false,
         })
         .await
@@ -1907,13 +1905,15 @@ async fn automatic_cache_separates_pages_with_the_same_extracted_identity() {
     assert!(
         matches!(lookup(&second, false).await.1.unwrap(), GetMediaByURLKind::Playlist { cached, uncached, .. } if cached.is_empty() && uncached.len() == 1)
     );
-    fixture.state.events.lock().unwrap().clear();
-    let (kind, cached) = lookup(&first, false).await;
+    let (kind, result) = lookup(&first, false).await;
     assert_eq!(kind, MediaType::Photo);
-    assert!(
-        matches!(cached, Some(GetMediaByURLKind::SingleCached { file_id, source_id, .. }) if file_id == "synthetic-file-id" && source_id == media_id)
-    );
-    assert!(fixture.state.events.lock().unwrap().is_empty());
+    let Some(GetMediaByURLKind::Playlist { cached, uncached, .. }) = result else {
+        panic!("Expected a cached photo");
+    };
+    assert!(uncached.is_empty());
+    let [item] = cached.as_slice() else { panic!("Expected one cached photo") };
+    assert_eq!(item.file_id, "synthetic-file-id");
+    assert_eq!(item.source_id.as_deref(), Some(media_id));
     assert!(
         matches!(lookup(&first, true).await.1, Some(GetMediaByURLKind::Playlist { cached, uncached, .. })
         if cached.is_empty() && uncached.len() == 1)
@@ -1941,7 +1941,6 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             description: None,
             audio_language: Language::default(),
             sections: None,
-            request: None,
             overwrite_cache: false,
         })
         .await
@@ -1974,7 +1973,6 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         allow_mixed_album: false,
         url: &fixture.url,
         playlist_range: &playlist_range,
-        cache_request: true,
         domain: fixture.url.domain(),
         audio_language: &audio_language,
         sections: None,
@@ -2010,10 +2008,12 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         assert_eq!(info["vcodec"], "avc1");
         assert!(request.exact_format.is_none());
     }
-    let GetMediaByURLKind::SingleCached { file_id, .. } = get_video.execute(input(preferences)).await.unwrap() else {
+    let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
         panic!("Expected the cached rendition for the selected format");
     };
-    assert_eq!(file_id, "synthetic-file-id");
+    assert!(uncached.is_empty());
+    let [item] = cached.as_slice() else { panic!("Expected one cached rendition") };
+    assert_eq!(item.file_id, "synthetic-file-id");
     *fixture.state.expected_video_height.lock().unwrap() = None;
     assert!(matches!(
         get_video.execute(input(VideoPreferences::default())).await.unwrap(),
@@ -2051,7 +2051,6 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             domain: other_source.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
-            request: None,
             overwrite_cache: false,
         })
         .await
@@ -2322,7 +2321,6 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
             description: None,
             audio_language: Language::default(),
             sections: None,
-            request: None,
             overwrite_cache: false,
         })
         .await

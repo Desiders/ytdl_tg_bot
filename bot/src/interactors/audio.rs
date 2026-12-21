@@ -192,7 +192,6 @@ where
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
-                        cache_request: true,
                         domain: input.url.domain(),
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
@@ -368,7 +367,6 @@ where
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
-                            request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
                             overwrite_cache,
                         })
                         .await

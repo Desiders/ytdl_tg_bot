@@ -7,7 +7,7 @@ use std::{
 use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tracing::{debug, info, instrument, warn};
 use url::Url;
 use uuid::Uuid;
@@ -16,16 +16,12 @@ use crate::{
     config::YtToolkitConfig,
     database::TxManager,
     entities::{
-        download_request_cache::{CachedDownload, DownloadRequestKey, DownloadRequestSource},
-        language::Language,
-        yt_toolkit::BasicInfo,
-        CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaFormat, MediaInPlaylist, Playlist, Range, RawMediaWithFormat,
-        Sections,
+        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaFormat, MediaInPlaylist,
+        Playlist, Range, RawMediaWithFormat, Sections,
     },
     errors::ErrorKind,
     interactors::Interactor,
     services::{
-        downloaded_media,
         node_router::{
             get_media_info, resolve_to_drm_free, GetMediaInfoErrorKind as ClientGetMediaInfoErrorKind, NodeRouter,
             ResolveSourceErrorKind as ClientResolveSourceErrorKind,
@@ -76,36 +72,6 @@ pub struct GetMediaByURLInput<'a> {
     pub allow_mixed_album: bool,
     pub selected_media: Option<&'a SelectedMedia>,
     pub video_preferences: VideoPreferences,
-    pub cache_request: bool,
-}
-
-#[derive(Serialize)]
-enum RequestMode {
-    Media(MediaType),
-    Auto { audio_first: bool },
-}
-
-impl GetMediaByURLInput<'_> {
-    fn request_key(&self, max_file_size: u64, mode: RequestMode) -> Option<DownloadRequestKey> {
-        let range = self.playlist_range;
-        range.is_single_element().then(|| DownloadRequestKey {
-            url: self.url.clone(),
-            options: serde_json::json!({
-                "mode": mode,
-                "range": (range.start, range.count, range.step),
-                "crop": self.sections.map(|sections| (sections.start, sections.end)),
-                "language": self.audio_language.language,
-                "format": self.selected_media.map(|selected| (
-                    selected.media_format_id, &selected.source_id, &selected.source_url, &selected.format,
-                )),
-                "video_preferences": self.video_preferences,
-                "max_file_size": max_file_size,
-                "skip_slideshow": self.skip_slideshow,
-                "allow_mixed_album": self.allow_mixed_album,
-            })
-            .to_string(),
-        })
-    }
 }
 
 pub type UncachedMedia = (Media, Vec<(MediaFormat, Option<RawMediaWithFormat>)>);
@@ -131,39 +97,6 @@ pub enum GetMediaByURLKind {
     Empty,
 }
 
-impl GetMediaByURLKind {
-    async fn with_request_key(mut self, tx_manager: &dyn TxManager, key: Option<DownloadRequestKey>) -> Self {
-        let Some(key) = key else { return self };
-        if let Self::Playlist { cached, uncached, skipped } = &mut self {
-            if skipped.is_empty() {
-                match (cached.as_mut_slice(), uncached.as_mut_slice()) {
-                    ([item], []) => {
-                        if let Some((source_id, source_url)) = item.source_id.as_deref().zip(item.webpage_url.as_ref()) {
-                            downloaded_media::remember_request(
-                                tx_manager,
-                                CachedDownload {
-                                    source: DownloadRequestSource {
-                                        key: &key,
-                                        source_id,
-                                        source_url,
-                                    },
-                                    file_id: &item.file_id,
-                                    media_type: item.media_type,
-                                    description: item.description.as_deref(),
-                                },
-                            )
-                            .await;
-                        }
-                    }
-                    ([], [(media, _)]) => media.request_key = Some(key),
-                    _ => {}
-                }
-            }
-        }
-        self
-    }
-}
-
 pub struct GetVideoByURL {
     node_router: Arc<NodeRouter>,
     url_cleaner: Arc<UrlCleaner>,
@@ -178,20 +111,6 @@ impl GetVideoByURL {
             url_cleaner,
             tx_manager,
         }
-    }
-
-    pub(crate) async fn auto_request(
-        &self,
-        input: GetMediaByURLInput<'_>,
-        audio_first: bool,
-    ) -> (Option<DownloadRequestKey>, Option<(MediaType, GetMediaByURLKind)>) {
-        let key = input.request_key(self.node_router.max_file_size(), RequestMode::Auto { audio_first });
-        let cached = cached_request(&**self.tx_manager, key.as_ref(), input.overwrite_cache).await;
-        (key, cached)
-    }
-
-    pub(crate) async fn prepare_auto_result(&self, media: GetMediaByURLKind, key: Option<DownloadRequestKey>) -> GetMediaByURLKind {
-        media.with_request_key(&**self.tx_manager, key).await
     }
 }
 
@@ -346,15 +265,6 @@ async fn get_media_by_url(
     input: GetMediaByURLInput<'_>,
 ) -> Result<GetMediaByURLKind, GetMediaByURLErrorKind> {
     let max_file_size = router.max_file_size();
-    let request_key = if input.cache_request {
-        input.request_key(max_file_size, RequestMode::Media(media_type))
-    } else {
-        None
-    };
-    if let Some((_, cached)) = cached_request(tx_manager, request_key.as_ref(), input.overwrite_cache).await {
-        return Ok(cached);
-    }
-
     let GetMediaByURLInput {
         outcome,
         url,
@@ -367,7 +277,6 @@ async fn get_media_by_url(
         allow_mixed_album,
         selected_media,
         video_preferences,
-        ..
     } = input;
     let reader = tx_manager.downloaded_media_reader();
     let (start, end) = sections.map_or((None, None), |sections| (sections.start, sections.end));
@@ -375,7 +284,6 @@ async fn get_media_by_url(
         let mut media = Media {
             id: selected.source_id.clone(),
             scoped_cache_id: None,
-            request_key: None,
             display_id: None,
             description: selected.description.clone(),
             webpage_url: selected.source_url.clone(),
@@ -403,20 +311,12 @@ async fn get_media_by_url(
                 )
                 .await?
             {
-                return Ok(GetMediaByURLKind::Playlist {
-                    skipped: vec![],
-                    cached: vec![MediaInPlaylist {
-                        source_id: Some(media.id),
-                        media_type,
-                        file_id,
-                        description: description.or(media.description),
-                        playlist_index: media.playlist_index,
-                        webpage_url: Some(media.webpage_url),
-                    }],
-                    uncached: vec![],
-                }
-                .with_request_key(tx_manager, request_key)
-                .await);
+                return Ok(GetMediaByURLKind::SingleCached {
+                    file_id,
+                    description: description.or(media.description),
+                    source_id: media.id,
+                    webpage_url: media.webpage_url,
+                });
             }
         }
         let mut format = MediaFormat::from(&selected.format);
@@ -425,9 +325,7 @@ async fn get_media_by_url(
             skipped: vec![],
             cached: vec![],
             uncached: vec![(media, vec![(format, None)])],
-        }
-        .with_request_key(tx_manager, request_key)
-        .await);
+        });
     }
 
     let media_type_str = media_type.as_str();
@@ -634,38 +532,7 @@ async fn get_media_by_url(
     }
 
     info!(playlist_len, cached_len = cached.len(), unchached_len = uncached.len(), "Got media");
-    Ok(GetMediaByURLKind::Playlist { cached, uncached, skipped }
-        .with_request_key(tx_manager, request_key)
-        .await)
-}
-
-async fn cached_request(
-    tx_manager: &dyn TxManager,
-    key: Option<&DownloadRequestKey>,
-    overwrite: bool,
-) -> Option<(MediaType, GetMediaByURLKind)> {
-    let key = key?;
-    if overwrite {
-        downloaded_media::forget_request(tx_manager, key).await;
-        return None;
-    }
-    let cached = match tx_manager.downloaded_media_reader().get_request(key).await {
-        Ok(cached) => cached?,
-        Err(err) => {
-            warn!(%err, "Check download request cache error");
-            return None;
-        }
-    };
-    info!("Got cached request");
-    Some((
-        cached.media_type,
-        GetMediaByURLKind::SingleCached {
-            file_id: cached.file_id,
-            description: cached.description,
-            source_id: cached.source_id,
-            webpage_url: Url::parse(&cached.source_url).ok()?,
-        },
-    ))
+    Ok(GetMediaByURLKind::Playlist { cached, uncached, skipped })
 }
 
 #[derive(Deserialize)]
@@ -769,7 +636,6 @@ fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetIn
             let media = Media {
                 id: entry.id,
                 scoped_cache_id: None,
-                request_key: None,
                 display_id: entry.display_id,
                 description: entry.description,
                 webpage_url,

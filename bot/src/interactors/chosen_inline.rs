@@ -232,7 +232,6 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
-                    cache_request: true,
                     domain: url.domain(),
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
@@ -441,7 +440,6 @@ where
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: audio_language.clone(),
                     sections: sections.clone(),
-                    request: media.request_source(),
                     overwrite_cache,
                 })
                 .await
@@ -535,7 +533,6 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
-                    cache_request: true,
                     domain: url.domain(),
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
@@ -739,7 +736,6 @@ where
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: audio_language.clone(),
                     sections: sections.clone(),
-                    request: media.request_source(),
                     overwrite_cache,
                 })
                 .await
@@ -809,7 +805,6 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
-                    cache_request: true,
                     domain: url.domain(),
                     audio_language: &Language::default(),
                     sections: None,
@@ -971,7 +966,6 @@ where
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                     audio_language: Language::default(),
                     sections: None,
-                    request: media.request_source(),
                     overwrite_cache,
                 })
                 .await

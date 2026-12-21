@@ -140,7 +140,6 @@ where
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
-                        cache_request: true,
                         domain: input.url.domain(),
                         audio_language: &Language::default(),
                         sections: None,
@@ -367,7 +366,6 @@ pub(super) async fn upload<Messenger: MessengerPort>(
             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
-            request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
             overwrite_cache,
         })
         .await

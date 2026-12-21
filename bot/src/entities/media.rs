@@ -17,7 +17,6 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::{
-    entities::download_request_cache::{DownloadRequestKey, DownloadRequestSource},
     utils::{AspectKind, UrlCleaner},
     value_objects::MediaType,
 };
@@ -106,7 +105,6 @@ impl fmt::Display for Thumbnail {
 pub struct Media {
     pub id: String,
     pub scoped_cache_id: Option<String>,
-    pub request_key: Option<DownloadRequestKey>,
     pub display_id: Option<String>,
     pub description: Option<String>,
     pub webpage_url: Url,
@@ -121,14 +119,6 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn request_source(&self) -> Option<DownloadRequestSource<'_>> {
-        Some(DownloadRequestSource {
-            key: self.request_key.as_ref()?,
-            source_id: &self.id,
-            source_url: &self.webpage_url,
-        })
-    }
-
     pub fn cache_id(&self) -> &str {
         self.scoped_cache_id.as_deref().unwrap_or(&self.id)
     }
@@ -394,7 +384,6 @@ impl From<MediaWithFormat> for Media {
         Self {
             id,
             scoped_cache_id: None,
-            request_key: None,
             display_id,
             description,
             webpage_url,

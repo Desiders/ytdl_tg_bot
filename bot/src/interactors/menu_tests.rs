@@ -289,13 +289,15 @@ struct Saved {
 
 impl Fixture {
     async fn new(domains: &[String]) -> Self {
+        Self::with_connect_options(domains, |_| {}).await
+    }
+
+    async fn with_connect_options(domains: &[String], configure: impl FnOnce(&mut ConnectOptions)) -> Self {
         let postgres = Postgres::default().with_tag("18-alpine").start().await.unwrap();
         let port = postgres.get_host_port_ipv4(5432).await.unwrap();
-        let conn = Database::connect(ConnectOptions::new(format!(
-            "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
-        )))
-        .await
-        .unwrap();
+        let mut options = ConnectOptions::new(format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres"));
+        configure(&mut options);
+        let conn = Database::connect(options).await.unwrap();
         Migrator::up(&conn, None).await.unwrap();
 
         let tx_manager: Arc<Box<dyn TxManager>> = Arc::new(Box::new(SeaOrmTxManager::new(
@@ -370,7 +372,6 @@ impl Fixture {
                 audio_language: Language::default(),
                 sections: None,
                 overwrite_cache: false,
-                request: None,
             })
             .await
             .unwrap();
@@ -1163,7 +1164,10 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     use telers::callback_data::CallbackData as _;
     use uuid::Uuid;
 
-    let db = Fixture::new(&[]).await;
+    let db = Fixture::with_connect_options(&[], |options| {
+        options.max_connections(1);
+    })
+    .await;
     let Fixture { _redis: fixture, .. } = &db;
     fixture.queue.ensure_group().await.unwrap();
     let storage = MemoryStorage::new();
@@ -1455,9 +1459,21 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         .unwrap();
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
-    let (browse, confirm) = tokio::join!(biased; interactor.execute(input(&browse_video)), interactor.execute(input(&confirm_audio)));
-    browse.unwrap();
-    confirm.unwrap();
+
+    {
+        // Hold the only connection so Browse reads the selection and waits for the
+        // catalog while Confirm clears the selection and shows the preparing notice.
+        let catalog_read_blocker = db.tx_manager.begin().await.unwrap();
+        let browse = tokio::task::unconstrained(interactor.execute(input(&browse_video)));
+        let confirm = tokio::task::unconstrained(interactor.execute(input(&confirm_audio)));
+        tokio::pin!(browse, confirm);
+        assert!(futures_util::poll!(&mut browse).is_pending());
+        assert!(futures_util::poll!(&mut confirm).is_pending());
+        catalog_read_blocker.rollback().await.unwrap();
+        let (browse, confirm) = tokio::join!(browse, confirm);
+        browse.unwrap();
+        confirm.unwrap();
+    }
     assert_eq!(
         events
             .lock()

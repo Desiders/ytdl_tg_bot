@@ -12,7 +12,6 @@ mod m20260427_120000_add_chat_type_to_chats;
 mod m20260501_000000_add_photo_media_type;
 mod m20261113_000000_add_media_cache;
 mod m20261221_000000_add_chat_config_media_captions_hidden;
-mod m20261221_000001_create_download_request_cache;
 
 pub struct Migrator;
 
@@ -32,7 +31,6 @@ impl MigratorTrait for Migrator {
             Box::new(m20260501_000000_add_photo_media_type::Migration),
             Box::new(m20261113_000000_add_media_cache::Migration),
             Box::new(m20261221_000000_add_chat_config_media_captions_hidden::Migration),
-            Box::new(m20261221_000001_create_download_request_cache::Migration),
         ]
     }
 }

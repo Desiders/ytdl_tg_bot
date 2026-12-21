@@ -5,7 +5,6 @@ pub mod chat;
 pub mod chat_config;
 pub mod domains;
 pub mod download_job;
-pub mod download_request_cache;
 pub mod downloaded_media;
 pub mod language;
 pub mod node_router;

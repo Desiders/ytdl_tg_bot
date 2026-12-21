@@ -11,12 +11,9 @@ use time::{Date, Duration, OffsetDateTime};
 use crate::{
     database::{
         interfaces::downloaded_media::DownloadedMediaReader,
-        models::{download_request_cache, downloaded_media, sea_orm_active_enums},
+        models::{downloaded_media, sea_orm_active_enums},
     },
-    entities::{
-        download_request_cache::{CachedRequestMedia, DownloadRequestKey},
-        DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats,
-    },
+    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats},
     errors::ErrorKind,
     value_objects::MediaType,
 };
@@ -75,26 +72,6 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         }
 
         Ok(query.one(self.conn).await?.map(Into::into))
-    }
-
-    async fn get_request(&self, key: &DownloadRequestKey) -> Result<Option<CachedRequestMedia>, ErrorKind<Infallible>> {
-        use download_request_cache::{
-            Column::{Options, Url},
-            Entity,
-        };
-
-        let row = Entity::find_by_id(key.digest())
-            .filter(Url.eq(key.url.as_str()))
-            .filter(Options.eq(key.options.as_str()))
-            .one(self.conn)
-            .await?;
-        Ok(row.map(|row| CachedRequestMedia {
-            file_id: row.file_id,
-            media_type: row.media_type.into(),
-            source_id: row.source_id,
-            source_url: row.source_url,
-            description: row.description,
-        }))
     }
 
     async fn get_random(
@@ -244,9 +221,6 @@ mod tests {
     };
     use time::{Duration, OffsetDateTime, UtcOffset};
 
-    // Generic-extractor style id (file name plus query); `[ABC-123]` is an invalid regex range
-    const FREE_TEXT_ID: &str = "12345678-720p.mp4?dload=SITE.COM - [aBcDeFgHiJk] [ABC-123] Some Title (720)";
-    const CDN_DOMAIN: &str = "cdn-node.example.com";
     const YT_ID: &str = "abcdefghijk";
     const YT_DOMAIN: Option<&str> = Some("youtube.com");
     const EXAMPLE: Option<&str> = Some("example.com");
@@ -302,8 +276,8 @@ mod tests {
         }
 
         async fn assert_cases(&self, domain: Option<&str>, cases: &[(&str, Option<&str>)]) {
-            for (url, expected) in cases {
-                assert_eq!(self.find(url, domain).await.as_deref(), *expected, "{url}");
+            for (id, expected) in cases {
+                assert_eq!(self.find(id, domain).await.as_deref(), *expected, "{id}");
             }
         }
     }
@@ -322,10 +296,6 @@ mod tests {
             crop_start_time: None,
             crop_end_time: None,
         }
-    }
-
-    fn long_free_text_id() -> String {
-        format!("{}tail", "[Part-9] (x)*.+?|{2}\\ ".repeat(60))
     }
 
     #[tokio::test]
@@ -349,7 +319,12 @@ mod tests {
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         let yesterday = today - Duration::days(1);
         assert_eq!(
-            reader.count_by_day(Some(start), today).await.unwrap().into_iter().collect::<Vec<_>>(),
+            reader
+                .count_by_day(Some(start), today)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
             [(start, 2), (yesterday, 1)],
         );
         assert_eq!(
@@ -480,185 +455,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ip_and_unrelated_urls_match_nothing() {
-        let db = Db::with_rows(vec![
-            video("any", ".*", None, Some("wild.example")),
-            video("some", ".+", None, Some("wild.example")),
-            video("alt", "|", None, Some("wild.example")),
-            video("empty-id", "", None, Some("wild.example")),
-            video("empty-display", "someid", Some(""), Some("wild.example")),
-            video("free-text", FREE_TEXT_ID, Some(FREE_TEXT_ID), Some(CDN_DOMAIN)),
-            video("long", &long_free_text_id(), None, Some(CDN_DOMAIN)),
-            video("nodomain", "abc", None, None),
-            video("example", "zzzzzzzzzzz", None, EXAMPLE),
-        ])
-        .await;
-
-        let urls = [
-            "https://127.0.0.1/",
-            "https://0.0.0.10/",
-            "https://[::1]/",
-            "https://x/",
-            "https://example.com/",
-            "https://example.com/watch?v=yyyyyyyyyyy",
-            "https://wild.example/anything",
-        ];
-        for url in urls {
-            for domain in [None, Some("127.0.0.1"), Some("wild.example"), EXAMPLE, Some(CDN_DOMAIN)] {
-                assert_eq!(db.find(url, domain).await, None, "{url} {domain:?}");
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn invalid_regex_id_neither_breaks_nor_leaks() {
-        let db = Db::with_rows(vec![video("free-text", FREE_TEXT_ID, Some(FREE_TEXT_ID), Some(CDN_DOMAIN))]).await;
-        let domain = Some(CDN_DOMAIN);
-
-        assert_eq!(db.find(&format!("https://{CDN_DOMAIN}/other.mp4"), domain).await, None);
-        assert_eq!(
-            db.find(&format!("https://{CDN_DOMAIN}/{FREE_TEXT_ID}"), domain).await.as_deref(),
-            Some("free-text")
-        );
-        assert_eq!(db.find(FREE_TEXT_ID, domain).await.as_deref(), Some("free-text"));
-    }
-
-    #[tokio::test]
-    async fn long_free_text_id_is_matched_literally() {
-        let id = long_free_text_id();
-        let db = Db::with_rows(vec![video("long", &id, None, Some(CDN_DOMAIN))]).await;
-        let domain = Some(CDN_DOMAIN);
-
-        assert_eq!(db.find(&format!("https://{CDN_DOMAIN}/[Part-9] (x)"), domain).await, None);
-        assert_eq!(
-            db.find(&format!("https://{CDN_DOMAIN}/{id}"), domain).await.as_deref(),
-            Some("long")
-        );
-        assert_eq!(db.find(&id, domain).await.as_deref(), Some("long"));
-    }
-
-    #[tokio::test]
-    async fn metacharacters_in_ids_are_literal() {
-        let db = Db::with_rows(vec![
-            video("plus", "a+b", None, EXAMPLE),
-            video("pipe", "x|y", None, EXAMPLE),
-            video("parens", "clip (720)", None, EXAMPLE),
-            video("dot", "dot.id", None, EXAMPLE),
-            video("star", "a.b*", None, EXAMPLE),
-            video("brace", "ab{2}", None, EXAMPLE),
-            video("class", "[abc]", None, EXAMPLE),
-            video("caret", "^top", None, EXAMPLE),
-            video("dollar", "end$", None, EXAMPLE),
-            video("escape", r"\d+", None, EXAMPLE),
-            video("backslash", r"back\slash", None, EXAMPLE),
-            video("question", "q?", None, EXAMPLE),
-            video("cyrillic", "видео", None, EXAMPLE),
-        ])
-        .await;
-
+    async fn lookup_requires_the_complete_cache_id() {
+        let db = Db::with_rows(vec![video("cached", "clip+part.1", Some("display-slug"), EXAMPLE)]).await;
         db.assert_cases(
             EXAMPLE,
             &[
-                ("https://example.com/a+b", Some("plus")),
-                ("https://example.com/ab", None),
-                ("https://example.com/aab", None),
-                ("https://example.com/x|y", Some("pipe")),
-                ("https://example.com/x", None),
-                ("https://example.com/y", None),
-                ("https://example.com/clip (720)", Some("parens")),
-                ("https://example.com/clip 720", None),
-                ("https://example.com/dot.id", Some("dot")),
-                ("https://example.com/dotXid", None),
-                ("https://example.com/a.b*", Some("star")),
-                ("https://example.com/a.bbb", None),
-                ("https://example.com/axb", None),
-                ("https://example.com/ab{2}", Some("brace")),
-                ("https://example.com/abb", None),
-                ("https://example.com/[abc]", Some("class")),
-                ("https://example.com/a", None),
-                ("https://example.com/^top", Some("caret")),
-                ("https://example.com/top", None),
-                ("https://example.com/end$", Some("dollar")),
-                ("https://example.com/end", None),
-                (r"https://example.com/\d+", Some("escape")),
-                ("https://example.com/123", None),
-                (r"https://example.com/back\slash", Some("backslash")),
-                ("https://example.com/backslash", None),
-                ("https://example.com/q?", Some("question")),
-                ("https://example.com/q", None),
-                ("https://example.com/видео", Some("cyrillic")),
-            ],
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn id_must_be_a_whole_token() {
-        let db = Db::with_rows(vec![video("row", "abc", None, EXAMPLE)]).await;
-
-        db.assert_cases(
-            EXAMPLE,
-            &[
-                ("abc", Some("row")),
-                ("https://example.com/abc", Some("row")),
-                ("https://example.com/abc/", Some("row")),
-                ("https://example.com/v/abc?x=1", Some("row")),
-                ("https://example.com/?v=abc", Some("row")),
-                ("https://example.com/?a=1&v=abc", Some("row")),
-                ("https://example.com/?v=abc&a=1", Some("row")),
-                ("https://example.com/v/abc#t=10", Some("row")),
-                ("https://example.com/abcd", None),
-                ("https://example.com/xabc", None),
-                ("https://example.com/?v=abc1", None),
-                ("https://example.com/?v=1abc", None),
-                ("https://example.com/?vabc=1", None),
-                ("https://example.com/?x=abc-1", None),
-                ("https://example.com/ABC", None),
-                ("ab", None),
-            ],
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn common_url_shapes_find_the_id() {
-        let db = Db::with_rows(vec![video("yt", YT_ID, None, YT_DOMAIN)]).await;
-
-        db.assert_cases(
-            Some("www.youtube.com"),
-            &[
-                ("https://www.youtube.com/watch?v=abcdefghijk", Some("yt")),
-                ("https://www.youtube.com/shorts/abcdefghijk", Some("yt")),
-                ("https://www.youtube.com/embed/abcdefghijk?feature=share", Some("yt")),
-                ("https://www.youtube.com/watch?v=abcdefghijk&list=PL123&index=2", Some("yt")),
-                ("https://www.youtube.com/watch?list=PL123&v=abcdefghijk", Some("yt")),
-                ("https://www.youtube.com/watch?v=abcdefghijk#t=30", Some("yt")),
-                ("https://www.youtube.com/watch?v=ABCDEFGHIJK", None),
-                ("https://www.youtube.com/watch?v=abcdefghijkl", None),
-                ("https://www.youtube.com/channel/UCabcdefghijk", None),
-            ],
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn display_id_is_searched_too() {
-        let db = Db::with_rows(vec![
-            video("num", "9876543", Some("my-video-slug"), EXAMPLE),
-            video("nullslug", "1122334455", None, EXAMPLE),
-        ])
-        .await;
-
-        db.assert_cases(
-            EXAMPLE,
-            &[
-                ("https://example.com/video/my-video-slug", Some("num")),
-                ("https://example.com/v/9876543", Some("num")),
-                ("my-video-slug", Some("num")),
-                ("https://example.com/video/my-video", None),
-                ("https://example.com/video/my-video-slug-2", None),
-                ("https://example.com/p/1122334455", Some("nullslug")),
-                ("https://example.com/p/112233445", None),
+                ("clip+part.1", Some("cached")),
+                ("clip+part", None),
+                ("clipXpart.1", None),
+                ("display-slug", None),
+                ("https://example.com/v/clip+part.1", None),
             ],
         )
         .await;
@@ -671,7 +477,6 @@ mod tests {
         let db = Db::with_rows(vec![video("yt", YT_ID, Some("display-slug"), YT_DOMAIN), audio]).await;
 
         assert_eq!(db.find(YT_ID, YT_DOMAIN).await.as_deref(), Some("yt"));
-        assert_eq!(db.find("display-slug", YT_DOMAIN).await.as_deref(), Some("yt"));
         assert_eq!(db.find("abcdefghij", YT_DOMAIN).await, None);
         assert_eq!(
             db.find_with(YT_ID, YT_DOMAIN, MediaType::Audio, None, None, None).await.as_deref(),
@@ -681,41 +486,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn domain_must_equal_or_be_a_parent_of_the_host() {
-        let db = Db::with_rows(vec![
-            video("yt", YT_ID, None, YT_DOMAIN),
-            video("nodomain", YT_ID, None, None),
-            video("legacy", "legacyid123", None, Some("www.legacy.example")),
-        ])
-        .await;
-        let url = "https://host/watch?v=abcdefghijk";
+    async fn domain_must_equal_the_normalized_source_host() {
+        let db = Db::with_rows(vec![video("domain", YT_ID, None, YT_DOMAIN), video("nodomain", YT_ID, None, None)]).await;
 
-        for host in [
-            "youtube.com",
-            "www.youtube.com",
-            "m.youtube.com",
-            "a.b.youtube.com",
-            "YouTube.com",
-            "WWW.YOUTUBE.COM",
-        ] {
-            assert_eq!(db.find(url, Some(host)).await.as_deref(), Some("yt"), "{host}");
-        }
-        for host in [
-            "notyoutube.com",
-            "youtubeXcom",
-            "youtube.com.evil",
-            "youtube.co",
-            "youtu.be",
-            "127.0.0.1",
-        ] {
-            assert_eq!(db.find(url, Some(host)).await, None, "{host}");
-        }
-        assert_eq!(db.find(url, None).await.as_deref(), Some("nodomain"));
-
-        let legacy_url = "https://host/v/legacyid123";
-        assert_eq!(db.find(legacy_url, Some("www.legacy.example")).await.as_deref(), Some("legacy"));
-        assert_eq!(db.find(legacy_url, Some("legacy.example")).await, None);
-        assert_eq!(db.find(legacy_url, None).await, None);
+        assert_eq!(db.find(YT_ID, YT_DOMAIN).await.as_deref(), Some("domain"));
+        assert_eq!(db.find(YT_ID, Some("www.youtube.com")).await.as_deref(), Some("domain"));
+        assert_eq!(db.find(YT_ID, Some("m.youtube.com")).await, None);
+        assert_eq!(db.find(YT_ID, Some("youtu.be")).await, None);
+        assert_eq!(db.find(YT_ID, None).await.as_deref(), Some("nodomain"));
     }
 
     #[tokio::test]
@@ -726,18 +504,18 @@ mod tests {
         let mut ru = video("ru", "bbbbbbbbbbb", None, YT_DOMAIN);
         ru.audio_language = Some("ru".to_owned());
         let db = Db::with_rows(vec![video("plain", "aaaaaaaaaaa", None, YT_DOMAIN), cropped, ru]).await;
-        let url_a = "https://youtube.com/watch?v=aaaaaaaaaaa";
-        let url_b = "https://youtube.com/watch?v=bbbbbbbbbbb";
-        let find = |url, lang, start, end| db.find_with(url, YT_DOMAIN, MediaType::Video, lang, start, end);
+        let plain_id = "aaaaaaaaaaa";
+        let audio_id = "bbbbbbbbbbb";
+        let find = |id, lang, start, end| db.find_with(id, YT_DOMAIN, MediaType::Video, lang, start, end);
 
-        assert_eq!(find(url_a, None, None, None).await.as_deref(), Some("plain"));
-        assert_eq!(find(url_a, None, Some(1), Some(2)).await.as_deref(), Some("cropped"));
-        assert_eq!(find(url_a, None, Some(1), None).await, None);
-        assert_eq!(find(url_a, None, Some(2), Some(3)).await, None);
-        assert_eq!(find(url_a, Some("ru"), None, None).await, None);
-        assert_eq!(find(url_b, None, None, None).await.as_deref(), Some("ru"));
-        assert_eq!(find(url_b, Some("ru"), None, None).await.as_deref(), Some("ru"));
-        assert_eq!(find(url_b, Some("en"), None, None).await, None);
-        assert_eq!(find(url_b, Some("ru"), Some(1), Some(2)).await, None);
+        assert_eq!(find(plain_id, None, None, None).await.as_deref(), Some("plain"));
+        assert_eq!(find(plain_id, None, Some(1), Some(2)).await.as_deref(), Some("cropped"));
+        assert_eq!(find(plain_id, None, Some(1), None).await, None);
+        assert_eq!(find(plain_id, None, Some(2), Some(3)).await, None);
+        assert_eq!(find(plain_id, Some("ru"), None, None).await, None);
+        assert_eq!(find(audio_id, None, None, None).await, None);
+        assert_eq!(find(audio_id, Some("ru"), None, None).await.as_deref(), Some("ru"));
+        assert_eq!(find(audio_id, Some("en"), None, None).await, None);
+        assert_eq!(find(audio_id, Some("ru"), Some(1), Some(2)).await, None);
     }
 }

@@ -289,7 +289,6 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
                 }
                 ([], [(video, formats)]) if video.photo_url(formats).is_none() => {
                     video.playlist_index = video_position;
-                    video.request_key = None;
                     &video.description
                 }
                 _ => return,
