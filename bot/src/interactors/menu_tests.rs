@@ -370,6 +370,7 @@ impl Fixture {
                 audio_language: Language::default(),
                 sections: None,
                 overwrite_cache: false,
+                request: None,
             })
             .await
             .unwrap();

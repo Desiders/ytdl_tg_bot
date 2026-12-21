@@ -15,11 +15,12 @@ use crate::{
         download::media,
         downloaded_media,
         get_media::{
-            self,
+            self, GetInfoErrorKind, GetMediaByURLErrorKind,
             GetMediaByURLKind::{self, Empty, Playlist, SingleCached},
             UncachedMedia,
         },
         messenger::{EditTarget, MessengerPort, SentMessage, UploadTarget},
+        node_router::GetMediaInfoErrorKind as ClientGetMediaInfoErrorKind,
         send_media,
     },
     utils::ErrorFormatter,
@@ -108,7 +109,12 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached { file_id, description, .. } => {
+            SingleCached {
+                file_id,
+                description,
+                webpage_url,
+                ..
+            } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -118,7 +124,7 @@ where
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
                         id: &file_id,
-                        webpage_url: Some(ctx.url),
+                        webpage_url: Some(&webpage_url),
                         link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
@@ -180,13 +186,14 @@ where
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
-                            id: media.cache_id(None).to_owned(),
-                            display_id: media.display_id,
+                            id: media.cache_id().to_owned(),
+                            display_id: media.display_id.clone(),
                             description: media.description.clone(),
                             media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: ctx.audio_language.clone(),
                             sections: ctx.sections.cloned(),
+                            request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
                             overwrite_cache: ctx.overwrite_cache,
                         })
                         .await
@@ -271,7 +278,12 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached { file_id, description, .. } => {
+            SingleCached {
+                file_id,
+                description,
+                webpage_url,
+                ..
+            } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -281,7 +293,7 @@ where
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
                         id: &file_id,
-                        webpage_url: Some(ctx.url),
+                        webpage_url: Some(&webpage_url),
                         link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
@@ -537,7 +549,6 @@ pub(crate) async fn classify(
         allow_mixed_album,
         url,
         playlist_range: range,
-        cache_search: url.as_str(),
         domain: url.domain(),
         audio_language,
         sections,
@@ -545,36 +556,57 @@ pub(crate) async fn classify(
         skip_slideshow: false,
         selected_media: None,
         video_preferences,
+        cache_request: false,
     };
+    let (mut request_key, cached) = get_video.auto_request(input, audio_first).await;
+    if let Some((media_type, cached)) = cached {
+        return (media_type, Some(cached));
+    }
+    let mut order = [MediaType::Video, MediaType::Audio, MediaType::Photo];
     if audio_first {
-        if let Some(result) = probe_audio(get_audio, input).await {
-            return (MediaType::Audio, Some(result));
+        order.swap(0, 1);
+    }
+    for media_type in order {
+        let result = match media_type {
+            MediaType::Video => probe_video(get_video, input)
+                .await
+                .map(|result| result.map(|media| (media_type, media))),
+            MediaType::Audio => probe_audio(get_audio, input)
+                .await
+                .map(|result| result.map(|media| (media_type, media))),
+            MediaType::Photo => probe_photo(get_photo, input).await,
+        };
+        match result {
+            Ok(Some((media_type, media))) => {
+                let media = get_video.prepare_auto_result(media, request_key).await;
+                return (media_type, Some(media));
+            }
+            Ok(None) => {}
+            Err(GetMediaByURLErrorKind::GetInfo(GetInfoErrorKind::Client(ClientGetMediaInfoErrorKind::Rpc(status))))
+                if status.code() == tonic::Code::NotFound => {}
+            // A temporary failure on an earlier probe must not pin the fallback for later requests.
+            Err(_) => request_key = None,
         }
-    }
-    if let Some(result) = probe_video(get_video, input).await {
-        return (MediaType::Video, Some(result));
-    }
-    if !audio_first {
-        if let Some(result) = probe_audio(get_audio, input).await {
-            return (MediaType::Audio, Some(result));
-        }
-    }
-    if let Some((media_type, result)) = probe_photo(get_photo, input).await {
-        return (media_type, Some(result));
     }
     (MediaType::Video, None)
 }
 
-async fn probe_video(get_video: &get_media::GetVideoByURL, input: get_media::GetMediaByURLInput<'_>) -> Option<GetMediaByURLKind> {
-    let result = get_video.execute(input).await.ok()?;
-    match &result {
+async fn probe_video(
+    get_video: &get_media::GetVideoByURL,
+    input: get_media::GetMediaByURLInput<'_>,
+) -> Result<Option<GetMediaByURLKind>, GetMediaByURLErrorKind> {
+    let result = get_video.execute(input).await?;
+    Ok(match &result {
         SingleCached { .. } => Some(result),
         Playlist { cached, uncached, .. } if has_video_stream(cached, uncached) => Some(result),
         _ => None,
-    }
+    })
 }
 
-async fn probe_audio(get_audio: &get_media::GetAudioByURL, input: get_media::GetMediaByURLInput<'_>) -> Option<GetMediaByURLKind> {
+async fn probe_audio(
+    get_audio: &get_media::GetAudioByURL,
+    input: get_media::GetMediaByURLInput<'_>,
+) -> Result<Option<GetMediaByURLKind>, GetMediaByURLErrorKind> {
     let result = get_audio
         .execute(get_media::GetMediaByURLInput {
             allow_mixed_album: false,
@@ -582,34 +614,32 @@ async fn probe_audio(get_audio: &get_media::GetAudioByURL, input: get_media::Get
             video_preferences: VideoPreferences::default(),
             ..input
         })
-        .await
-        .ok()?;
-    match &result {
+        .await?;
+    Ok(match &result {
         Empty => None,
         Playlist { uncached, .. } if !has_audio_stream(uncached) => None,
         _ => Some(result),
-    }
+    })
 }
 
 async fn probe_photo(
     get_photo: &get_media::GetPhotoByURL,
     input: get_media::GetMediaByURLInput<'_>,
-) -> Option<(MediaType, GetMediaByURLKind)> {
+) -> Result<Option<(MediaType, GetMediaByURLKind)>, GetMediaByURLErrorKind> {
     let result = get_photo
         .execute(get_media::GetMediaByURLInput {
             sections: None,
             skip_slideshow: true,
             ..input
         })
-        .await
-        .ok()?;
-    match &result {
+        .await?;
+    Ok(match &result {
         Empty => None,
         Playlist { cached, uncached, .. } if input.allow_mixed_album && has_video_stream(cached, uncached) => {
             Some((MediaType::Video, result))
         }
         _ => Some((MediaType::Photo, result)),
-    }
+    })
 }
 
 pub(crate) fn is_audio_first(cfg: &AudioFirstConfig, url: &Url) -> bool {
@@ -856,6 +886,7 @@ mod tests {
             description: None,
             id: "0".into(),
             scoped_cache_id: None,
+            request_key: None,
             display_id: None,
             webpage_url: Url::parse("https://example.test/0").unwrap(),
             direct_url: None,

@@ -195,7 +195,7 @@ where
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
-                        cache_search: input.url.as_str(),
+                        cache_request: true,
                         domain: input.url.domain(),
                         audio_language: &audio_language,
                         sections: sections.as_ref(),
@@ -209,7 +209,12 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached { file_id, description, .. }) => {
+            Ok(SingleCached {
+                file_id,
+                description,
+                webpage_url,
+                ..
+            }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -219,7 +224,7 @@ where
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: Some(progress_message_id),
                         id: &file_id,
-                        webpage_url: Some(input.url),
+                        webpage_url: Some(&webpage_url),
                         link_label,
                         caption: None,
                         description: description.as_deref(),
@@ -410,13 +415,14 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.cache_id(format.id).to_owned(),
-                                display_id: media.display_id,
+                                id: media.cache_id().to_owned(),
+                                display_id: media.display_id.clone(),
                                 description: media.description.clone(),
                                 media_format_id: format.id,
                                 domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                                 audio_language: audio_language.clone(),
                                 sections: sections.clone(),
+                                request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
                                 overwrite_cache,
                             })
                             .await
@@ -636,7 +642,7 @@ where
                 allow_mixed_album: false,
                 url: input.url,
                 playlist_range: &playlist_range,
-                cache_search: input.url.as_str(),
+                cache_request: true,
                 domain: input.url.domain(),
                 audio_language: &audio_language,
                 sections: sections.as_ref(),
@@ -667,7 +673,12 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached { file_id, description, .. } => {
+            SingleCached {
+                file_id,
+                description,
+                webpage_url,
+                ..
+            } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -677,7 +688,7 @@ where
                         reply_to_message_id: Some(ctx.message_id),
                         edit_message_id: None,
                         id: &file_id,
-                        webpage_url: Some(ctx.url),
+                        webpage_url: Some(&webpage_url),
                         link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         description: description.as_deref(),
@@ -783,13 +794,14 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.cache_id(format.id).to_owned(),
-                                display_id: media.display_id,
+                                id: media.cache_id().to_owned(),
+                                display_id: media.display_id.clone(),
                                 description: media.description.clone(),
                                 media_format_id: format.id,
                                 domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                                 audio_language: ctx.audio_language.clone(),
                                 sections: ctx.sections.cloned(),
+                                request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
                                 overwrite_cache: ctx.overwrite_cache,
                             })
                             .await

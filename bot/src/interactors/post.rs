@@ -264,6 +264,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
             file_id,
             description,
             source_id,
+            webpage_url,
         } => {
             photos[0].description.clone_from(description);
             photos.push(MediaInPlaylist {
@@ -272,7 +273,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
                 file_id: std::mem::take(file_id),
                 description: description.take(),
                 playlist_index: video_position,
-                webpage_url: Some(url.clone()),
+                webpage_url: Some(webpage_url.clone()),
             });
             *media = Playlist {
                 cached: photos,
@@ -288,6 +289,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
                 }
                 ([], [(video, formats)]) if video.photo_url(formats).is_none() => {
                     video.playlist_index = video_position;
+                    video.request_key = None;
                     &video.description
                 }
                 _ => return,

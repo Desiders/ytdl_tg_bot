@@ -2,13 +2,19 @@ use async_trait::async_trait;
 use sea_orm::{
     sea_query::{Expr, ExprTrait as _, OnConflict},
     ActiveValue::Set,
-    ConnectionTrait, EntityTrait as _,
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
 };
 use std::convert::Infallible;
 
 use crate::{
-    database::{interfaces::downloaded_media::DownloadedMediaRepo, models::downloaded_media},
-    entities::DownloadedMedia,
+    database::{
+        interfaces::downloaded_media::DownloadedMediaRepo,
+        models::{download_request_cache, downloaded_media},
+    },
+    entities::{
+        download_request_cache::{CachedDownload, DownloadRequestKey},
+        DownloadedMedia,
+    },
     errors::ErrorKind,
 };
 
@@ -24,6 +30,49 @@ impl<'a, Conn> SeaOrmDownloadedMediaRepo<'a, Conn> {
 
 #[async_trait]
 impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_, Conn> {
+    async fn remember_request(&self, media: CachedDownload<'_>) -> Result<(), ErrorKind<Infallible>> {
+        use download_request_cache::{
+            ActiveModel,
+            Column::{Description, FileId, Key, MediaType, Options, SourceId, SourceUrl, Url},
+            Entity,
+        };
+
+        Entity::insert(ActiveModel {
+            key: Set(media.source.key.digest()),
+            url: Set(media.source.key.url.to_string()),
+            options: Set(media.source.key.options.clone()),
+            file_id: Set(media.file_id.to_owned()),
+            media_type: Set(media.media_type.into()),
+            source_id: Set(media.source.source_id.to_owned()),
+            source_url: Set(media.source.source_url.to_string()),
+            description: Set(media.description.map(ToOwned::to_owned)),
+        })
+        .on_conflict(
+            OnConflict::column(Key)
+                .update_columns([FileId, MediaType, SourceId, SourceUrl, Description])
+                .action_and_where(Expr::col((Entity, Url)).equals(("excluded", Url)))
+                .action_and_where(Expr::col((Entity, Options)).equals(("excluded", Options)))
+                .to_owned(),
+        )
+        .exec_without_returning(self.conn)
+        .await?;
+        Ok(())
+    }
+
+    async fn forget_request(&self, key: &DownloadRequestKey) -> Result<(), ErrorKind<Infallible>> {
+        use download_request_cache::{
+            Column::{Options, Url},
+            Entity,
+        };
+
+        Entity::delete_by_id(key.digest())
+            .filter(Url.eq(key.url.as_str()))
+            .filter(Options.eq(key.options.as_str()))
+            .exec(self.conn)
+            .await?;
+        Ok(())
+    }
+
     async fn insert_or_ignore(
         &self,
         DownloadedMedia {

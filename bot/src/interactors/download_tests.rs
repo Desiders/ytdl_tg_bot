@@ -843,6 +843,7 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                         description: None,
                         id: index.to_string(),
                         scoped_cache_id: None,
+                        request_key: None,
                         display_id: None,
                         webpage_url: Url::parse(&format!("https://example.test/watch?v={index}&list=synthetic")).unwrap(),
                         direct_url: Some(Url::parse(&format!("https://example.test/{index}.jpg")).unwrap()),
@@ -897,6 +898,7 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
         file_id: "synthetic-file-id".into(),
         description: None,
         source_id: "synthetic-source".into(),
+        webpage_url: fixture.url.clone(),
     };
     for expected in [options, MediaOptions::default()] {
         fixture.media_options = expected;
@@ -948,6 +950,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
                     file_id: "synthetic-file-id".into(),
                     description: None,
                     source_id: "synthetic-source".into(),
+                    webpage_url: fixture.url.clone(),
                 },
             ),
             (1, cached(1)),
@@ -1008,6 +1011,7 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
                 file_id: "synthetic-file-id".into(),
                 description: None,
                 source_id: "synthetic-source".into(),
+                webpage_url: fixture.url.clone(),
             },
             playlist(1),
         ] {
@@ -1063,6 +1067,7 @@ async fn audio_replaces_supplied_progress_and_keeps_recognition_text() {
             file_id: "synthetic-file-id".into(),
             description: None,
             source_id: "synthetic-source".into(),
+            webpage_url: fixture.url.clone(),
         },
         playlist(1),
     ] {
@@ -1511,6 +1516,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
             GetMediaByURLKind::SingleCached {
                 file_id: "synthetic-cached-video".into(),
                 source_id: "0".into(),
+                webpage_url: fixture.url.clone(),
                 description: None,
             }
         } else {
@@ -1832,12 +1838,12 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
 }
 
 #[tokio::test]
-async fn generic_cache_separates_pages_with_the_same_media_id() {
+async fn automatic_cache_separates_pages_with_the_same_extracted_identity() {
     let (_postgres, fixture) = Fixture::with_database().await;
     let media_id = "shared-manifest";
     let first = fixture.url.join("first/shared-manifest").unwrap();
     let second = fixture.url.join("second/shared-manifest").unwrap();
-    downloaded_media::AddVideo::new(fixture.tx.clone())
+    downloaded_media::AddPhoto::new(fixture.tx.clone())
         .execute(downloaded_media::AddMediaInput {
             file_id: "old-unscoped-file".into(),
             id: media_id.into(),
@@ -1847,63 +1853,71 @@ async fn generic_cache_separates_pages_with_the_same_media_id() {
             domain: first.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
+            request: None,
             overwrite_cache: false,
         })
         .await
         .unwrap();
 
-    let get_video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
-    let playlist_range = Range::default();
-    let audio_language = Language::default();
-    let lookup = |url| {
-        *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
-            entries: vec![MediaEntry {
-                id: media_id.into(),
-                display_id: Some(media_id.into()),
-                webpage_url: Url::as_str(url).into(),
-                playlist_index: 1,
-                raw_info_json: serde_json::json!({"extractor_key": "Generic", "id": media_id}).to_string(),
-                formats: vec![MediaFormatEntry {
-                    format_id: "stream".into(),
-                    ext: "mp4".into(),
-                    raw_format_json: serde_json::json!({}).to_string(),
-                    ..Default::default()
-                }],
+    *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
+        entries: vec![MediaEntry {
+            id: media_id.into(),
+            display_id: Some(media_id.into()),
+            webpage_url: fixture.url.to_string(),
+            direct_url: Some("https://example.test/shared.jpg".into()),
+            playlist_index: 1,
+            raw_info_json: serde_json::json!({"extractor_key": "Other", "id": media_id}).to_string(),
+            formats: vec![MediaFormatEntry {
+                format_id: proto::PHOTO_FORMAT_ID.into(),
+                ext: "jpg".into(),
+                raw_format_json: serde_json::json!({}).to_string(),
                 ..Default::default()
             }],
             ..Default::default()
-        });
-        get_video.execute(get_media::GetMediaByURLInput {
-            outcome: &fixture.outcome,
-            allow_mixed_album: false,
+        }],
+        ..Default::default()
+    });
+    let video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let audio = get_media::GetAudioByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let range = Range::default();
+    let language = Language::default();
+    let lookup = |url, overwrite| {
+        auto::classify(
+            &fixture.outcome,
+            &video,
+            &audio,
+            &photo,
             url,
-            playlist_range: &playlist_range,
-            cache_search: url.as_str(),
-            domain: url.domain(),
-            audio_language: &audio_language,
-            sections: None,
-            overwrite_cache: false,
-            skip_slideshow: false,
-            selected_media: None,
-            video_preferences: VideoPreferences::default(),
-        })
+            &range,
+            None,
+            &language,
+            overwrite,
+            VideoPreferences::default(),
+            false,
+            true,
+        )
     };
 
-    let first_result = lookup(&first).await.unwrap();
+    let (kind, first_result) = lookup(&first, false).await;
+    assert_eq!(kind, MediaType::Photo);
+    let first_result = first_result.unwrap();
     assert!(matches!(&first_result, GetMediaByURLKind::Playlist { cached, uncached, .. } if cached.is_empty() && uncached.len() == 1));
-    assert!(fixture.command_media(MediaType::Video, first_result, None).await.is_some());
+    assert!(fixture.command_media(kind, first_result, None).await.is_some());
     assert!(
-        matches!(lookup(&second).await.unwrap(), GetMediaByURLKind::Playlist { cached, uncached, .. } if cached.is_empty() && uncached.len() == 1)
+        matches!(lookup(&second, false).await.1.unwrap(), GetMediaByURLKind::Playlist { cached, uncached, .. } if cached.is_empty() && uncached.len() == 1)
     );
-    let GetMediaByURLKind::Playlist { cached, uncached, .. } = lookup(&first).await.unwrap() else {
-        panic!("Expected the first page's cached media after extraction");
-    };
-    let [item] = cached.as_slice() else {
-        panic!("Expected one cached video")
-    };
-    assert!(uncached.is_empty());
-    assert_eq!(item.file_id, "synthetic-file-id");
-    assert_eq!(item.source_id.as_deref(), Some(media_id));
+    fixture.state.events.lock().unwrap().clear();
+    let (kind, cached) = lookup(&first, false).await;
+    assert_eq!(kind, MediaType::Photo);
+    assert!(
+        matches!(cached, Some(GetMediaByURLKind::SingleCached { file_id, source_id, .. }) if file_id == "synthetic-file-id" && source_id == media_id)
+    );
+    assert!(fixture.state.events.lock().unwrap().is_empty());
+    assert!(
+        matches!(lookup(&first, true).await.1, Some(GetMediaByURLKind::Playlist { cached, uncached, .. })
+        if cached.is_empty() && uncached.len() == 1)
+    );
 }
 
 #[tokio::test]
@@ -1927,6 +1941,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             description: None,
             audio_language: Language::default(),
             sections: None,
+            request: None,
             overwrite_cache: false,
         })
         .await
@@ -1959,7 +1974,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         allow_mixed_album: false,
         url: &fixture.url,
         playlist_range: &playlist_range,
-        cache_search: source_id,
+        cache_request: true,
         domain: fixture.url.domain(),
         audio_language: &audio_language,
         sections: None,
@@ -1995,14 +2010,14 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         assert_eq!(info["vcodec"], "avc1");
         assert!(request.exact_format.is_none());
     }
-    let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
+    let GetMediaByURLKind::SingleCached { file_id, .. } = get_video.execute(input(preferences)).await.unwrap() else {
         panic!("Expected the cached rendition for the selected format");
     };
-    assert!(uncached.is_empty());
-    assert_eq!(cached[0].file_id, "synthetic-file-id");
+    assert_eq!(file_id, "synthetic-file-id");
+    *fixture.state.expected_video_height.lock().unwrap() = None;
     assert!(matches!(
         get_video.execute(input(VideoPreferences::default())).await.unwrap(),
-        GetMediaByURLKind::SingleCached { file_id, .. } if file_id == "automatic-file"
+        GetMediaByURLKind::Playlist { cached, uncached, .. } if cached.is_empty() && uncached.len() == 1
     ));
 }
 
@@ -2036,6 +2051,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             domain: other_source.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
+            request: None,
             overwrite_cache: false,
         })
         .await
@@ -2271,39 +2287,48 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
         entries,
         ..Default::default()
     });
+    let video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let audio = get_media::GetAudioByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+    let range = Range::default();
+    let language = Language::default();
+    let classify = || {
+        auto::classify(
+            &fixture.outcome,
+            &video,
+            &audio,
+            &photo,
+            &fixture.url,
+            &range,
+            None,
+            &language,
+            false,
+            VideoPreferences::default(),
+            false,
+            true,
+        )
+    };
+    let (_, Some(GetMediaByURLKind::Playlist { uncached, .. })) = classify().await else {
+        panic!("Expected an uncached album");
+    };
+    let cached_photo = &uncached[2].0;
     downloaded_media::AddPhoto::new(fixture.tx.clone())
         .execute(downloaded_media::AddMediaInput {
             file_id: "cached-photo".into(),
-            id: "entry_album_3".into(),
+            id: cached_photo.cache_id().to_owned(),
             domain: fixture.url.host_str().map(ToOwned::to_owned),
             media_format_id: None,
             display_id: None,
             description: None,
             audio_language: Language::default(),
             sections: None,
+            request: None,
             overwrite_cache: false,
         })
         .await
         .unwrap();
-    let video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
-    let audio = get_media::GetAudioByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
-    let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
     for expected in [1, 3] {
-        let (kind, result) = auto::classify(
-            &fixture.outcome,
-            &video,
-            &audio,
-            &photo,
-            &fixture.url,
-            &Range::default(),
-            None,
-            &Language::default(),
-            false,
-            VideoPreferences::default(),
-            false,
-            true,
-        )
-        .await;
+        let (kind, result) = classify().await;
         assert_eq!(kind, MediaType::Video);
         let result = result.unwrap();
         let GetMediaByURLKind::Playlist { cached, .. } = &result else {

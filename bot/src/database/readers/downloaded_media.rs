@@ -1,10 +1,7 @@
 use async_trait::async_trait;
 use sea_orm::{
     prelude::Expr,
-    sea_query::{
-        extension::postgres::{PgBinOper, PgExpr as _},
-        Alias, Func,
-    },
+    sea_query::{Alias, Func},
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
     QuerySelect as _,
 };
@@ -14,42 +11,15 @@ use time::{Date, Duration, OffsetDateTime};
 use crate::{
     database::{
         interfaces::downloaded_media::DownloadedMediaReader,
-        models::{downloaded_media, sea_orm_active_enums},
+        models::{download_request_cache, downloaded_media, sea_orm_active_enums},
     },
-    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats},
+    entities::{
+        download_request_cache::{CachedRequestMedia, DownloadRequestKey},
+        DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats,
+    },
     errors::ErrorKind,
     value_objects::MediaType,
 };
-
-fn domain_matches(domain: &str) -> Expr {
-    use downloaded_media::Column::Domain;
-
-    let stored = Expr::col(Domain);
-    let lower_domain = Func::lower(stored.clone());
-    let lower_search = Func::lower(domain);
-    let length = Func::char_length(stored).add(1);
-    let suffix = Func::cust("right").arg(lower_search.clone()).arg(length);
-    lower_domain
-        .clone()
-        .eq(lower_search)
-        .or(suffix.eq(Expr::val(".").concat(lower_domain)))
-}
-
-fn url_contains_token(search: &str, column: downloaded_media::Column) -> Expr {
-    let token = Expr::col(column);
-    // Generic extractor IDs can contain regex metacharacters.
-    let escaped = Func::cust("regexp_replace")
-        .arg(token.clone())
-        .arg(r"([\[\]\\.^$*+?(){}|])")
-        .arg(r"\\\1")
-        .arg("g");
-    let pattern = Expr::val("(^|[/?&=])").concat(escaped).concat("([&?/#]|$)");
-    token
-        .clone()
-        .ne("")
-        .and(Func::cust("strpos").arg(search).arg(token).gt(0))
-        .and(Expr::val(search).binary(PgBinOper::Regex, pattern))
-}
 
 pub struct SeaOrmDownloadedMediaReader<'a, Conn> {
     conn: &'a Conn,
@@ -65,7 +35,7 @@ impl<'a, Conn> SeaOrmDownloadedMediaReader<'a, Conn> {
 impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReader<'_, Conn> {
     async fn get(
         &self,
-        search: &str,
+        id: &str,
         domain: Option<&str>,
         audio_language: Option<&str>,
         media_type: MediaType,
@@ -74,35 +44,23 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         media_format_id: Option<i64>,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, Id, MediaFormatId, MediaType},
+            Column::{AudioLanguage, CropEndTime, CropStartTime, Domain, Id, MediaFormatId, MediaType},
             Entity,
         };
 
-        let exact_format = media_format_id.is_some();
-        let id_matches = Expr::col(Id).eq(search);
-        let search_matches = if exact_format {
-            id_matches
-        } else {
-            id_matches
-                .or(Expr::col(DisplayId).eq(search))
-                .or(url_contains_token(search, Id))
-                .or(url_contains_token(search, DisplayId))
-        };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
             .filter(match media_format_id {
                 Some(id) => MediaFormatId.eq(id),
                 None => MediaFormatId.is_null(),
             })
-            .filter(search_matches);
+            .filter(Id.eq(id));
         query = match audio_language {
             Some(lang) => query.filter(AudioLanguage.eq(lang)),
-            None if exact_format => query.filter(AudioLanguage.is_null()),
-            None => query,
+            None => query.filter(AudioLanguage.is_null()),
         };
         query = match domain {
-            Some(domain) if exact_format => query.filter(Domain.eq(domain.trim_start_matches("www."))),
-            Some(domain) => query.filter(domain_matches(domain)),
+            Some(domain) => query.filter(Domain.eq(domain.trim_start_matches("www."))),
             None => query.filter(Domain.is_null()),
         };
         if let Some(time) = crop_start_time {
@@ -117,6 +75,26 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         }
 
         Ok(query.one(self.conn).await?.map(Into::into))
+    }
+
+    async fn get_request(&self, key: &DownloadRequestKey) -> Result<Option<CachedRequestMedia>, ErrorKind<Infallible>> {
+        use download_request_cache::{
+            Column::{Options, Url},
+            Entity,
+        };
+
+        let row = Entity::find_by_id(key.digest())
+            .filter(Url.eq(key.url.as_str()))
+            .filter(Options.eq(key.options.as_str()))
+            .one(self.conn)
+            .await?;
+        Ok(row.map(|row| CachedRequestMedia {
+            file_id: row.file_id,
+            media_type: row.media_type.into(),
+            source_id: row.source_id,
+            source_url: row.source_url,
+            description: row.description,
+        }))
     }
 
     async fn get_random(

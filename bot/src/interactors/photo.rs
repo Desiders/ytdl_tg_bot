@@ -140,7 +140,7 @@ where
                         allow_mixed_album: false,
                         url: input.url,
                         playlist_range: &playlist_range,
-                        cache_search: input.url.as_str(),
+                        cache_request: true,
                         domain: input.url.domain(),
                         audio_language: &Language::default(),
                         sections: None,
@@ -154,7 +154,12 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached { file_id, description, .. }) => {
+            Ok(SingleCached {
+                file_id,
+                description,
+                webpage_url,
+                ..
+            }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -164,7 +169,7 @@ where
                         reply_to_message_id: Some(input.message_id),
                         edit_message_id: Some(progress_message_id),
                         id: &file_id,
-                        webpage_url: Some(input.url),
+                        webpage_url: Some(&webpage_url),
                         link_label,
                         caption: None,
                         description: description.as_deref(),
@@ -355,13 +360,14 @@ pub(super) async fn upload<Messenger: MessengerPort>(
     if let Err(err) = cache
         .execute(downloaded_media::AddMediaInput {
             file_id: uploaded.remote_id.to_string(),
-            id: media.cache_id(None).to_owned(),
+            id: media.cache_id().to_owned(),
             display_id: media.display_id.clone(),
             description: media.description.clone(),
             media_format_id: None,
             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
             audio_language: Language::default(),
             sections: None,
+            request: uploaded.message.is_some().then(|| media.request_source()).flatten(),
             overwrite_cache,
         })
         .await

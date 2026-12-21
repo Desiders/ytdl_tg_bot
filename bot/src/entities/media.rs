@@ -4,6 +4,7 @@ use bytes::Bytes;
 use futures_util::Stream;
 use proto::downloader::{CatalogFormatEntry, MediaFormatEntry};
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -15,8 +16,11 @@ use tempfile::TempDir;
 use tokio::time::Instant;
 use url::Url;
 
-use crate::utils::{AspectKind, UrlCleaner};
-use crate::value_objects::MediaType;
+use crate::{
+    entities::download_request_cache::{DownloadRequestKey, DownloadRequestSource},
+    utils::{AspectKind, UrlCleaner},
+    value_objects::MediaType,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ShortMedia {
@@ -102,6 +106,7 @@ impl fmt::Display for Thumbnail {
 pub struct Media {
     pub id: String,
     pub scoped_cache_id: Option<String>,
+    pub request_key: Option<DownloadRequestKey>,
     pub display_id: Option<String>,
     pub description: Option<String>,
     pub webpage_url: Url,
@@ -116,13 +121,28 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn cache_id(&self, media_format_id: Option<i64>) -> &str {
-        if media_format_id.is_none() {
-            if let Some(id) = &self.scoped_cache_id {
-                return id;
-            }
-        }
-        &self.id
+    pub fn request_source(&self) -> Option<DownloadRequestSource<'_>> {
+        Some(DownloadRequestSource {
+            key: self.request_key.as_ref()?,
+            source_id: &self.id,
+            source_url: &self.webpage_url,
+        })
+    }
+
+    pub fn cache_id(&self) -> &str {
+        self.scoped_cache_id.as_deref().unwrap_or(&self.id)
+    }
+
+    pub fn scope_cache_id(&mut self, request_url: &Url, max_file_size: u64) {
+        let mut digest = Sha256::new();
+        digest.update(request_url.as_str());
+        digest.update([0]);
+        digest.update(self.webpage_url.as_str());
+        digest.update([0]);
+        digest.update(self.id.as_bytes());
+        digest.update(self.playlist_index.to_be_bytes());
+        digest.update(max_file_size.to_be_bytes());
+        self.scoped_cache_id = Some(format!("source:{:x}", digest.finalize()));
     }
 
     pub fn photo_url<T>(&self, formats: &[(MediaFormat, T)]) -> Option<&Url> {
@@ -374,6 +394,7 @@ impl From<MediaWithFormat> for Media {
         Self {
             id,
             scoped_cache_id: None,
+            request_key: None,
             display_id,
             description,
             webpage_url,

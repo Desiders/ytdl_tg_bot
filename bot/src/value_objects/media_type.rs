@@ -9,6 +9,16 @@ pub enum MediaType {
     Photo,
 }
 
+impl MediaType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Photo => "photo",
+        }
+    }
+}
+
 impl From<Model> for MediaType {
     fn from(value: Model) -> Self {
         match value {

@@ -1,7 +1,11 @@
 use crate::{
     config::RandomCmdConfig,
     database::TxManager,
-    entities::{language::Language, ChatStats, Domains, DownloadedMedia, DownloadedMediaStats, Sections},
+    entities::{
+        download_request_cache::{CachedDownload, DownloadRequestKey, DownloadRequestSource},
+        language::Language,
+        ChatStats, Domains, DownloadedMedia, DownloadedMediaStats, Sections,
+    },
     errors::ErrorKind,
     interactors::Interactor,
     value_objects::MediaType,
@@ -10,10 +14,10 @@ use crate::{
 use psl::Psl as _;
 use std::{collections::HashSet, convert::Infallible, sync::Arc};
 use time::OffsetDateTime;
-use tracing::{info, instrument};
+use tracing::{info, instrument, warn};
 use url::Host;
 
-pub struct AddMediaInput {
+pub struct AddMediaInput<'a> {
     pub file_id: String,
     pub id: String,
     pub display_id: Option<String>,
@@ -23,6 +27,7 @@ pub struct AddMediaInput {
     pub audio_language: Language,
     pub sections: Option<Sections>,
     pub overwrite_cache: bool,
+    pub request: Option<DownloadRequestSource<'a>>,
 }
 
 pub struct AddVideo {
@@ -36,7 +41,7 @@ impl AddVideo {
     }
 }
 
-impl Interactor<AddMediaInput> for &AddVideo {
+impl Interactor<AddMediaInput<'_>> for &AddVideo {
     type Output = ();
     type Err = ErrorKind<Infallible>;
 
@@ -53,7 +58,8 @@ impl Interactor<AddMediaInput> for &AddVideo {
             audio_language,
             sections,
             overwrite_cache,
-        }: AddMediaInput,
+            request,
+        }: AddMediaInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         let normalized_domain = domain.map(|domain| domain.trim_start_matches("www.").to_owned());
         let media = DownloadedMedia {
@@ -69,7 +75,7 @@ impl Interactor<AddMediaInput> for &AddVideo {
             crop_start_time: sections.as_ref().and_then(|val| val.start),
             crop_end_time: sections.as_ref().and_then(|val| val.end),
         };
-        add_media(&**self.tx_manager, media, overwrite_cache).await
+        add_media(&**self.tx_manager, media, overwrite_cache, request).await
     }
 }
 
@@ -84,7 +90,7 @@ impl AddAudio {
     }
 }
 
-impl Interactor<AddMediaInput> for &AddAudio {
+impl Interactor<AddMediaInput<'_>> for &AddAudio {
     type Output = ();
     type Err = ErrorKind<Infallible>;
 
@@ -101,7 +107,8 @@ impl Interactor<AddMediaInput> for &AddAudio {
             audio_language,
             sections,
             overwrite_cache,
-        }: AddMediaInput,
+            request,
+        }: AddMediaInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         let normalized_domain = domain.map(|domain| domain.trim_start_matches("www.").to_owned());
         let media = DownloadedMedia {
@@ -117,7 +124,7 @@ impl Interactor<AddMediaInput> for &AddAudio {
             crop_start_time: sections.as_ref().and_then(|val| val.start),
             crop_end_time: sections.as_ref().and_then(|val| val.end),
         };
-        add_media(&**self.tx_manager, media, overwrite_cache).await
+        add_media(&**self.tx_manager, media, overwrite_cache, request).await
     }
 }
 
@@ -132,7 +139,7 @@ impl AddPhoto {
     }
 }
 
-impl Interactor<AddMediaInput> for &AddPhoto {
+impl Interactor<AddMediaInput<'_>> for &AddPhoto {
     type Output = ();
     type Err = ErrorKind<Infallible>;
 
@@ -149,7 +156,8 @@ impl Interactor<AddMediaInput> for &AddPhoto {
             audio_language,
             sections,
             overwrite_cache,
-        }: AddMediaInput,
+            request,
+        }: AddMediaInput<'_>,
     ) -> Result<Self::Output, Self::Err> {
         let normalized_domain = domain.map(|domain| domain.trim_start_matches("www.").to_owned());
         let media = DownloadedMedia {
@@ -165,19 +173,36 @@ impl Interactor<AddMediaInput> for &AddPhoto {
             crop_start_time: sections.as_ref().and_then(|val| val.start),
             crop_end_time: sections.as_ref().and_then(|val| val.end),
         };
-        add_media(&**self.tx_manager, media, overwrite_cache).await
+        add_media(&**self.tx_manager, media, overwrite_cache, request).await
     }
 }
 
-async fn add_media(tx_manager: &dyn TxManager, media: DownloadedMedia, overwrite_cache: bool) -> Result<(), ErrorKind<Infallible>> {
+async fn add_media(
+    tx_manager: &dyn TxManager,
+    media: DownloadedMedia,
+    overwrite_cache: bool,
+    request: Option<DownloadRequestSource<'_>>,
+) -> Result<(), ErrorKind<Infallible>> {
     let tx = tx_manager.begin().await?;
     let outcome = {
         let repo = tx.downloaded_media_repo();
-        if overwrite_cache {
-            repo.insert_or_replace(media).await
-        } else {
-            repo.insert_or_ignore(media).await
+        async {
+            if let Some(source) = request {
+                repo.remember_request(CachedDownload {
+                    source,
+                    file_id: &media.file_id,
+                    media_type: media.media_type,
+                    description: media.description.as_deref(),
+                })
+                .await?;
+            }
+            if overwrite_cache {
+                repo.insert_or_replace(media).await
+            } else {
+                repo.insert_or_ignore(media).await
+            }
         }
+        .await
     };
     if let Err(err) = outcome {
         let _ = tx.rollback().await;
@@ -187,6 +212,32 @@ async fn add_media(tx_manager: &dyn TxManager, media: DownloadedMedia, overwrite
 
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn remember_request(tx_manager: &dyn TxManager, media: CachedDownload<'_>) {
+    let result: Result<(), ErrorKind<Infallible>> = async {
+        let tx = tx_manager.begin().await?;
+        tx.downloaded_media_repo().remember_request(media).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        warn!(%err, "Save download request cache error");
+    }
+}
+
+pub async fn forget_request(tx_manager: &dyn TxManager, key: &DownloadRequestKey) {
+    let result: Result<(), ErrorKind<Infallible>> = async {
+        let tx = tx_manager.begin().await?;
+        tx.downloaded_media_repo().forget_request(key).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        warn!(%err, "Clear download request cache error");
+    }
 }
 
 pub struct GetRandomMediaInput<'a> {
