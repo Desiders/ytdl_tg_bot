@@ -430,7 +430,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(format.id).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: format.id,
@@ -723,7 +723,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,
@@ -949,7 +949,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,

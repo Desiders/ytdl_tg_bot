@@ -410,7 +410,7 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.id.clone(),
+                                id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
                                 description: media.description.clone(),
                                 media_format_id: format.id,
@@ -783,7 +783,7 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.id.clone(),
+                                id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
                                 description: media.description.clone(),
                                 media_format_id: format.id,

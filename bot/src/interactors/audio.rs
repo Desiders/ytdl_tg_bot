@@ -351,14 +351,15 @@ where
                         }
                     };
 
+                    let media_format_id = input.selected_media.map(|selected| selected.media_format_id);
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
-                            id: media.id,
+                            id: media.cache_id(media_format_id).to_owned(),
                             display_id: media.display_id,
                             description: media.description.clone(),
-                            media_format_id: input.selected_media.map(|selected| selected.media_format_id),
+                            media_format_id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),

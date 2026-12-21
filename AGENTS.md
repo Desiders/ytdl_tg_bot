@@ -324,7 +324,7 @@ Auto jobs first use the existing media classification, cache and delivery path. 
 
 1. A handler validates the update and calls an `enqueue_download` interactor, which writes a `DownloadJob` to the Valkey stream.
 2. A worker pulls the job, opens a request scope, and runs the matching interactor (`video`, `audio`, `photo`, `auto`, or `chosen_inline`).
-3. `get_media` checks the PostgreSQL `file_id` cache; on a hit the media is sent by `file_id`. An automatic download may still consult a node for native post metadata.
+3. `get_media` checks the PostgreSQL `file_id` cache; on a hit the media is sent by `file_id`. Recognized YouTube video IDs can hit before extraction. Generic extractor results use the source page, media ID, and playlist position as their cache identity. An automatic download may still consult a node for native post metadata.
 4. For Spotify links the interactor resolves DRM-free URLs through `MusicResolver` first.
 5. The bot resolves active downloader node IPs via Kubernetes DNS.
 6. The interactor asks `NodeRouter` for a downloader node, preferring one with a cookie for the domain.

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     convert::Infallible,
     sync::Arc,
@@ -8,6 +9,7 @@ use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use tracing::{debug, info, instrument, warn};
 use url::Url;
 use uuid::Uuid;
@@ -28,7 +30,7 @@ use crate::{
         },
         yt_toolkit::{get_video_info, search_video, GetVideoInfoErrorKind, SearchVideoErrorKind},
     },
-    utils::UrlCleaner,
+    utils::{get_video_id, UrlCleaner},
     value_objects::{
         video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
         MediaType, SelectedMedia,
@@ -282,6 +284,7 @@ async fn get_media_by_url(
     if let Some(selected) = selected_media {
         let mut media = Media {
             id: selected.source_id.clone(),
+            scoped_cache_id: None,
             display_id: None,
             description: selected.description.clone(),
             webpage_url: selected.source_url.clone(),
@@ -386,10 +389,13 @@ async fn get_media_by_url(
     let cache_search = single_resolved.map_or(cache_search, Url::as_str);
 
     let is_single_media = playlist_range.is_single_element();
-    if is_single_media && !overwrite_cache && !use_preferences {
+    let early_id = (is_single_media && !overwrite_cache && !use_preferences)
+        .then(|| early_cache_id(cache_search, domain))
+        .flatten();
+    if let Some(id) = early_id {
         if let Some(media) = reader
             .get(
-                cache_search,
+                &id,
                 domain,
                 if media_type == MediaType::Photo {
                     None
@@ -532,7 +538,7 @@ async fn get_media_by_url(
         if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
             if let Some(DownloadedMedia { file_id, description, .. }) = reader
                 .get(
-                    &media.id,
+                    media.cache_id(media_format_id),
                     domain,
                     if media_type == MediaType::Photo {
                         None
@@ -567,6 +573,15 @@ async fn get_media_by_url(
 
     info!(playlist_len, cached_len = cached.len(), unchached_len = uncached.len(), "Got media");
     Ok(GetMediaByURLKind::Playlist { cached, uncached, skipped })
+}
+
+fn early_cache_id<'a>(search: &'a str, domain: Option<&str>) -> Option<Cow<'a, str>> {
+    if Url::parse(search).is_err() {
+        return Some(Cow::Borrowed(search));
+    }
+    // A filename inside a URL can belong to many media items. Use only a known URL's video ID.
+    let youtube = domain.is_some_and(|host| host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be");
+    youtube.then(|| get_video_id(search).ok().map(Cow::Owned)).flatten()
 }
 
 #[derive(Deserialize)]
@@ -665,12 +680,32 @@ fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetIn
         .entries
         .into_iter()
         .map(|entry| {
+            #[derive(Deserialize)]
+            struct ExtractorInfo<'a> {
+                extractor_key: Option<&'a str>,
+            }
+
             let direct_url = entry.direct_url.as_deref().map(Url::parse).transpose()?;
+            let webpage_url = Url::parse(&entry.webpage_url)?;
+            let scoped_cache_id = serde_json::from_str::<ExtractorInfo<'_>>(&entry.raw_info_json)
+                .is_ok_and(|info| info.extractor_key == Some("Generic"))
+                .then(|| {
+                    let mut digest = Sha256::new();
+                    digest.update(webpage_url.as_str());
+                    digest.update([0]);
+                    digest.update(entry.id.as_bytes());
+                    digest.update([0]);
+                    digest.update(entry.playlist_index.to_be_bytes());
+                    format!("generic:{:x}", digest.finalize())
+                });
+            // Legacy early lookups must not reach a URL-scoped entry through its file basename.
+            let display_id = if scoped_cache_id.is_some() { None } else { entry.display_id };
             let media = Media {
                 id: entry.id,
-                display_id: entry.display_id,
+                scoped_cache_id,
+                display_id,
                 description: entry.description,
-                webpage_url: Url::parse(&entry.webpage_url)?,
+                webpage_url,
                 direct_url,
                 title: entry.title,
                 language: entry.audio_language,

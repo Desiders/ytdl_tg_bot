@@ -180,7 +180,7 @@ where
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
-                            id: media.id,
+                            id: media.cache_id(None).to_owned(),
                             display_id: media.display_id,
                             description: media.description.clone(),
                             media_format_id: None,
@@ -855,6 +855,7 @@ mod tests {
         let media = Media {
             description: None,
             id: "0".into(),
+            scoped_cache_id: None,
             display_id: None,
             webpage_url: Url::parse("https://example.test/0").unwrap(),
             direct_url: None,
