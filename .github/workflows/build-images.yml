@@ -3,8 +3,6 @@ name: build-images
 on:
   push:
     branches: [master]
-  pull_request:
-    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +11,6 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -21,6 +18,7 @@ env:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -42,7 +40,7 @@ jobs:
         run: |
           version=$(grep -m1 -oP '^version = "\K[^"]+' ${{ matrix.component }}/Cargo.toml)
           publish=false
-          if [ "$GITHUB_REF" = refs/heads/master ] && ! docker manifest inspect "$REGISTRY/$OWNER/${{ matrix.image }}:$version" >/dev/null 2>&1; then
+          if ! docker manifest inspect "$REGISTRY/$OWNER/${{ matrix.image }}:$version" >/dev/null 2>&1; then
             publish=true
           fi
           printf 'version=%s\npublish=%s\n' "$version" "$publish" >> "$GITHUB_OUTPUT"
@@ -58,7 +56,7 @@ jobs:
         with:
           context: .
           file: deployment/Dockerfile.${{ matrix.component }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
