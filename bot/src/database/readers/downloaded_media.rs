@@ -3,13 +3,13 @@ use sea_orm::{
     prelude::Expr,
     sea_query::{
         extension::postgres::{PgBinOper, PgExpr as _},
-        Func,
+        Alias, Func,
     },
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
     QuerySelect as _,
 };
-use std::convert::Infallible;
-use time::{Duration, OffsetDateTime};
+use std::{collections::BTreeMap, convert::Infallible};
+use time::{Date, Duration, OffsetDateTime};
 
 use crate::{
     database::{
@@ -216,6 +216,30 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             top_domains,
         })
     }
+
+    async fn count_by_day(&self, start: Option<Date>, today: Date) -> Result<BTreeMap<Date, i64>, ErrorKind<Infallible>> {
+        use downloaded_media::{
+            Column::{CreatedAt, FileId},
+            Entity,
+        };
+
+        let utc_date = Func::cust(Alias::new("timezone"))
+            .arg("UTC")
+            .arg(Expr::col(CreatedAt))
+            .cast_as(Alias::new("date"));
+        let mut query = Entity::find()
+            .select_only()
+            .expr_as(utc_date, "day")
+            .expr_as(FileId.count(), "count")
+            .filter(CreatedAt.lt(today.midnight().assume_utc()))
+            .group_by(Expr::col(Alias::new("day")));
+        if let Some(start) = start {
+            query = query.filter(CreatedAt.gte(start.midnight().assume_utc()));
+        }
+
+        let rows = query.into_tuple::<(Date, i64)>().all(self.conn).await?;
+        Ok(rows.into_iter().collect())
+    }
 }
 
 #[cfg(test)]
@@ -240,7 +264,7 @@ mod tests {
         postgres::Postgres,
         testcontainers::{runners::AsyncRunner as _, ContainerAsync, ImageExt as _},
     };
-    use time::OffsetDateTime;
+    use time::{Duration, OffsetDateTime, UtcOffset};
 
     // Generic-extractor style id (file name plus query); `[ABC-123]` is an invalid regex range
     const FREE_TEXT_ID: &str = "12345678-720p.mp4?dload=SITE.COM - [aBcDeFgHiJk] [ABC-123] Some Title (720)";
@@ -324,6 +348,36 @@ mod tests {
 
     fn long_free_text_id() -> String {
         format!("{}tail", "[Part-9] (x)*.+?|{2}\\ ".repeat(60))
+    }
+
+    #[tokio::test]
+    async fn daily_counts_use_current_cache_rows_and_completed_utc_days() {
+        let today = OffsetDateTime::UNIX_EPOCH.date() + Duration::days(20_000);
+        let start = today - Duration::days(2);
+        let start_utc = start.midnight().assume_utc();
+        let today_utc = today.midnight().assume_utc();
+        let row = |id, created_at| DownloadedMedia {
+            created_at,
+            ..video(id, id, None, EXAMPLE)
+        };
+        let db = Db::with_rows(vec![
+            row("older", start_utc - Duration::seconds(1)),
+            row("first", start_utc.to_offset(UtcOffset::from_hms(-5, 0, 0).unwrap())),
+            row("second", start_utc + Duration::hours(1)),
+            row("last", today_utc - Duration::seconds(1)),
+            row("today", today_utc),
+        ])
+        .await;
+        let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
+        let yesterday = today - Duration::days(1);
+        assert_eq!(
+            reader.count_by_day(Some(start), today).await.unwrap().into_iter().collect::<Vec<_>>(),
+            [(start, 2), (yesterday, 1)],
+        );
+        assert_eq!(
+            reader.count_by_day(None, today).await.unwrap().into_iter().collect::<Vec<_>>(),
+            [(start - Duration::days(1), 1), (start, 2), (yesterday, 1)],
+        );
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload},
-    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle, stats_trends::DeliveryStats},
+    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
 };
@@ -67,7 +67,6 @@ pub struct TelegramMessenger {
     timeouts_cfg: Arc<TimeoutsConfig>,
     limits: Arc<Mutex<RequestLimits>>,
     progress_throttle: Arc<ProgressThrottle>,
-    delivery_stats: Arc<DeliveryStats>,
 }
 
 struct RequestLimits {
@@ -90,7 +89,6 @@ impl TelegramMessenger {
         error_formatter: Arc<ErrorFormatter>,
         timeouts_cfg: Arc<TimeoutsConfig>,
         progress_throttle: Arc<ProgressThrottle>,
-        delivery_stats: Arc<DeliveryStats>,
     ) -> Self {
         Self {
             bot,
@@ -98,7 +96,6 @@ impl TelegramMessenger {
             timeouts_cfg,
             limits: Arc::new(Mutex::new(RequestLimits::default())),
             progress_throttle,
-            delivery_stats,
         }
     }
 
@@ -620,7 +617,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -649,7 +645,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -679,7 +674,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -707,9 +701,6 @@ impl MessengerPort for TelegramMessenger {
         let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
             .await
             .map(|_| ());
-        if result.is_ok() {
-            self.delivery_stats.record(1);
-        }
         media_edit_result(result)
     }
 
@@ -732,9 +723,6 @@ impl MessengerPort for TelegramMessenger {
         let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
             .await
             .map(|_| ());
-        if result.is_ok() {
-            self.delivery_stats.record(1);
-        }
         media_edit_result(result)
     }
 
@@ -756,7 +744,6 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
         with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        self.delivery_stats.record(1);
         Ok(())
     }
 
@@ -893,7 +880,6 @@ impl TelegramMessenger {
             self.spawn_delete_message(chat_id, message_id);
             None
         } else {
-            self.delivery_stats.record(1);
             Some(SentMessage { message_id })
         };
         Ok(UploadedMedia {
@@ -1277,14 +1263,7 @@ async fn media_groups(
         )
         .await
         {
-            Ok(new_messages) => {
-                if new_messages.len() == group_len {
-                    messenger
-                        .delivery_stats
-                        .record(i64::try_from(group_len).expect("Telegram group length fits in i64"));
-                }
-                messages.extend(new_messages);
-            }
+            Ok(new_messages) => messages.extend(new_messages),
             Err(err) => {
                 warn!("Skip {group_len} media count to send");
                 failures.push((start..start + group_len, MessengerError::from(err)));
@@ -2605,7 +2584,6 @@ mod rate_limit_tests {
             Arc::new(ErrorFormatter::new("synthetic")),
             Arc::new(TimeoutsConfig::default()),
             Arc::new(ProgressThrottle::new(fixture.connection())),
-            Arc::new(DeliveryStats::default()),
         )
     }
 
@@ -2769,7 +2747,6 @@ mod rate_limit_tests {
             Arc::new(ErrorFormatter::new("synthetic")),
             Arc::new(TimeoutsConfig::default()),
             Arc::new(ProgressThrottle::new(fixture.connection())),
-            Arc::new(DeliveryStats::default()),
         );
         let temp_dir = TempDir::new().unwrap();
         let url = Url::parse("https://example.test/media").unwrap();

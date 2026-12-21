@@ -1,5 +1,6 @@
 use async_trait::async_trait;
-use std::convert::Infallible;
+use std::{collections::BTreeMap, convert::Infallible};
+use time::Date;
 
 use crate::{
     entities::{DownloadedMedia, DownloadedMediaStats},
@@ -28,6 +29,9 @@ pub trait DownloadedMediaReader: Send + Sync {
     ) -> Result<Vec<DownloadedMedia>, ErrorKind<Infallible>>;
     async fn get_domains(&self) -> Result<Vec<String>, ErrorKind<Infallible>>;
     async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>>;
+
+    /// Counts cached media entries per completed UTC day, starting at `start` when provided.
+    async fn count_by_day(&self, start: Option<Date>, today: Date) -> Result<BTreeMap<Date, i64>, ErrorKind<Infallible>>;
 }
 
 #[async_trait]

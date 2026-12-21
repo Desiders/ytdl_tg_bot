@@ -39,7 +39,7 @@ use crate::{
             UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
-        stats_trends::{DeliveryStats, Trends},
+        stats_trends::Trends,
     },
     utils::ErrorFormatter,
     value_objects::{
@@ -321,7 +321,6 @@ impl Fixture {
 
         let redis = queue::test_support::Fixture::new().await;
         let message_cache = Arc::new(MenuMessageCache::new(redis.connection()));
-        let delivery_stats = Arc::new(DeliveryStats::default());
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let menu_send_error = Arc::new(Mutex::new(None));
@@ -344,7 +343,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
-                Arc::new(Trends::new(tx_manager.clone(), delivery_stats)),
+                Arc::new(Trends::new(tx_manager.clone())),
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
@@ -531,7 +530,7 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
     assert_eq!(events[5].matches("[chart photo]").count(), 1);
     assert!(events[5].contains(&format!("[chart photo]\n[{refresh} open:trend.all]")));
 
-    let trends = Trends::new(fixture.tx_manager.clone(), Arc::new(DeliveryStats::default()));
+    let trends = Trends::new(fixture.tx_manager.clone());
     assert_eq!(trends.load(None).await.unwrap().days.first().unwrap().date, oldest_chat);
 }
 
