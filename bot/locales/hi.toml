@@ -121,7 +121,6 @@ trends_as_of = "%{date} UTC तक · %{chats} ज्ञात चैट"
 trends_downloads_line = "भेजे गए डाउनलोड"
 trends_downloads_average = "बॉट के इस सत्र के अधिकतम 7 पूरे दिनों का रोलिंग औसत"
 trends_chats_line = "ज्ञात चैट"
-trends_pending = "बॉट के इस सत्र के पहले पूरे यूटीसी दिन के बाद दिखेगा"
 trends_unavailable = "रुझान अस्थायी रूप से उपलब्ध नहीं हैं।"
 trends_overview = "सारांश"
 

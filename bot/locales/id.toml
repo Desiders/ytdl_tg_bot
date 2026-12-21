@@ -121,7 +121,6 @@ trends_as_of = "Hingga %{date} UTC · %{chats} obrolan dikenal"
 trends_downloads_line = "Unduhan terkirim"
 trends_downloads_average = "Rata-rata berjalan hingga 7 hari penuh sejak bot dijalankan"
 trends_chats_line = "Obrolan dikenal"
-trends_pending = "Data muncul setelah hari UTC penuh pertama sejak bot dijalankan"
 trends_unavailable = "Tren sementara tidak tersedia."
 trends_overview = "Ringkasan"
 

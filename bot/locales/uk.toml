@@ -121,7 +121,6 @@ trends_as_of = "До %{date} UTC · Відомих чатів: %{chats}"
 trends_downloads_line = "Надіслані завантаження"
 trends_downloads_average = "Ковзне середнє за період до 7 повних днів із запуску бота"
 trends_chats_line = "Відомі чати"
-trends_pending = "Дані з’являться після першого повного дня за UTC із запуску бота"
 trends_unavailable = "Графіки тимчасово недоступні."
 trends_overview = "Огляд"
 

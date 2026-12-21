@@ -121,7 +121,6 @@ trends_as_of = "تا %{date} UTC · %{chats} گفتگوی شناخته‌شده"
 trends_downloads_line = "دانلودهای تحویل‌شده"
 trends_downloads_average = "میانگین متحرک حداکثر هفت روز کامل از زمان شروع بات"
 trends_chats_line = "گفتگوهای شناخته‌شده"
-trends_pending = "داده‌ها پس از نخستین روز کامل به وقت جهانی از زمان شروع بات نمایش داده می‌شوند"
 trends_unavailable = "روندها موقتاً در دسترس نیستند."
 trends_overview = "نمای کلی"
 

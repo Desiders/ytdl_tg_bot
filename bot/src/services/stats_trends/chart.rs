@@ -42,6 +42,7 @@ pub struct TrendChart {
 
 pub fn render(data: &TrendsData, locale: Locale) -> Result<TrendChart, ChartError> {
     let (visible, deliveries) = series(data).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
+    let shows_deliveries = !deliveries.is_empty();
     let last = i32::try_from(visible.len() - 1)?;
     let intervals = last.min(3);
     let date_ticks = (0..=intervals).map(|tick| tick * last / intervals).collect();
@@ -54,10 +55,10 @@ pub fn render(data: &TrendsData, locale: Locale) -> Result<TrendChart, ChartErro
     {
         let drawing = SVGBackend::with_string(&mut svg, SIZE).into_drawing_area();
         drawing.fill(&WHITE)?;
-        legend::draw(&drawing, locale, !deliveries.is_empty())?;
+        legend::draw(&drawing, locale, shows_deliveries)?;
         let mut chart = ChartBuilder::on(&drawing)
             .margin(20)
-            .margin_top(124)
+            .margin_top(if shows_deliveries { 124 } else { 92 })
             .set_label_area_size(LabelAreaPosition::Left, 83)
             .set_label_area_size(LabelAreaPosition::Right, 83)
             .set_label_area_size(LabelAreaPosition::Bottom, 42)

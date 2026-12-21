@@ -27,19 +27,18 @@ pub(super) fn draw(drawing: &DrawingArea<SVGBackend<'_>, Shift>, locale: Locale,
     let position = Pos::new(align, VPos::Center);
     let x = mirror(TEXT_INSET);
     let locale = locale.as_str();
-    let detail = if shows_deliveries {
-        t!("stats.trends_downloads_average", locale = locale)
-    } else {
-        t!("stats.trends_pending", locale = locale)
-    };
+    let chats_y = if shows_deliveries { 92 } else { 60 };
     for (label, y, color) in [
         (t!("stats.trends_downloads_line", locale = locale), 28, DELIVERIES),
-        (t!("stats.trends_chats_line", locale = locale), 92, CHATS),
+        (t!("stats.trends_chats_line", locale = locale), chats_y, CHATS),
     ] {
         drawing.draw(&PathElement::new([(mirror(22), y), (mirror(47), y)], color.stroke_width(4)))?;
         drawing.draw_text(&label, &(font, 30).into_font().color(&color).pos(position), (x, y))?;
     }
-    drawing.draw_text(&detail, &(font, 25).into_font().color(&DETAIL).pos(position), (x, 58))?;
+    if shows_deliveries {
+        let detail = t!("stats.trends_downloads_average", locale = locale);
+        drawing.draw_text(&detail, &(font, 25).into_font().color(&DETAIL).pos(position), (x, 58))?;
+    }
     Ok(())
 }
 
@@ -69,7 +68,8 @@ mod tests {
                     Node::Text(label) => Some(label),
                     _ => None,
                 });
-                assert_eq!(labels.clone().count(), 3, "Missing legend text for {locale:?}");
+                let expected_labels = if shows_deliveries { 3 } else { 2 };
+                assert_eq!(labels.clone().count(), expected_labels, "Unexpected legend text for {locale:?}");
                 for label in labels {
                     let bounds = label.bounding_box();
                     let inset = f64::from(TEXT_INSET) - 1.0;

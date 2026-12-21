@@ -121,7 +121,6 @@ trends_as_of = "حتى %{date} UTC · %{chats} محادثة معروفة"
 trends_downloads_line = "التنزيلات المُسلّمة"
 trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة منذ تشغيل البوت"
 trends_chats_line = "المحادثات المعروفة"
-trends_pending = "تظهر البيانات بعد أول يوم كامل بالتوقيت العالمي منذ تشغيل البوت"
 trends_unavailable = "الاتجاهات غير متاحة مؤقتًا."
 trends_overview = "نظرة عامة"
 

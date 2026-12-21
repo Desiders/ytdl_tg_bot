@@ -121,7 +121,6 @@ trends_as_of = "Até %{date} UTC · %{chats} conversas conhecidas"
 trends_downloads_line = "Downloads entregues"
 trends_downloads_average = "Média móvel de até 7 dias completos desde o arranque do bot"
 trends_chats_line = "Conversas conhecidas"
-trends_pending = "Aparece após o primeiro dia completo em UTC desde o arranque do bot"
 trends_unavailable = "As tendências estão temporariamente indisponíveis."
 trends_overview = "Visão geral"
 
