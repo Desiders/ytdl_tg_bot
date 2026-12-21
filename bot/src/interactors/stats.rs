@@ -13,7 +13,7 @@ use crate::{
     locale::Locale,
     services::{
         downloaded_media,
-        messenger::{MessengerPort, SendTextRequest, TextFormat},
+        messenger::{MessengerPort, RichBlock, SendTextRequest, TextFormat},
         node_router,
         queue::RedisJobQueue,
     },
@@ -48,6 +48,33 @@ impl<Messenger> Stats<Messenger> {
     }
 
     pub async fn text(&self, locale: &str) -> String {
+        match self.body(locale, |text| html_quote(text)).await {
+            Ok(body) => {
+                let title = html_quote(t!("stats.title", locale = locale).as_ref());
+                format!("<b>{title}</b>\n{body}")
+            }
+            Err(details) => format!(
+                "{}\n{}",
+                t!("stats.get_error", locale = locale),
+                html_expandable_blockquote(html_quote(&details))
+            ),
+        }
+    }
+
+    pub async fn rich_blocks(&self, locale: &str) -> Vec<RichBlock> {
+        match self.body(locale, str::to_owned).await {
+            Ok(body) => vec![
+                RichBlock::Heading(t!("stats.title", locale = locale).into_owned()),
+                RichBlock::Paragraph(body),
+            ],
+            Err(details) => vec![
+                RichBlock::Paragraph(t!("stats.get_error", locale = locale).into_owned()),
+                RichBlock::ExpandableBlockquote(details),
+            ],
+        }
+    }
+
+    async fn body(&self, locale: &str, format_text: impl Fn(&str) -> String) -> Result<String, String> {
         let media_stats = self.media.execute(downloaded_media::GetStatsInput { top_domains_limit: 5 }).await;
         let nodes_stats = self.nodes.execute(node_router::GetStatsInput {}).await.unwrap_or_default();
         let queue_stats = match self.queue.stats().await {
@@ -95,7 +122,7 @@ impl<Messenger> Stats<Messenger> {
                         let _ = writeln!(
                             nodes,
                             "{}",
-                            t!("stats.node_unavailable", locale = locale, name = html_quote(node_stats.name))
+                            t!("stats.node_unavailable", locale = locale, name = format_text(&node_stats.name))
                         );
                         continue;
                     }
@@ -105,7 +132,7 @@ impl<Messenger> Stats<Messenger> {
                         t!(
                             "stats.node_line",
                             locale = locale,
-                            name = html_quote(node_stats.name),
+                            name = format_text(&node_stats.name),
                             active = node_stats.active_downloads,
                             max = node_stats.max_concurrent,
                         )
@@ -121,13 +148,13 @@ impl<Messenger> Stats<Messenger> {
                             "stats.top_domain_line",
                             locale = locale,
                             index = index + 1,
-                            domain = top_domain.domain,
+                            domain = format_text(&top_domain.domain),
                             count = top_domain.count,
                         )
                     );
                 }
 
-                t!(
+                Ok(t!(
                     "stats.body",
                     locale = locale,
                     chats_count = chat_stats.count,
@@ -141,15 +168,12 @@ impl<Messenger> Stats<Messenger> {
                     queue_pending = queue_pending,
                     top_domains = top_domains,
                 )
-                .into_owned()
+                .into_owned())
             }
             Err(err) => {
-                error!(err = %self.error_formatter.format(&err), "Get error");
-                format!(
-                    "{}\n{}",
-                    t!("stats.get_error", locale = locale),
-                    html_expandable_blockquote(html_quote(self.error_formatter.format(&err).as_ref()))
-                )
+                let details = self.error_formatter.format(&err);
+                error!(err = %details, "Get error");
+                Err(details.into_owned())
             }
         }
     }

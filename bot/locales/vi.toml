@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "Thống kê"
 body = """
-<b>Thống kê</b>
 - Tổng số cuộc trò chuyện: %{chats_count}
 - Theo loại:
 %{chat_types}\
@@ -114,7 +114,6 @@ queue_unavailable = "Không khả dụng"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Không thể lấy thống kê"
 
-trends_title = "Lượt tải và cuộc trò chuyện"
 trends_period = "%{days} ngày"
 trends_all_time = "Toàn bộ thời gian"
 trends_as_of = "Đến %{date} UTC · %{chats} cuộc trò chuyện đã biết"
@@ -122,7 +121,6 @@ trends_downloads_line = "Lượt tải trong bộ nhớ đệm"
 trends_downloads_average = "Trung bình trượt tối đa 7 ngày UTC trọn vẹn"
 trends_chats_line = "Cuộc trò chuyện đã biết"
 trends_unavailable = "Xu hướng tạm thời không khả dụng."
-trends_overview = "Tổng quan"
 
 [progress]
 sending = "Đang gửi..."

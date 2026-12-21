@@ -167,7 +167,7 @@ where
         }
         let domains = &input.exclude_domains.0;
         let screen = match input.screen {
-            Screen::Trends | Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
+            Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
             screen => existing_screen(screen, domains),
         };
         if let Err(err) = track_input(screen, input.fsm).await {
@@ -197,8 +197,8 @@ where
         }
 
         let locale = input.chat_cfg.locale();
-        if matches!(screen, Screen::Trends | Screen::TrendPeriod { .. }) {
-            self.show_trends(screen, input.target, locale).await;
+        if input.access.chat_type == ChatType::Private && matches!(screen, Screen::Stats | Screen::TrendPeriod { .. }) {
+            self.show_stats(screen, input.target, locale).await;
             return Ok(());
         }
         let page = Page {
@@ -896,7 +896,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                 open(label("menu.btn_settings"), Screen::Settings),
                 open(label("menu.btn_language"), Screen::Language),
                 open(label("menu.btn_help"), Screen::Help),
-                open(label("menu.btn_stats"), if page.is_group { Screen::Stats } else { Screen::Trends }),
+                open(label("menu.btn_stats"), Screen::Stats),
                 Button {
                     text: label("menu.btn_source"),
                     action: ButtonAction::Url(page.src_url.to_owned()),
@@ -975,10 +975,10 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
             page.stats.clone(),
             vec![
                 open(label("menu.btn_refresh"), Screen::Stats),
-                back(if page.is_group { Screen::Main } else { Screen::Trends }),
+                back(Screen::Main),
             ],
         ),
-        Screen::Trends | Screen::TrendPeriod { .. } => unreachable!("Trends have a Rich Message renderer"),
+        Screen::TrendPeriod { .. } => unreachable!("Statistics periods have a Rich Message renderer"),
         Screen::Domains => {
             let text = t!(
                 "menu.domains",

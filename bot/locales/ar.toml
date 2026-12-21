@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "الإحصاءات"
 body = """
-<b>الإحصاءات</b>
 - إجمالي المحادثات: %{chats_count}
 - حسب النوع:
 %{chat_types}\
@@ -114,7 +114,6 @@ queue_unavailable = "غير متاح"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "تعذّر جلب الإحصاءات"
 
-trends_title = "التنزيلات والمحادثات"
 trends_period = "%{days} يومًا"
 trends_all_time = "كل الوقت"
 trends_as_of = "حتى %{date} UTC · %{chats} محادثة معروفة"
@@ -122,7 +121,6 @@ trends_downloads_line = "التنزيلات المخزنة مؤقتًا"
 trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
 trends_chats_line = "المحادثات المعروفة"
 trends_unavailable = "الاتجاهات غير متاحة مؤقتًا."
-trends_overview = "نظرة عامة"
 
 [progress]
 sending = "جارٍ الإرسال..."

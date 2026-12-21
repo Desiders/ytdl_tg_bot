@@ -85,8 +85,8 @@ Para adicioná-lo de novo, use <code>/add_exclude_domain</code>.\
 """
 
 [stats]
+title = "Estatísticas"
 body = """
-<b>Estatísticas</b>
 - Total de conversas: %{chats_count}
 - Por tipo:
 %{chat_types}\
@@ -114,7 +114,6 @@ queue_unavailable = "Indisponível"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Não foi possível obter as estatísticas"
 
-trends_title = "Downloads e conversas"
 trends_period = "%{days} dias"
 trends_all_time = "Todo o período"
 trends_as_of = "Até %{date} UTC · %{chats} conversas conhecidas"
@@ -122,7 +121,6 @@ trends_downloads_line = "Downloads em cache"
 trends_downloads_average = "Média móvel de até 7 dias completos em UTC"
 trends_chats_line = "Conversas conhecidas"
 trends_unavailable = "As tendências estão temporariamente indisponíveis."
-trends_overview = "Visão geral"
 
 [progress]
 sending = "Enviando..."

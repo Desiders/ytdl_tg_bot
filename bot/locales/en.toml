@@ -85,8 +85,8 @@ To exclude it again, use <code>/add_exclude_domain</code>.\
 """
 
 [stats]
+title = "Statistics"
 body = """
-<b>Statistics</b>
 - Total chats: %{chats_count}
 - By type:
 %{chat_types}\
@@ -114,7 +114,6 @@ queue_unavailable = "Unavailable"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
 
-trends_title = "Downloads and chats"
 trends_period = "%{days} days"
 trends_all_time = "All time"
 trends_as_of = "Through %{date} UTC · %{chats} known chats"
@@ -122,7 +121,6 @@ trends_downloads_line = "Cached downloads"
 trends_downloads_average = "Rolling average over up to 7 completed UTC days"
 trends_chats_line = "Known chats"
 trends_unavailable = "Trends are temporarily unavailable."
-trends_overview = "Overview"
 
 [progress]
 sending = "Sending..."

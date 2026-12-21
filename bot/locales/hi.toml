@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "आँकड़े"
 body = """
-<b>आँकड़े</b>
 - कुल चैट: %{chats_count}
 - चैट के प्रकार के अनुसार:
 %{chat_types}\
@@ -114,7 +114,6 @@ queue_unavailable = "उपलब्ध नहीं"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "आँकड़े नहीं मिल सके"
 
-trends_title = "डाउनलोड और चैट"
 trends_period = "%{days} दिन"
 trends_all_time = "पूरे समय"
 trends_as_of = "%{date} UTC तक · %{chats} ज्ञात चैट"
@@ -122,7 +121,6 @@ trends_downloads_line = "कैश में सहेजे गए डाउन
 trends_downloads_average = "अधिकतम 7 पूरे यूटीसी दिनों का रोलिंग औसत"
 trends_chats_line = "ज्ञात चैट"
 trends_unavailable = "रुझान अस्थायी रूप से उपलब्ध नहीं हैं।"
-trends_overview = "सारांश"
 
 [progress]
 sending = "भेजा जा रहा है..."

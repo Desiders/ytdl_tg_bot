@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use rust_i18n::t;
 use tracing::error;
 
@@ -12,7 +14,7 @@ use crate::{
 };
 
 impl<Messenger: MessengerPort> OpenMenu<Messenger> {
-    pub(super) async fn show_trends(&self, screen: Screen, target: MenuTarget<'_>, language: Locale) {
+    pub(super) async fn show_stats(&self, screen: Screen, target: MenuTarget<'_>, language: Locale) {
         let chat_id = target.chat_id();
         let locale = language.as_str();
         let days = match screen {
@@ -36,41 +38,31 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
                 (open(text, Screen::TrendPeriod { days: period }), style)
             })
             .collect();
-        let mut blocks = vec![
-            RichBlock::Heading(t!("stats.trends_title", locale = locale).into_owned()),
-            RichBlock::StyledButtons(periods),
-        ];
-        match self.trends.load(days).await {
-            Ok(data) => {
-                let end = data.today.previous_day();
-                let chart = tokio::task::spawn_blocking(move || chart::render(&data, language))
-                    .await
-                    .map_err(Into::into)
-                    .and_then(|result| result);
-                match chart {
-                    Ok(chart) => {
-                        let date = end.map_or_else(String::new, |date| date.to_string());
-                        blocks.push(RichBlock::Paragraph(
-                            t!("stats.trends_as_of", locale = locale, date = date, chats = chart.chats).into_owned(),
-                        ));
-                        blocks.push(RichBlock::Photo(chart.png));
-                    }
-                    Err(err) => {
-                        error!(%err, "Render trends chart failed");
-                        blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
-                    }
-                }
+        let render_chart = async {
+            let data = self.trends.load(days).await?;
+            let end = data.today.previous_day();
+            let chart = tokio::task::spawn_blocking(move || chart::render(&data, language)).await??;
+            Ok::<_, Box<dyn Error + Send + Sync>>((end, chart))
+        };
+        let (mut blocks, chart) = tokio::join!(self.stats.rich_blocks(locale), render_chart);
+        blocks.push(RichBlock::StyledButtons(periods));
+        blocks.push(RichBlock::Buttons(vec![
+            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
+            open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
+        ]));
+        match chart {
+            Ok((end, chart)) => {
+                let date = end.map_or_else(String::new, |date| date.to_string());
+                blocks.push(RichBlock::Paragraph(
+                    t!("stats.trends_as_of", locale = locale, date = date, chats = chart.chats).into_owned(),
+                ));
+                blocks.push(RichBlock::Photo(chart.png));
             }
             Err(err) => {
-                error!(%err, "Load trends failed");
+                error!(%err, "Build trends chart failed");
                 blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
             }
         }
-        blocks.push(RichBlock::Buttons(vec![
-            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
-            open(t!("stats.trends_overview", locale = locale).into_owned(), Screen::Stats),
-            open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
-        ]));
         let result = match target {
             MenuTarget::Send { ephemeral, .. } => self
                 .messenger
@@ -94,7 +86,7 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
             }
         };
         if let Err(err) = result {
-            error!(err = %self.error_formatter.format(&err), "Show trends menu failed");
+            error!(err = %self.error_formatter.format(&err), "Show statistics menu failed");
         }
     }
 }

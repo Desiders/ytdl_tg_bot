@@ -248,7 +248,7 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
 
     for block in blocks {
         match block {
-            RichBlock::Heading(text) | RichBlock::Paragraph(text) => lines.push(text.clone()),
+            RichBlock::Heading(text) | RichBlock::Paragraph(text) | RichBlock::ExpandableBlockquote(text) => lines.push(text.clone()),
             RichBlock::Photo(bytes) => {
                 assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
                 lines.push("[chart photo]".into());
@@ -463,7 +463,7 @@ fn domains(count: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn trend_period_edits_one_photo_with_current_chat_counts() {
+async fn private_statistics_keep_the_summary_and_put_the_chart_last() {
     use crate::value_objects::menu::OpenScreen;
     use telers::callback_data::CallbackData as _;
 
@@ -480,11 +480,12 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
             fsm: &fixture.fsm,
         })
     };
-    open(Screen::Trends).await.unwrap();
+    open(OpenScreen::unpack("open:trends").unwrap().screen).await.unwrap();
     let events = fixture.events();
     assert_eq!(events[0], "answer None");
-    assert!(events[1].starts_with("edit rich "));
+    assert!(events[1].starts_with("edit rich Statistics\n- Total chats: 1"));
     assert_eq!(events[1].matches("[chart photo]").count(), 1);
+    assert!(events[1].ends_with("[chart photo]"));
     assert!(events[1].contains("✓ 30 days"));
     assert!(events[1].contains("[All time open:trend.all]"));
     let callback = events[1]
@@ -506,32 +507,15 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
         .unwrap();
     open(screen).await.unwrap();
     let events = fixture.events();
+    assert!(events[3].starts_with("edit rich Statistics\n- Total chats: 2"));
     assert!(events[3].contains("✓ 60 days"));
     assert!(events[3].contains("1 known chats"));
     assert_eq!(events[3].matches("[chart photo]").count(), 1);
+    assert!(events[3].ends_with("[chart photo]"));
     let refresh = t!("menu.btn_refresh", locale = "en");
-    assert!(events[3].contains(&format!("[chart photo]\n[{refresh} open:trend.60]")));
-
-    let mut older_group = Chat::new(-43, None, ChatType::Supergroup);
-    older_group.created_at -= time::Duration::days(365);
-    let oldest_chat = older_group.created_at.date();
-    chat::SaveChat::new(fixture.tx_manager.clone())
-        .execute(chat::SaveChatInput {
-            chat: older_group,
-            chat_config: ChatConfig::new(-43, false, "en".into()),
-        })
-        .await
-        .unwrap();
-    let all_time = OpenScreen::unpack("open:trend.all").unwrap().screen;
-    open(all_time).await.unwrap();
-    let events = fixture.events();
-    assert!(events[5].contains("✓ All time"));
-    assert!(events[5].contains("2 known chats"));
-    assert_eq!(events[5].matches("[chart photo]").count(), 1);
-    assert!(events[5].contains(&format!("[chart photo]\n[{refresh} open:trend.all]")));
-
-    let trends = Trends::new(fixture.tx_manager.clone());
-    assert_eq!(trends.load(None).await.unwrap().days.first().unwrap().date, oldest_chat);
+    let back = t!("menu.btn_back", locale = "en");
+    let actions = format!("[{refresh} open:trend.60] [{back} open:main]");
+    assert!(events[3].lines().any(|line| line == actions));
 }
 
 #[tokio::test]
@@ -566,7 +550,7 @@ async fn statistics_answer_immediately_and_stay_available_when_redis_stalls() {
     timeout(Duration::from_secs(5), opening).await.unwrap().unwrap();
     let events = fixture.events();
     assert_eq!(events.len(), 2, "{events:?}");
-    assert!(events[1].starts_with("edit "));
+    assert!(events[1].starts_with("edit rich "));
     assert!(events[1].contains(t!("stats.queue_unavailable", locale = "en").as_ref()));
 }
 

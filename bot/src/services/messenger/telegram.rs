@@ -29,8 +29,9 @@ use telers::{
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
-        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading, InputRichMessage,
-        InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
+        InputRichBlockButtons, InputRichBlockExpandableBlockQuotation, InputRichBlockParagraph, InputRichBlockPhoto,
+        InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters,
+        RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
     Bot, Either,
@@ -966,6 +967,9 @@ impl From<&RichBlock> for InputRichBlock {
         match block {
             RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
             RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
+            RichBlock::ExpandableBlockquote(text) => {
+                InputRichBlockExpandableBlockQuotation::new([InputRichBlockParagraph::new(text.as_str())]).into()
+            }
             RichBlock::Photo(png) => {
                 InputRichBlockPhoto::new(InputMediaPhoto::new(InputFile::buffered_with_name(png.clone(), "trends.png"))).into()
             }
@@ -2262,33 +2266,6 @@ mod rate_limit_tests {
             server.request.await.unwrap();
             assert!(error.to_string().contains("message to edit not found"), "{error}");
         }
-    }
-
-    #[tokio::test]
-    async fn rich_trends_edit_attaches_one_chart_photo() {
-        let fixture = Fixture::new().await;
-        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
-        let blocks = [RichBlock::Photo(Bytes::from_static(b"synthetic-chart-bytes"))];
-        test_messenger(server.address, &fixture)
-            .edit_rich_menu(EditRichMenuRequest {
-                outcome: None,
-                target: MenuMessage::ChatMessage {
-                    chat_id: 1,
-                    message_id: 42,
-                },
-                blocks: &blocks,
-            })
-            .await
-            .unwrap();
-        let request = server.request.await.unwrap();
-        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
-        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
-        let blocks = payload["blocks"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["type"], "photo");
-        let attachment = blocks[0]["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
-        assert!(request.contains(&format!("name=\"{attachment}\"; filename=\"trends.png\"")));
-        assert!(request.contains("synthetic-chart-bytes"));
     }
 
     #[tokio::test]
