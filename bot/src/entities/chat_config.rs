@@ -12,6 +12,8 @@ pub struct ChatConfig {
     pub tg_id: i64,
     pub cmd_random_enabled: bool,
     pub link_is_visible: bool,
+    #[serde(default)]
+    pub media_captions_hidden: bool,
     pub language: String,
     #[serde(default)]
     pub video_preferences: VideoPreferences,
@@ -27,6 +29,7 @@ impl ChatConfig {
             tg_id,
             cmd_random_enabled,
             link_is_visible: false,
+            media_captions_hidden: false,
             language,
             video_preferences: VideoPreferences::default(),
             updated_at: OffsetDateTime::now_utc(),
@@ -43,6 +46,7 @@ pub struct ChatConfigUpdate {
     pub tg_id: i64,
     pub cmd_random_enabled: Option<bool>,
     pub link_is_visible: Option<bool>,
+    pub media_captions_hidden: Option<bool>,
     pub language: Option<String>,
     // The outer option distinguishes leaving a preference unchanged from clearing it.
     #[allow(clippy::option_option)]
@@ -60,6 +64,7 @@ impl ChatConfigUpdate {
             tg_id,
             cmd_random_enabled: None,
             link_is_visible: None,
+            media_captions_hidden: None,
             language: None,
             video_max_height: None,
             video_codec: None,
@@ -76,6 +81,11 @@ impl ChatConfigUpdate {
 
     pub fn with_link_is_visible(mut self, link_is_visible: bool) -> Self {
         self.link_is_visible = Some(link_is_visible);
+        self
+    }
+
+    pub fn with_media_captions_hidden(mut self, hidden: bool) -> Self {
+        self.media_captions_hidden = Some(hidden);
         self
     }
 
@@ -122,6 +132,7 @@ impl From<chat_configs::Model> for ChatConfig {
             cmd_random_enabled,
             updated_at,
             link_is_visible,
+            media_captions_hidden,
             language,
             video_max_height,
             video_codec,
@@ -132,6 +143,7 @@ impl From<chat_configs::Model> for ChatConfig {
             tg_id,
             cmd_random_enabled,
             link_is_visible,
+            media_captions_hidden,
             language,
             video_preferences: VideoPreferences {
                 max_height: video_max_height.and_then(|height| u32::try_from(height).ok()),

@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use rust_i18n::t;
 use tracing::error;
 
@@ -40,29 +38,21 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
             .collect();
         let render_chart = async {
             let data = self.trends.load(days).await?;
-            let end = data.today.previous_day();
-            let chart = tokio::task::spawn_blocking(move || chart::render(&data, language)).await??;
-            Ok::<_, Box<dyn Error + Send + Sync>>((end, chart))
+            tokio::task::spawn_blocking(move || chart::render(&data, language)).await?
         };
         let (mut blocks, chart) = tokio::join!(self.stats.rich_blocks(locale), render_chart);
-        blocks.push(RichBlock::StyledButtons(periods));
-        blocks.push(RichBlock::Buttons(vec![
-            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
-            open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
-        ]));
         match chart {
-            Ok((end, chart)) => {
-                let date = end.map_or_else(String::new, |date| date.to_string());
-                blocks.push(RichBlock::Paragraph(
-                    t!("stats.trends_as_of", locale = locale, date = date, chats = chart.chats).into_owned(),
-                ));
-                blocks.push(RichBlock::Photo(chart.png));
-            }
+            Ok(chart) => blocks.push(RichBlock::Photo(chart)),
             Err(err) => {
                 error!(%err, "Build trends chart failed");
                 blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
             }
         }
+        blocks.push(RichBlock::StyledButtons(periods));
+        blocks.push(RichBlock::Buttons(vec![
+            open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
+            open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
+        ]));
         let result = match target {
             MenuTarget::Send { ephemeral, .. } => self
                 .messenger

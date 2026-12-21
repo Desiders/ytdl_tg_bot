@@ -654,6 +654,7 @@ where
 
             let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
+                    media_options: input.media_options,
                     outcome: input.outcome,
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
@@ -1108,6 +1109,7 @@ where
                     },
                     &mut result,
                     false,
+                    input.media_options.hide_caption,
                 )
                 .await
         } else {

@@ -1,5 +1,5 @@
 use crate::{
-    entities::ChatConfig,
+    entities::{ChatConfig, OwnChatConfig},
     interactors::{shazam, Interactor as _},
     services::messenger::MessengerPort,
 };
@@ -16,6 +16,7 @@ use tracing::instrument;
 pub async fn shazam<Messenger>(
     message: Message,
     Extension(chat_cfg): Extension<ChatConfig>,
+    Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     Inject(interactor): Inject<shazam::Shazam<Messenger>>,
 ) -> HandlerResult
 where
@@ -50,6 +51,7 @@ where
             file_id,
             file_size,
             chat_cfg: Some(&chat_cfg),
+            own_chat_cfg: own_chat_cfg.as_ref(),
         })
         .await?;
     Ok(EventReturn::Finish)

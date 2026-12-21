@@ -34,12 +34,7 @@ const DOWNLOADS: RGBColor = RGBColor(22, 100, 171);
 const CHATS: RGBColor = RGBColor(121, 78, 162);
 const GRID: RGBColor = RGBColor(225, 233, 241);
 
-pub struct TrendChart {
-    pub png: Bytes,
-    pub chats: i64,
-}
-
-pub fn render(data: &TrendsData, locale: Locale) -> Result<TrendChart, ChartError> {
+pub fn render(data: &TrendsData, locale: Locale) -> Result<Bytes, ChartError> {
     let (visible, downloads) = series(data).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
     let last = i32::try_from(visible.len() - 1)?;
     let intervals = last.min(3);
@@ -88,10 +83,7 @@ pub fn render(data: &TrendsData, locale: Locale) -> Result<TrendChart, ChartErro
     let tree = parse_svg(&svg)?;
     let mut pixels = Pixmap::new(SIZE.0, SIZE.1).ok_or_else(|| io::Error::other("Invalid stats chart dimensions"))?;
     resvg::render(&tree, Transform::identity(), &mut pixels.as_mut());
-    Ok(TrendChart {
-        png: pixels.encode_png()?.into(),
-        chats,
-    })
+    Ok(pixels.encode_png()?.into())
 }
 
 fn parse_svg(svg: &str) -> Result<Tree, resvg::usvg::Error> {
@@ -149,7 +141,6 @@ mod tests {
         for period in [30_u8, 60, 90] {
             let history_days = i64::from(period) + i64::from(AVERAGE_DAYS) - 1;
             let data = TrendsData {
-                today,
                 warmup_days: usize::from(AVERAGE_DAYS - 1),
                 days: (-history_days..0)
                     .map(|offset| TrendDay {
@@ -168,7 +159,7 @@ mod tests {
             assert!((points[first_download].1 - 92.0 / 7.0).abs() < f64::EPSILON);
             assert!((points[first_download + 7].1 - 96.0).abs() < f64::EPSILON);
             let chart = render(&data, Locale::En).unwrap();
-            assert!(chart.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(chart.starts_with(b"\x89PNG\r\n\x1a\n"));
         }
     }
 
@@ -176,7 +167,6 @@ mod tests {
     fn all_time_renders_the_full_range_and_averages_the_available_days() {
         let start = OffsetDateTime::UNIX_EPOCH.date() + Duration::days(20_000);
         let data = TrendsData {
-            today: start + Duration::days(730),
             warmup_days: 0,
             days: (0..730)
                 .map(|offset| TrendDay {
@@ -194,7 +184,6 @@ mod tests {
         assert!((points[1].1 - 1.0).abs() < f64::EPSILON);
         assert_eq!(points.last().unwrap().0, 729);
         let chart = render(&data, Locale::En).unwrap();
-        assert_eq!(chart.chats, 730);
-        assert!(chart.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(chart.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

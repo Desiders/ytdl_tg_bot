@@ -154,6 +154,7 @@ where
                     let uploaded = match self
                         .upload_media
                         .execute(send_media::upload::SendAudioInput {
+                            media_options: ctx.media_options,
                             outcome: ctx.outcome,
                             target,
                             audio,
@@ -502,6 +503,7 @@ where
                 },
                 &mut result,
                 media_type == MediaType::Video && allow_mixed_album && input.media_options.start_timestamp.is_none(),
+                input.media_options.hide_caption,
             )
             .await;
 
@@ -760,6 +762,7 @@ where
                 },
                 &mut result,
                 media_type == MediaType::Video && allow_mixed_album && input.media_options.start_timestamp.is_none(),
+                input.media_options.hide_caption,
             )
             .await;
         let prefetched = Some(result);

@@ -86,7 +86,13 @@ where
 }
 
 impl<Messenger: MessengerPort> Display<Messenger> {
-    pub async fn prepare_media(&self, input: MetadataInput<'_>, media: &mut GetMediaByURLKind, allow_album: bool) -> Option<String> {
+    pub async fn prepare_media(
+        &self,
+        input: MetadataInput<'_>,
+        media: &mut GetMediaByURLKind,
+        allow_album: bool,
+        hide_caption: bool,
+    ) -> Option<String> {
         // These media already carry the post caption.
         if is_slideshow(media)
             || input
@@ -97,13 +103,20 @@ impl<Messenger: MessengerPort> Display<Messenger> {
             return None;
         }
         let video_id = if allow_album { single_video_id(media) } else { None };
+        if hide_caption && video_id.is_none() {
+            return None;
+        }
         let response = self.fetch_metadata(&input, video_id).await?;
         if video_id.is_some() {
             if let Some(album) = response.post_album {
                 add_album_photos(media, album, input.url);
             }
         }
-        post_text(&response.posts, &input, true)
+        if hide_caption {
+            None
+        } else {
+            post_text(&response.posts, &input, true)
+        }
     }
 
     async fn fetch_metadata(&self, input: &MetadataInput<'_>, video_id: Option<&str>) -> Option<MediaInfoResponse> {

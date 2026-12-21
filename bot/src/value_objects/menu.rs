@@ -178,6 +178,29 @@ pub struct SetLinkVisibility {
 }
 
 #[derive(Debug, Clone, CallbackData)]
+#[callback_data(prefix = "set_caption_visibility")]
+pub struct SetCaptionVisibility {
+    pub visible: bool,
+}
+
+pub enum MediaVisibility {
+    Link(bool),
+    Captions(bool),
+}
+
+impl From<SetLinkVisibility> for MediaVisibility {
+    fn from(value: SetLinkVisibility) -> Self {
+        Self::Link(value.visible)
+    }
+}
+
+impl From<SetCaptionVisibility> for MediaVisibility {
+    fn from(value: SetCaptionVisibility) -> Self {
+        Self::Captions(value.visible)
+    }
+}
+
+#[derive(Debug, Clone, CallbackData)]
 #[callback_data(prefix = "delete_domain")]
 pub struct DeleteDomain {
     pub domain: DomainKey,

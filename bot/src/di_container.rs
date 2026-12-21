@@ -383,7 +383,7 @@ registry! {
             Inject(update_chat_cfg),
             Inject(open_menu),
             Inject(access)| async move {
-                Ok(menu::SetMenuLinkVisibility::<Messenger>::new(error_formatter, update_chat_cfg, open_menu, access))
+                Ok(menu::SetMenuMediaVisibility::<Messenger>::new(error_formatter, update_chat_cfg, open_menu, access))
             }
         ),
         provide(|

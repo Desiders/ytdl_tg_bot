@@ -1,6 +1,6 @@
 use crate::{
     config::TimeoutsConfig,
-    entities::{MediaByteStream, MediaForUpload},
+    entities::{MediaByteStream, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
@@ -448,7 +448,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
                 .has_spoiler_option(media_options.has_spoiler.then_some(true))
@@ -488,6 +488,7 @@ impl MessengerPort for TelegramMessenger {
     async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadAudioRequest {
             outcome,
+            media_options,
             target,
             media_for_upload:
                 MediaForUpload {
@@ -509,7 +510,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, caption, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, caption, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaAudio::new(audio)
                 .title_option(title)
@@ -560,7 +561,7 @@ impl MessengerPort for TelegramMessenger {
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = self
             .send_photo(outcome, media_options.has_spoiler, target, photo, caption, deadline)
             .await?;
@@ -578,7 +579,7 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_label,
         } = request;
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = self
             .send_photo(
                 outcome,
@@ -606,6 +607,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -635,6 +637,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -664,6 +667,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -686,6 +690,7 @@ impl MessengerPort for TelegramMessenger {
                 .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
                 .start_timestamp_option(request.media_options.start_timestamp)
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -709,6 +714,7 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaAudio::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -732,6 +738,7 @@ impl MessengerPort for TelegramMessenger {
             InputMediaPhoto::new(InputFile::id(request.remote_id))
                 .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -781,6 +788,7 @@ impl MessengerPort for TelegramMessenger {
                         None
                     } else {
                         caption_with_link(
+                            request.media_options,
                             request.caption,
                             item.description.as_deref(),
                             request.link_label,
@@ -1056,6 +1064,7 @@ fn upload_reply_parameters(target: UploadTarget) -> Option<ReplyParameters> {
 
 fn upload_caption(
     target: UploadTarget,
+    media_options: MediaOptions,
     caption: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
@@ -1063,18 +1072,22 @@ fn upload_caption(
 ) -> Option<String> {
     match target {
         UploadTarget::Staging { .. } => link_label.map(|label| media_link(webpage_url, label)),
-        _ => caption_with_link(caption, description, link_label, Some(webpage_url)),
+        _ => caption_with_link(media_options, caption, description, link_label, Some(webpage_url)),
     }
 }
 
 /// A custom caption, or the expandable source description, followed by the source link when visible.
 fn caption_with_link(
+    media_options: MediaOptions,
     caption: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
     webpage_url: Option<&Url>,
 ) -> Option<String> {
     let link = webpage_url.zip(link_label).map(|(url, label)| media_link(url, label));
+    if media_options.hide_caption {
+        return link;
+    }
     let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
@@ -1366,7 +1379,6 @@ mod upload_deadline_tests {
 #[cfg(test)]
 mod rate_limit_tests {
     use super::*;
-    use crate::entities::MediaOptions;
     use crate::{
         entities::MediaInPlaylist,
         services::{messenger::Button, queue::test_support::Fixture},
@@ -1522,6 +1534,7 @@ mod rate_limit_tests {
                 media_options: MediaOptions {
                     has_spoiler: true,
                     start_timestamp: Some(4),
+                    ..MediaOptions::default()
                 },
                 shared_caption: true,
                 chat_id: 1,
@@ -1673,6 +1686,7 @@ mod rate_limit_tests {
                 media_options: MediaOptions {
                     has_spoiler: true,
                     start_timestamp: Some(4),
+                    ..MediaOptions::default()
                 },
                 target: UploadTarget::Edit {
                     chat_id: 321,
@@ -1720,6 +1734,7 @@ mod rate_limit_tests {
                     media_options: MediaOptions {
                         has_spoiler: enabled,
                         start_timestamp: enabled.then_some(125),
+                        ..MediaOptions::default()
                     },
                     chat_id: 1,
                     reply_to_message_id: None,
@@ -1778,6 +1793,7 @@ mod rate_limit_tests {
                         media_options: MediaOptions {
                             has_spoiler: true,
                             start_timestamp: Some(12),
+                            ..MediaOptions::default()
                         },
                         target,
                         remote_id: "synthetic-file-id",

@@ -66,6 +66,7 @@ pub struct ShazamInput<'a> {
     pub file_id: Option<String>,
     pub file_size: Option<i64>,
     pub chat_cfg: Option<&'a ChatConfig>,
+    pub own_chat_cfg: Option<&'a ChatConfig>,
 }
 
 impl<Messenger> Interactor<ShazamInput<'_>> for &Shazam<Messenger>
@@ -82,7 +83,7 @@ where
         let chat_cfg = input.chat_cfg;
         let locale = chat_cfg.map_or(Locale::En, ChatConfig::locale).as_str();
 
-        let Some(file_id) = input.file_id else {
+        let Some(file_id) = input.file_id.as_deref() else {
             self.reply(chat_id, reply_to_message_id, &t!("shazam.no_audio", locale = locale))
                 .await;
             return Ok(());
@@ -110,7 +111,7 @@ where
             }
         };
 
-        let (text, song) = self.recognize(&file_id, locale).await;
+        let (text, song) = self.recognize(file_id, locale).await;
         if let Err(err) = self
             .messenger
             .edit_text(EditTextRequest {
@@ -131,8 +132,7 @@ where
         }
 
         if let Some(song) = song {
-            self.download_song(&song, chat_id, reply_to_message_id, chat_cfg, placeholder_id, &text)
-                .await;
+            self.download_song(&song, &input, placeholder_id, &text).await;
         }
 
         Ok(())
@@ -170,16 +170,8 @@ where
 
     /// Best-effort: searches `YouTube` for the recognized track and enqueues a normal audio download so
     /// the song is sent (with the usual download progress). Silently skips on any miss.
-    async fn download_song(
-        &self,
-        song: &RecognizedSong,
-        chat_id: i64,
-        reply_to_message_id: i64,
-        chat_cfg: Option<&ChatConfig>,
-        progress_message_id: i64,
-        base_text: &str,
-    ) {
-        let Some(chat_cfg) = chat_cfg else { return };
+    async fn download_song(&self, song: &RecognizedSong, input: &ShazamInput<'_>, progress_message_id: i64, base_text: &str) {
+        let Some(chat_cfg) = input.chat_cfg else { return };
 
         let title = song.title.as_deref().unwrap_or_default().trim();
         let artist = song.artist.as_deref().unwrap_or_default().trim();
@@ -210,8 +202,8 @@ where
         };
 
         // Build the final caption: the metadata (whose last line is the Shazam link, if any) plus the
-        // source link on the same line, so both links read as one `Shazam | Link` row. The source link
-        // is baked in here, so the messenger must not append its own (`link_is_visible: false`).
+        // source link on the same line, so both links read as one `Shazam | Link` row. When captions
+        // are hidden, the messenger applies the separate link preference to the audio.
         let source_link = html_text_link(t!("download.link", locale = chat_cfg.locale().as_str()), &url);
         let caption = if song.url.as_deref().map(str::trim).is_some_and(|url| !url.is_empty()) {
             format!("{base_text} | {source_link}")
@@ -220,17 +212,18 @@ where
         };
 
         let params = Params::default();
+        let media_options = MediaOptions::default().with_caption_preference(input.own_chat_cfg);
         if let Err(err) = self
             .enqueue_download
             .execute(EnqueueCommandInput {
-                media_options: MediaOptions::default(),
+                media_options,
                 media_type: MediaType::Audio,
-                chat_id,
-                message_id: reply_to_message_id,
+                chat_id: input.chat_id,
+                message_id: input.reply_to_message_id,
                 url: &url,
                 params: &params,
                 chat_cfg,
-                link_is_visible: false,
+                link_is_visible: media_options.hide_caption && input.own_chat_cfg.is_some_and(|cfg| cfg.link_is_visible),
                 video_preferences: VideoPreferences::default(),
                 progress_message_id: Some(progress_message_id),
                 base_text: Some(&caption),

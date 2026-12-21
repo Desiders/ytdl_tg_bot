@@ -256,6 +256,7 @@ pub struct UploadVideoRequest<'a> {
 
 pub struct UploadAudioRequest<'a> {
     pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,

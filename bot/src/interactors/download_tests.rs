@@ -878,6 +878,7 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
     let options = MediaOptions {
         has_spoiler: true,
         start_timestamp: Some(12),
+        ..MediaOptions::default()
     };
     fixture.media_options = options;
     let progress = fixture.outcome.subscribe_progress();
@@ -1521,6 +1522,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
                 },
                 &mut media,
                 true,
+                false,
             ),
         )
         .await
@@ -1581,6 +1583,7 @@ async fn apply_post_caption(
                 link_label: job.link_is_visible.then_some("Link"),
             },
             &mut playlist(1),
+            false,
             false,
         )
         .await

@@ -7,7 +7,7 @@ use crate::{
         messenger::{EphemeralMessage, MenuMessage, MessengerPort},
     },
     value_objects::{
-        menu::{DeleteDomain, OpenScreen, Screen, SetLanguage, SetLinkVisibility},
+        menu::{DeleteDomain, MediaVisibility, OpenScreen, Screen, SetLanguage},
         ChatType,
     },
 };
@@ -239,16 +239,17 @@ where
 }
 
 #[instrument(skip_all)]
-pub async fn set_link_visibility<Messenger>(
+pub async fn set_media_visibility<Messenger, Data>(
     query: CallbackQuery,
-    data: SetLinkVisibility,
+    data: Data,
     Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
     Extension(exclude_domains): Extension<ChatConfigExcludeDomains>,
     fsm: menu::Fsm,
-    Inject(interactor): Inject<menu::SetMenuLinkVisibility<Messenger>>,
+    Inject(interactor): Inject<menu::SetMenuMediaVisibility<Messenger>>,
 ) -> HandlerResult
 where
     Messenger: MessengerPort,
+    Data: Into<MediaVisibility> + Send,
 {
     let Some(chat_cfg) = own_chat_cfg.as_ref() else {
         return Ok(EventReturn::Finish);
@@ -261,10 +262,10 @@ where
         return Ok(EventReturn::Finish);
     };
     interactor
-        .execute(menu::SetMenuLinkVisibilityInput {
+        .execute(menu::SetMenuMediaVisibilityInput {
             access,
             target,
-            link_is_visible: data.visible,
+            setting: data.into(),
             chat_cfg,
             exclude_domains: &exclude_domains,
             fsm: &fsm,

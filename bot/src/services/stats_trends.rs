@@ -12,7 +12,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 type TrendsError = Box<dyn Error + Send + Sync>;
 
 pub struct TrendsData {
-    pub today: Date,
     pub warmup_days: usize,
     pub days: Vec<TrendDay>,
 }
@@ -64,7 +63,6 @@ impl Trends {
             })
             .collect();
         Ok(TrendsData {
-            today,
             warmup_days: period.map_or(0, |_| usize::from(warmup_days)),
             days,
         })

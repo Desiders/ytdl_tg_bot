@@ -861,6 +861,7 @@ impl<Messenger> Random<Messenger> {
 }
 
 pub struct RandomInput<'a> {
+    pub media_options: MediaOptions,
     pub message_id: i64,
     pub chat_id: i64,
     pub params: &'a Params,
@@ -889,7 +890,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
-                        media_options: MediaOptions::default(),
+                        media_options: input.media_options,
                         outcome: &ExecutionOutcome::default(),
                         shared_caption: false,
                         chat_id: input.chat_id,

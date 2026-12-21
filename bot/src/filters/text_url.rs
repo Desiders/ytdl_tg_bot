@@ -87,6 +87,7 @@ fn select_link(text: &str, entities: &[MessageEntity], quote: Option<&TextQuote>
     let options = MediaOptions {
         has_spoiler,
         start_timestamp: start_timestamp(&url),
+        ..MediaOptions::default()
     };
     Some((url, options))
 }
@@ -255,7 +256,8 @@ mod tests {
                 second.to_owned(),
                 MediaOptions {
                     has_spoiler: true,
-                    start_timestamp: Some(125)
+                    start_timestamp: Some(125),
+                    ..MediaOptions::default()
                 }
             )
         );

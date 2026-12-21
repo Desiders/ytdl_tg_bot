@@ -18,6 +18,15 @@ use crate::{
 pub struct MediaOptions {
     pub has_spoiler: bool,
     pub start_timestamp: Option<i64>,
+    #[serde(default)]
+    pub hide_caption: bool,
+}
+
+impl MediaOptions {
+    pub fn with_caption_preference(mut self, chat_cfg: Option<&ChatConfig>) -> Self {
+        self.hide_caption = chat_cfg.is_some_and(|cfg| cfg.media_captions_hidden);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
