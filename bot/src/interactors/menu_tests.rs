@@ -1477,18 +1477,20 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
     assert!(events.lock().unwrap().last().unwrap().contains("expired"));
     assert_eq!(fixture.queue.stats().await.unwrap().waiting, 0);
 
-    // Hold the only connection so Browse reads the selection and waits for the
-    // catalog while Confirm clears the selection and shows the preparing notice.
-    let catalog_read_blocker = db.tx_manager.begin().await.unwrap();
-    let browse = tokio::task::unconstrained(interactor.execute(input(&browse_video)));
-    let confirm = tokio::task::unconstrained(interactor.execute(input(&confirm_audio)));
-    tokio::pin!(browse, confirm);
-    assert!(futures_util::poll!(&mut browse).is_pending());
-    assert!(futures_util::poll!(&mut confirm).is_pending());
-    catalog_read_blocker.rollback().await.unwrap();
-    let (browse, confirm) = tokio::join!(browse, confirm);
-    browse.unwrap();
-    confirm.unwrap();
+    {
+        // Hold the only connection so Browse reads the selection and waits for the
+        // catalog while Confirm clears the selection and shows the preparing notice.
+        let catalog_read_blocker = db.tx_manager.begin().await.unwrap();
+        let browse = tokio::task::unconstrained(interactor.execute(input(&browse_video)));
+        let confirm = tokio::task::unconstrained(interactor.execute(input(&confirm_audio)));
+        tokio::pin!(browse, confirm);
+        assert!(futures_util::poll!(&mut browse).is_pending());
+        assert!(futures_util::poll!(&mut confirm).is_pending());
+        catalog_read_blocker.rollback().await.unwrap();
+        let (browse, confirm) = tokio::join!(browse, confirm);
+        browse.unwrap();
+        confirm.unwrap();
+    }
     assert_eq!(
         events
             .lock()
