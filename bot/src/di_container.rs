@@ -677,7 +677,7 @@ mod tests {
             scope(App) [
                 provide(instance(BotConfig { token: "123:synthetic".into(), src_url: "https://example.test".into(), news_url: None })),
                 provide(instance(TimeoutsConfig::default())),
-                provide(instance(DeliveryStats::default())),
+                provide(|| Ok(DeliveryStats::default())),
             ],
             provide(App, move || {
                 let conn = conn.clone();
