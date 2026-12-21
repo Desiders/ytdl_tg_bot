@@ -5185,9 +5185,9 @@ checksum = "20f34339676cdcab560c9a82300c4c2581f68b9369aedf0fae86f2ff9565ff3e"
 
 [[package]]
 name = "telers"
-version = "1.0.0-beta.12"
+version = "1.0.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54c434c11d6c933c7a782a42347e11a2dd1871071e3e09d1d7cab664f3de1afb"
+checksum = "168bdb52c982cacd49b705c29624c13d61411c8fe97bfbbd2a438d6a1c38b5e6"
 dependencies = [
  "anyhow",
  "backoff",
@@ -5231,9 +5231,9 @@ dependencies = [
 
 [[package]]
 name = "telers-methods"
-version = "10.5.0"
+version = "10.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bfecaaec585697b76e50d088b34da9754d5cd3f1960b1cfc95878657f040fc3"
+checksum = "9d7894c95708fb5762025c000b3e6f1e130ea275210d26e543e810db0133c07e"
 dependencies = [
  "anyhow",
  "deser",
@@ -5247,9 +5247,9 @@ dependencies = [
 
 [[package]]
 name = "telers-types"
-version = "10.5.0"
+version = "10.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc4ffa7c628044332b618e9bd3278b4288773329642733d359d387999947dd34"
+checksum = "b6e26a08e624c9349ef1327dc55b1b24d5882b010615814edab0378cd74d4b1f"
 dependencies = [
  "bytes",
  "deser",
