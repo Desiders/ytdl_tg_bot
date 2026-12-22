@@ -23,7 +23,6 @@ use crate::{
             AnswerCallbackRequest, Button, ButtonAction, DeleteMessageRequest, EditMenuRequest, EphemeralMessage, Keyboard, MenuMessage,
             MessengerError, MessengerPort, SendMenuRequest, SendTextRequest, TextFormat,
         },
-        stats_trends::Trends,
     },
     utils::ErrorFormatter,
     value_objects::{
@@ -31,7 +30,6 @@ use crate::{
         menu::{
             DeleteDomain, DomainKey, MediaVisibility, MenuState, OpenScreen, Screen, SetCaptionVisibility, SetLanguage, SetLinkVisibility,
         },
-        ChatType,
     },
 };
 
@@ -74,7 +72,6 @@ pub struct OpenMenu<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     messenger: Arc<Messenger>,
     stats: Arc<stats::Stats<Messenger>>,
-    trends: Arc<Trends>,
     get_source_count: Arc<GetSourceCount>,
     access: Arc<MenuAccess<Messenger>>,
     message_cache: Arc<MenuMessageCache>,
@@ -82,13 +79,11 @@ pub struct OpenMenu<Messenger> {
 
 impl<Messenger> OpenMenu<Messenger> {
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub const fn new(
         cfg: Arc<Config>,
         error_formatter: Arc<ErrorFormatter>,
         messenger: Arc<Messenger>,
         stats: Arc<stats::Stats<Messenger>>,
-        trends: Arc<Trends>,
         get_source_count: Arc<GetSourceCount>,
         access: Arc<MenuAccess<Messenger>>,
         message_cache: Arc<MenuMessageCache>,
@@ -98,7 +93,6 @@ impl<Messenger> OpenMenu<Messenger> {
             error_formatter,
             messenger,
             stats,
-            trends,
             get_source_count,
             access,
             message_cache,
@@ -168,10 +162,7 @@ where
             self.answer(callback_id, input.notice.as_ref()).await;
         }
         let domains = &input.exclude_domains.0;
-        let screen = match input.screen {
-            Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
-            screen => existing_screen(screen, domains),
-        };
+        let mut screen = existing_screen(input.screen, domains);
         if let Err(err) = track_input(screen, input.fsm).await {
             error!(%err, "Menu state error");
         }
@@ -199,9 +190,18 @@ where
         }
 
         let locale = input.chat_cfg.locale();
-        if input.access.chat_type == ChatType::Private && matches!(screen, Screen::Stats | Screen::TrendPeriod { .. }) {
-            self.show_stats(screen, input.target, locale).await;
-            return Ok(());
+        if matches!(screen, Screen::Stats | Screen::TrendPeriod { .. }) {
+            match self.show_stats(screen, &input.target, locale).await {
+                Ok(()) => return Ok(()),
+                Err(MessengerError::RichMessageRejected(err)) => {
+                    warn!(%err, "Show statistics chart rejected");
+                    screen = Screen::Stats;
+                }
+                Err(err) => {
+                    error!(err = %self.error_formatter.format(&err), "Show statistics menu failed");
+                    return Ok(());
+                }
+            }
         }
         let page = Page {
             locale,
@@ -214,7 +214,7 @@ where
             news_url: self.cfg.bot.news_url.as_deref(),
             username: self.username(screen).await,
             stats: self.stats_text(screen, locale).await,
-            source_count: self.source_count(screen, input.access.chat_type).await,
+            source_count: self.source_count(screen).await,
         };
         let mut view = render(screen, &page);
 
@@ -230,7 +230,7 @@ where
                     command_message_id.filter(|_| screen == Screen::Main),
                     view,
                     input.notice,
-                    locale,
+                    &page,
                 )
                 .await;
             }
@@ -252,7 +252,7 @@ where
         command_message_id: Option<i64>,
         view: View,
         notice: Option<Notice>,
-        locale: Locale,
+        page: &Page<'_>,
     ) {
         // A new message has no callback answer to carry the notice, so the notice heads the text.
         let text = with_notice(notice, view.text);
@@ -268,11 +268,11 @@ where
         {
             match err {
                 MessengerError::AdministratorRequired(_) if ephemeral.is_some() => {
-                    let locale = locale.as_str();
+                    let locale = page.locale.as_str();
                     let admin_notice = t!("menu.bot_admin_required", locale = locale);
                     let text = if command_message_id.is_some() {
-                        let help = start_intro(&t!("menu.group_start_help", locale = locale), locale, true, None);
-                        format!("{help}\n\n{admin_notice}")
+                        let intro = start_intro(locale, page.source_count);
+                        format!("{intro}\n\n{admin_notice}")
                     } else {
                         admin_notice.into_owned()
                     };
@@ -367,8 +367,8 @@ where
         }
     }
 
-    async fn source_count(&self, screen: Screen, chat_type: ChatType) -> Option<usize> {
-        if screen != Screen::Main || chat_type != ChatType::Private {
+    async fn source_count(&self, screen: Screen) -> Option<usize> {
+        if screen != Screen::Main {
             return None;
         }
         match tokio::time::timeout(SOURCE_COUNT_TIMEOUT, self.get_source_count.execute()).await {
@@ -868,18 +868,15 @@ struct View {
 
 fn main_menu_text(page: &Page<'_>) -> String {
     let locale = page.locale.as_str();
-    let intro = t!("menu.main", locale = locale);
     let choose = t!("menu.choose_section", locale = locale);
-    let intro = start_intro(&intro, locale, !page.is_group, page.source_count);
+    let intro = start_intro(locale, page.source_count);
     format!("{intro}\n\n{choose}")
 }
 
-fn start_intro(intro: &str, locale: &str, show_music_recognition: bool, source_count: Option<usize>) -> String {
-    let mut text = intro.to_owned();
-    if show_music_recognition {
-        text.push(' ');
-        text.push_str(&t!("menu.music_recognition", locale = locale));
-    }
+fn start_intro(locale: &str, source_count: Option<usize>) -> String {
+    let intro = t!("menu.main", locale = locale);
+    let music = t!("menu.music_recognition", locale = locale);
+    let mut text = format!("{intro} {music}");
     if let Some(count) = source_count {
         text.push_str("\n\n");
         text.push_str(&t!("menu.successful_sources", locale = locale, count = count));

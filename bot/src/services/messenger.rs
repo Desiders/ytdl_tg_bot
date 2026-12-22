@@ -22,6 +22,8 @@ pub enum MessengerError {
     EditTargetUnavailable(Box<str>),
     #[error("Messenger error: {0}")]
     MediaUrlFetchFailed(Box<str>),
+    #[error("Messenger error: {0}")]
+    RichMessageRejected(Box<str>),
     #[error("Telegram requested a wait of {0} seconds")]
     RetryAfter(u64),
     #[error("Sent {sent} of {total} media items: {failures:?}")]

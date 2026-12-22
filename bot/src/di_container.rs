@@ -323,8 +323,9 @@ registry! {
             Inject(messenger): Inject<Messenger>,
             Inject(get_media_stats),
             Inject(get_node_stats),
-            Inject(queue)| async move {
-                Ok(stats::Stats::new(error_formatter, messenger, get_media_stats, get_node_stats, queue))
+            Inject(queue),
+            Inject(trends)| async move {
+                Ok(stats::Stats::new(error_formatter, messenger, get_media_stats, get_node_stats, queue, trends))
             }
         ),
         provide(|
@@ -357,11 +358,10 @@ registry! {
             Inject(error_formatter),
             Inject(messenger): Inject<Messenger>,
             Inject(stats),
-            Inject(trends),
             Inject(get_source_count),
             Inject(access),
             Inject(menu_message_cache)| async move {
-                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, trends, get_source_count, access, menu_message_cache))
+                Ok(menu::OpenMenu::new(cfg, error_formatter, messenger, stats, get_source_count, access, menu_message_cache))
             }
         ),
         provide(|

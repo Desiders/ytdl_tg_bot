@@ -20,7 +20,7 @@ use super::{
         AddMenuDomain, AddMenuDomainInput, Fsm, MenuTarget, OpenMenu, OpenMenuInput, RemoveMenuDomain, RemoveMenuDomainInput,
         SetMenuLanguage, SetMenuLanguageInput, SetMenuMediaVisibility, SetMenuMediaVisibilityInput,
     },
-    stats::Stats,
+    stats::{Stats, StatsInput},
     test_support, Interactor,
 };
 use crate::{
@@ -274,6 +274,7 @@ struct Fixture {
     menu_send_error: Arc<Mutex<Option<MessengerError>>>,
     tx_manager: Arc<Box<dyn TxManager>>,
     formatter: Arc<ErrorFormatter>,
+    stats: Arc<Stats<RecordingMessenger>>,
     open_menu: Arc<OpenMenu<RecordingMessenger>>,
     access: Arc<MenuAccess<RecordingMessenger>>,
     message_cache: Arc<MenuMessageCache>,
@@ -329,23 +330,24 @@ impl Fixture {
         let formatter = Arc::new(ErrorFormatter::new("test"));
         let messenger = Arc::new(RecordingMessenger(events.clone(), menu_send_error.clone()));
         let access = Arc::new(MenuAccess::new(messenger.clone(), formatter.clone()));
-        let stats = Stats::new(
+        let stats = Arc::new(Stats::new(
             formatter.clone(),
             messenger.clone(),
             Arc::new(downloaded_media::GetStats::new(tx_manager.clone())),
             Arc::new(node_router::GetStats::new(test_support::router(1))),
             redis.queue.clone(),
-        );
+            Arc::new(Trends::new(tx_manager.clone())),
+        ));
 
         Self {
             events,
             menu_send_error,
+            stats: stats.clone(),
             open_menu: Arc::new(OpenMenu::new(
                 Arc::new(test_support::config()),
                 formatter.clone(),
                 messenger,
-                Arc::new(stats),
-                Arc::new(Trends::new(tx_manager.clone())),
+                stats,
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
@@ -517,6 +519,67 @@ async fn private_statistics_place_the_buttons_below_the_chart() {
     let back = t!("menu.btn_back", locale = "en");
     let actions = format!("[{refresh} open:trend.60] [{back} open:main]");
     assert_eq!(buttons.lines().last(), Some(actions.as_str()));
+}
+
+#[tokio::test]
+async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
+    const GROUP_ID: i64 = -2;
+    let fixture = Fixture::new(&[]).await;
+    let Saved { config, exclude_domains } = fixture.chat().await;
+    for (screen, period) in [(Screen::Stats, 30), (Screen::TrendPeriod { days: Some(60) }, 60)] {
+        fixture
+            .open_menu
+            .as_ref()
+            .execute(OpenMenuInput {
+                access: access_input(GROUP_ID, Some(CALLBACK_ID)),
+                target: MenuTarget::Edit {
+                    message: MenuMessage::EphemeralMessage {
+                        chat_id: GROUP_ID,
+                        receiver_user_id: CHAT_ID,
+                        ephemeral_message_id: 2,
+                    },
+                    callback_id: Some(CALLBACK_ID),
+                },
+                screen,
+                notice: None,
+                chat_cfg: &config,
+                exclude_domains: &exclude_domains,
+                fsm: &fixture.fsm,
+            })
+            .await
+            .unwrap();
+        let events = std::mem::take(&mut *fixture.events.lock().unwrap());
+        assert_eq!(&events[..2], ["answer None", "ephemeral edit -2:1:2"]);
+        assert!(events[2].starts_with("edit rich Statistics"));
+        let (_, buttons) = events[2].split_once("\n[chart photo]\n").unwrap();
+        assert!(buttons.contains(&format!("✓ {period} days")));
+        let refresh = t!("menu.btn_refresh", locale = "en");
+        assert!(buttons.contains(&format!("[{refresh} open:trend.{period}]")));
+    }
+
+    let public_stats = || {
+        fixture.stats.as_ref().execute(StatsInput {
+            chat_id: GROUP_ID,
+            is_group: true,
+            reply_to_message_id: Some(7),
+            chat_cfg: Some(&config),
+        })
+    };
+    public_stats().await.unwrap();
+    let events = std::mem::take(&mut *fixture.events.lock().unwrap());
+    assert_eq!(events.len(), 1);
+    assert!(events[0].starts_with("send rich Statistics"));
+    assert!(events[0].ends_with("\n[chart photo]"));
+
+    *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::RichMessageRejected("Synthetic media rejection".into()));
+    public_stats().await.unwrap();
+    let events = std::mem::take(&mut *fixture.events.lock().unwrap());
+    assert!(events[1].starts_with("notice -2 <b>Statistics</b>"));
+    assert_eq!(events[2], "reply 7");
+
+    *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic transport error"));
+    public_stats().await.unwrap();
+    assert_eq!(fixture.events().len(), 1);
 }
 
 #[tokio::test]
@@ -1068,21 +1131,23 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
         assert_eq!(events.len(), 2 + usize::from(should_delete) + notice_events, "{events:?}");
         assert_eq!(events[0], "ephemeral send -2:1:None");
         assert!(events[1].starts_with("send "));
-        let sources = t!("menu.successful_sources", locale = locale.as_str(), count = 1);
-        assert!(!events[1].contains(sources.as_ref()));
+        let locale = locale.as_str();
+        let sources = t!("menu.successful_sources", locale = locale, count = 1);
+        let intro = t!("menu.main", locale = locale);
+        let music = t!("menu.music_recognition", locale = locale);
+        let greeting = format!("{intro} {music}\n\n{sources}");
         if screen == Screen::Main {
-            let intro = t!("menu.main", locale = locale.as_str());
-            let choose = t!("menu.choose_section", locale = locale.as_str());
-            assert!(events[1].starts_with(&format!("send {intro}\n\n{choose}")));
+            let choose = t!("menu.choose_section", locale = locale);
+            assert!(events[1].starts_with(&format!("send {greeting}\n\n{choose}")));
+        } else {
+            assert!(!events[1].contains(sources.as_ref()));
         }
         if should_delete {
             assert_eq!(events[2], "delete -2:7");
         } else if should_notify {
-            let admin_notice = t!("menu.bot_admin_required", locale = locale.as_str());
+            let admin_notice = t!("menu.bot_admin_required", locale = locale);
             if screen == Screen::Main {
-                let help = t!("menu.group_start_help", locale = locale.as_str());
-                let music = t!("menu.music_recognition", locale = locale.as_str());
-                assert_eq!(events[2], format!("notice -2 {help} {music}\n\n{admin_notice}"));
+                assert_eq!(events[2], format!("notice -2 {greeting}\n\n{admin_notice}"));
                 assert_eq!(events[3], "reply 7");
             } else {
                 assert_eq!(events[2], format!("notice -2 {admin_notice}"));

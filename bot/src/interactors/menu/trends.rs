@@ -1,18 +1,14 @@
 use rust_i18n::t;
-use tracing::error;
 
 use super::{open, MenuTarget, OpenMenu};
 use crate::{
     locale::Locale,
-    services::{
-        messenger::{ButtonStyle, EditRichMenuRequest, MessengerPort, RichBlock, SendRichMenuRequest},
-        stats_trends::chart,
-    },
+    services::messenger::{ButtonStyle, EditRichMenuRequest, MessengerError, MessengerPort, RichBlock, SendRichMenuRequest},
     value_objects::menu::{Screen, TREND_PERIODS},
 };
 
 impl<Messenger: MessengerPort> OpenMenu<Messenger> {
-    pub(super) async fn show_stats(&self, screen: Screen, target: MenuTarget<'_>, language: Locale) {
+    pub(super) async fn show_stats(&self, screen: Screen, target: &MenuTarget<'_>, language: Locale) -> Result<(), MessengerError> {
         let chat_id = target.chat_id();
         let locale = language.as_str();
         let days = match screen {
@@ -36,24 +32,13 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
                 (open(text, Screen::TrendPeriod { days: period }), style)
             })
             .collect();
-        let render_chart = async {
-            let data = self.trends.load(days).await?;
-            tokio::task::spawn_blocking(move || chart::render(&data, language)).await?
-        };
-        let (mut blocks, chart) = tokio::join!(self.stats.rich_blocks(locale), render_chart);
-        match chart {
-            Ok(chart) => blocks.push(RichBlock::Photo(chart)),
-            Err(err) => {
-                error!(%err, "Build trends chart failed");
-                blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
-            }
-        }
+        let mut blocks = self.stats.rich_blocks(language, days).await;
         blocks.push(RichBlock::StyledButtons(periods));
         blocks.push(RichBlock::Buttons(vec![
             open(t!("menu.btn_refresh", locale = locale).into_owned(), Screen::TrendPeriod { days }),
             open(t!("menu.btn_back", locale = locale).into_owned(), Screen::Main),
         ]));
-        let result = match target {
+        match *target {
             MenuTarget::Send { ephemeral, .. } => self
                 .messenger
                 .send_rich_menu(SendRichMenuRequest {
@@ -74,9 +59,6 @@ impl<Messenger: MessengerPort> OpenMenu<Messenger> {
                     })
                     .await
             }
-        };
-        if let Err(err) = result {
-            error!(err = %self.error_formatter.format(&err), "Show statistics menu failed");
         }
     }
 }
