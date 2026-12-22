@@ -89,7 +89,6 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
                 .or(url_contains_token(search, Id))
                 .or(url_contains_token(search, DisplayId))
                 .and(Id.not_like(format!("{}%", Media::SCOPED_CACHE_ID_PREFIX)))
-                .and(Id.not_like("generic:%"))
         };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
