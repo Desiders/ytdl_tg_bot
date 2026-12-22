@@ -44,11 +44,8 @@ pub(super) fn draw(drawing: &DrawingArea<SVGBackend<'_>, Shift>, locale: Locale)
     )?;
     drawing.draw_text(&heading, &(font, 26).into_font().color(&DETAIL).pos(position), (mirror(22), 90))?;
     let column = width / 3;
-    for (row, entries) in CHAT_SERIES.chunks(3).enumerate() {
-        let y = 124 + i32::try_from(row)? * 33;
-        for (x, &(_, color, key)) in [0, column, 2 * column].into_iter().zip(entries) {
-            draw_key(&t!(key, locale = locale), x, y, 23, color)?;
-        }
+    for (x, (_, color, key)) in [0, column, 2 * column].into_iter().zip(CHAT_SERIES) {
+        draw_key(&t!(key, locale = locale), x, 124, 23, color)?;
     }
     Ok(())
 }

@@ -28,15 +28,13 @@ mod legend;
 
 type ChartError = Box<dyn Error + Send + Sync>;
 
-const SIZE: (u32, u32) = (800, 525);
+const SIZE: (u32, u32) = (800, 492);
 const FONT: &str = headless_fonts::SANS;
 const DOWNLOADS: RGBColor = RGBColor(22, 100, 171);
-const CHAT_SERIES: [(Option<ChatType>, RGBColor, &str); 5] = [
-    (Some(ChatType::Private), RGBColor(121, 78, 162), "stats.chat_type_private"),
-    (Some(ChatType::Group), RGBColor(166, 84, 24), "stats.chat_type_group"),
-    (Some(ChatType::Supergroup), RGBColor(8, 115, 93), "stats.chat_type_supergroup"),
-    (Some(ChatType::Channel), RGBColor(182, 59, 98), "stats.chat_type_channel"),
-    (None, RGBColor(91, 104, 119), "stats.chat_type_unknown"),
+const CHAT_SERIES: [(ChatType, RGBColor, &str); 3] = [
+    (ChatType::Private, RGBColor(121, 78, 162), "stats.chat_type_private"),
+    (ChatType::Group, RGBColor(166, 84, 24), "stats.chat_type_group"),
+    (ChatType::Supergroup, RGBColor(8, 115, 93), "stats.chat_type_supergroup"),
 ];
 const GRID: RGBColor = RGBColor(225, 233, 241);
 
@@ -54,7 +52,7 @@ pub fn render(data: &TrendsData, locale: Locale) -> Result<Bytes, ChartError> {
         legend::draw(&drawing, locale)?;
         let mut chart = ChartBuilder::on(&drawing)
             .margin(20)
-            .margin_top(190)
+            .margin_top(157)
             .set_label_area_size(LabelAreaPosition::Left, 83)
             .set_label_area_size(LabelAreaPosition::Right, 83)
             .set_label_area_size(LabelAreaPosition::Bottom, 42)
@@ -165,7 +163,7 @@ mod tests {
                         date: today + Duration::days(offset),
                         downloads: if offset >= -8 { 100 + offset } else { 0 },
                         new_chats: if offset == -i64::from(period) - 1 {
-                            ChatCounts([7, 14, 21, 28, 35])
+                            ChatCounts([7, 14, 21])
                         } else {
                             ChatCounts::default()
                         },
@@ -180,7 +178,7 @@ mod tests {
             assert!(points[first_download - 1].downloads.abs() < f64::EPSILON);
             assert!((points[first_download].downloads - 92.0 / 7.0).abs() < f64::EPSILON);
             assert!((points[first_download + 7].downloads - 96.0).abs() < f64::EPSILON);
-            for (actual, expected) in points[0].new_chats.into_iter().zip([1.0, 2.0, 3.0, 4.0, 5.0]) {
+            for (actual, expected) in points[0].new_chats.into_iter().zip([1.0, 2.0, 3.0]) {
                 assert!((actual - expected).abs() < f64::EPSILON);
             }
             assert!(points[6].new_chats.iter().all(|count| count.abs() < f64::EPSILON));
@@ -198,7 +196,7 @@ mod tests {
                 .map(|offset| TrendDay {
                     date: start + Duration::days(offset),
                     downloads: offset * 2,
-                    new_chats: ChatCounts([offset * 2, 0, 0, 0, 0]),
+                    new_chats: ChatCounts([offset * 2, 0, 0]),
                 })
                 .collect(),
         };

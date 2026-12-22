@@ -23,21 +23,20 @@ pub struct TrendDay {
 }
 
 #[derive(Default)]
-pub struct ChatCounts([i64; 5]);
+pub struct ChatCounts([i64; 3]);
 
 impl ChatCounts {
-    fn index(kind: Option<ChatType>) -> usize {
+    fn index(kind: ChatType) -> Option<usize> {
         match kind {
-            Some(ChatType::Private) => 0,
-            Some(ChatType::Group) => 1,
-            Some(ChatType::Supergroup) => 2,
-            Some(ChatType::Channel) => 3,
-            None => 4,
+            ChatType::Private => Some(0),
+            ChatType::Group => Some(1),
+            ChatType::Supergroup => Some(2),
+            ChatType::Channel => None,
         }
     }
 
-    fn get(&self, kind: Option<ChatType>) -> i64 {
-        self.0[Self::index(kind)]
+    fn get(&self, kind: ChatType) -> i64 {
+        Self::index(kind).map_or(0, |index| self.0[index])
     }
 }
 
@@ -75,7 +74,9 @@ impl Trends {
                 let date = chart_start + DateDuration::days(offset);
                 let mut new_chats = ChatCounts::default();
                 while let Some(row) = chat_days.next_if(|row| row.day == date) {
-                    new_chats.0[ChatCounts::index(row.kind)] = row.count;
+                    if let Some(index) = ChatCounts::index(row.kind) {
+                        new_chats.0[index] = row.count;
+                    }
                 }
                 let downloads = downloads.get(&date).copied().unwrap_or_default();
                 TrendDay {

@@ -68,6 +68,7 @@ impl<Conn: ConnectionTrait> ChatReader for SeaOrmChatReader<'_, Conn> {
 
     async fn count_new_chats_by_day(&self, start: Option<Date>, today: Date) -> Result<Vec<DailyChatCount>, ErrorKind<Infallible>> {
         use chats::Column::{ChatType, CreatedAt, TgId};
+        use sea_orm_active_enums::ChatType::{Group, Private, Supergroup};
 
         let utc_date = Func::cust(Alias::new("timezone"))
             .arg("UTC")
@@ -79,6 +80,7 @@ impl<Conn: ConnectionTrait> ChatReader for SeaOrmChatReader<'_, Conn> {
             .expr_as(utc_date, "day")
             .column(ChatType)
             .expr_as(TgId.count(), "count")
+            .filter(ChatType.is_in([Private, Group, Supergroup]))
             .filter(CreatedAt.lt(today.midnight().assume_utc()))
             .group_by(day.clone())
             .group_by(ChatType)
@@ -87,14 +89,14 @@ impl<Conn: ConnectionTrait> ChatReader for SeaOrmChatReader<'_, Conn> {
             query = query.filter(CreatedAt.gte(start.midnight().assume_utc()));
         }
         let rows = query
-            .into_tuple::<(Date, Option<sea_orm_active_enums::ChatType>, i64)>()
+            .into_tuple::<(Date, sea_orm_active_enums::ChatType, i64)>()
             .all(self.conn)
             .await?;
         Ok(rows
             .into_iter()
             .map(|(day, kind, count)| DailyChatCount {
                 day,
-                kind: kind.map(Into::into),
+                kind: kind.into(),
                 count,
             })
             .collect())
@@ -151,18 +153,12 @@ mod tests {
         let reader = SeaOrmChatReader::new(&conn);
         let rows = reader.count_new_chats_by_day(Some(start), today).await.unwrap();
         assert!(rows.iter().all(|row| row.day == start));
-        assert_eq!(rows.len(), 5);
-        for (kind, count) in [
-            (Some(ChatType::Private), 2),
-            (Some(ChatType::Group), 1),
-            (Some(ChatType::Supergroup), 1),
-            (Some(ChatType::Channel), 1),
-            (None, 1),
-        ] {
+        assert_eq!(rows.len(), 3);
+        for (kind, count) in [(ChatType::Private, 2), (ChatType::Group, 1), (ChatType::Supergroup, 1)] {
             assert!(rows.iter().any(|row| row.kind == kind && row.count == count));
         }
         let all_time = reader.count_new_chats_by_day(None, today).await.unwrap();
-        assert_eq!(all_time.len(), 6);
+        assert_eq!(all_time.len(), 4);
         assert_eq!(all_time[0].day, start - Duration::days(1));
     }
 }
