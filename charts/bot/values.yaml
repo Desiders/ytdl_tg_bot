@@ -1,7 +1,7 @@
 bot:
   image:
     repository: ghcr.io/desiders/ytdl_tg_bot
-    tag: "5.14.0"
+    tag: "5.15.0"
     pullPolicy: Always
 
 postgres:
@@ -81,7 +81,7 @@ migration:
   command: up
   image:
     repository: ghcr.io/desiders/ytdl_tg_bot.migration
-    tag: "1.9.0"
+    tag: "1.10.0"
     pullPolicy: IfNotPresent
   backoffLimit: 0
   ttlSecondsAfterFinished: 600
