@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "bot"
-version = "5.15.1"
+version = "5.15.2"
 dependencies = [
  "async-trait",
  "backoff",
