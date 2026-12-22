@@ -155,7 +155,7 @@ pub enum RichBlock {
     Heading(String),
     Paragraph(String),
     ExpandableBlockquote(String),
-    Photo(bytes::Bytes),
+    PhotoSlideshow(Vec<bytes::Bytes>),
     Choice { button: Button, selected: bool, is_best: bool },
     Buttons(Vec<Button>),
     StyledButtons(Vec<(Button, ButtonStyle)>),

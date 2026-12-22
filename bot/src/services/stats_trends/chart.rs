@@ -9,7 +9,8 @@ use plotters::{
     backend::SVGBackend,
     chart::{ChartBuilder, LabelAreaPosition},
     coord::combinators::BindKeyPoints as _,
-    drawing::IntoDrawingArea as _,
+    coord::Shift,
+    drawing::{DrawingArea, IntoDrawingArea as _},
     series::LineSeries,
     style::{Color as _, IntoFont as _, RGBColor, TRANSPARENT, WHITE},
 };
@@ -20,17 +21,28 @@ use resvg::{
         FontdbResolver, Options, Resolvers, Tree,
     },
 };
+use rust_i18n::t;
 
 use super::{TrendDay, TrendsData, AVERAGE_DAYS};
-use crate::{locale::Locale, value_objects::ChatType};
+use crate::{
+    locale::Locale,
+    value_objects::{ChatType, MediaType},
+};
 
+mod domains;
 mod legend;
 
 type ChartError = Box<dyn Error + Send + Sync>;
 
-const SIZE: (u32, u32) = (800, 492);
+const SIZE: (u32, u32) = (800, 459);
 const FONT: &str = headless_fonts::SANS;
 const DOWNLOADS: RGBColor = RGBColor(22, 100, 171);
+const DOWNLOAD_SERIES: [(Option<MediaType>, RGBColor, &str); 4] = [
+    (None, DOWNLOADS, "stats.trends_total"),
+    (Some(MediaType::Video), RGBColor(8, 115, 93), "format.video"),
+    (Some(MediaType::Audio), RGBColor(121, 78, 162), "format.audio"),
+    (Some(MediaType::Photo), RGBColor(166, 84, 24), "stats.trends_photo"),
+];
 const CHAT_SERIES: [(ChatType, RGBColor, &str); 3] = [
     (ChatType::Private, RGBColor(121, 78, 162), "stats.chat_type_private"),
     (ChatType::Group, RGBColor(166, 84, 24), "stats.chat_type_group"),
@@ -38,55 +50,84 @@ const CHAT_SERIES: [(ChatType, RGBColor, &str); 3] = [
 ];
 const GRID: RGBColor = RGBColor(225, 233, 241);
 
-pub fn render(data: &TrendsData, locale: Locale) -> Result<Bytes, ChartError> {
+pub fn render(data: &TrendsData, locale: Locale) -> Result<[Bytes; 3], ChartError> {
     let (visible, points) = series(data).ok_or_else(|| io::Error::other("Incomplete trends data"))?;
+    let downloads = render_lines(
+        visible,
+        &points,
+        |point| &point.downloads,
+        DOWNLOAD_SERIES.map(|(_, color, key)| (color, key)),
+        "stats.trends_downloads_line",
+        locale,
+    )?;
+    let chats = render_lines(
+        visible,
+        &points,
+        |point| &point.new_chats,
+        CHAT_SERIES.map(|(_, color, key)| (color, key)),
+        "stats.trends_chats_line",
+        locale,
+    )?;
+    let dates = format!("{} – {} UTC", visible[0].date, visible[visible.len() - 1].date);
+    let domains = render_png(|drawing| domains::draw(drawing, &data.top_domains, &dates, locale))?;
+    Ok([downloads, chats, domains])
+}
+
+fn render_lines<const N: usize>(
+    visible: &[TrendDay],
+    points: &[TrendPoint],
+    values: impl Fn(&TrendPoint) -> &[f64; N],
+    keys: [(RGBColor, &str); N],
+    title: &str,
+    locale: Locale,
+) -> Result<Bytes, ChartError> {
     let last = i32::try_from(visible.len() - 1)?;
     let intervals = last.min(3);
     let date_ticks = (0..=intervals).map(|tick| tick * last / intervals).collect();
-    let left_max = points.iter().map(|point| point.downloads).fold(5.0_f64, f64::max) * 1.1;
-    let right_max = points.iter().flat_map(|point| point.new_chats).fold(1.0_f64, f64::max) * 1.1;
-    let mut svg = String::new();
-    {
-        let drawing = SVGBackend::with_string(&mut svg, SIZE).into_drawing_area();
-        drawing.fill(&WHITE)?;
-        legend::draw(&drawing, locale)?;
-        let mut chart = ChartBuilder::on(&drawing)
+    let peak = points
+        .iter()
+        .flat_map(|point| values(point).iter().copied())
+        .fold(1.0_f64, f64::max)
+        * 1.1;
+    render_png(|drawing| {
+        let average = t!("stats.trends_average", locale = locale.as_str());
+        legend::draw(drawing, locale, title, &average, &keys)?;
+        let mut chart = ChartBuilder::on(drawing)
             .margin(20)
-            .margin_top(157)
+            .margin_top(124)
+            .margin_right(103)
             .set_label_area_size(LabelAreaPosition::Left, 83)
-            .set_label_area_size(LabelAreaPosition::Right, 83)
             .set_label_area_size(LabelAreaPosition::Bottom, 42)
-            .build_cartesian_2d((0..last).with_key_points(date_ticks), 0.0..left_max)?
-            .set_secondary_coord(0..last, 0.0..right_max);
+            .build_cartesian_2d((0..last).with_key_points(date_ticks), 0.0..peak)?;
         chart
             .configure_mesh()
             .disable_x_mesh()
             .light_line_style(TRANSPARENT)
             .bold_line_style(GRID)
             .label_style((FONT, 30).into_font())
-            .y_label_style((FONT, 30).into_font().color(&DOWNLOADS))
             .y_labels(5)
             .x_label_formatter(&|x| visible[usize::try_from(*x).unwrap_or_default()].date.to_string())
             .y_label_formatter(&|n| format!("{n:.1}"))
             .draw()?;
-        chart
-            .configure_secondary_axes()
-            .y_labels(5)
-            .label_style((FONT, 30).into_font())
-            .y_label_formatter(&|n| format!("{n:.1}"))
-            .draw()?;
-        for (index, (_, color, _)) in CHAT_SERIES.iter().enumerate() {
-            if points.iter().any(|point| point.new_chats[index] > 0.0) {
-                chart.draw_secondary_series(LineSeries::new(
-                    (0..).zip(points.iter().map(|point| point.new_chats[index])),
+        // Keep the first legend series visible when multiple lines overlap.
+        for (index, (color, _)) in keys.into_iter().enumerate().rev() {
+            if points.iter().any(|point| values(point)[index] > 0.0) {
+                chart.draw_series(LineSeries::new(
+                    (0..).zip(points.iter().map(|point| values(point)[index])),
                     color.stroke_width(3),
                 ))?;
             }
         }
-        chart.draw_series(LineSeries::new(
-            (0..).zip(points.iter().map(|point| point.downloads)),
-            DOWNLOADS.stroke_width(3),
-        ))?;
+        Ok(())
+    })
+}
+
+fn render_png(draw: impl FnOnce(&DrawingArea<SVGBackend<'_>, Shift>) -> Result<(), ChartError>) -> Result<Bytes, ChartError> {
+    let mut svg = String::new();
+    {
+        let drawing = SVGBackend::with_string(&mut svg, SIZE).into_drawing_area();
+        drawing.fill(&WHITE)?;
+        draw(&drawing)?;
         drawing.present()?;
     }
     let tree = parse_svg(&svg)?;
@@ -120,7 +161,7 @@ fn parse_svg(svg: &str) -> Result<Tree, resvg::usvg::Error> {
 }
 
 struct TrendPoint {
-    downloads: f64,
+    downloads: [f64; DOWNLOAD_SERIES.len()],
     new_chats: [f64; CHAT_SERIES.len()],
 }
 
@@ -132,7 +173,11 @@ fn series(data: &TrendsData) -> Option<(&[TrendDay], Vec<TrendPoint>)> {
         let end = index + 1;
         let window = &data.days[end.saturating_sub(average)..end];
         TrendPoint {
-            downloads: average_count(window, |day| day.downloads),
+            downloads: DOWNLOAD_SERIES.map(|(kind, _, _)| {
+                average_count(window, |day| {
+                    kind.map_or_else(|| day.downloads.total(), |kind| day.downloads.get(kind))
+                })
+            }),
             new_chats: CHAT_SERIES.map(|(kind, _, _)| average_count(window, |day| day.new_chats.get(kind))),
         }
     });
@@ -148,8 +193,21 @@ fn average_count(window: &[TrendDay], count_for: impl Fn(&TrendDay) -> i64) -> f
 #[cfg(test)]
 mod tests {
     use super::{render, series, TrendDay, TrendsData, AVERAGE_DAYS};
-    use crate::{locale::Locale, services::stats_trends::ChatCounts};
+    use crate::{
+        entities::{DownloadedMediaByDomainCount, MediaCountsByType},
+        locale::Locale,
+        services::stats_trends::ChatCounts,
+        value_objects::MediaType,
+    };
     use time::{Duration, OffsetDateTime};
+
+    fn downloads(video: i64, audio: i64, photo: i64) -> MediaCountsByType {
+        let mut counts = MediaCountsByType::default();
+        counts.set(MediaType::Video, video);
+        counts.set(MediaType::Audio, audio);
+        counts.set(MediaType::Photo, photo);
+        counts
+    }
 
     #[test]
     fn ranges_average_new_chats_with_warmup_and_zero_days() {
@@ -158,10 +216,15 @@ mod tests {
             let history_days = i64::from(period) + i64::from(AVERAGE_DAYS) - 1;
             let data = TrendsData {
                 warmup_days: usize::from(AVERAGE_DAYS - 1),
+                top_domains: Vec::new(),
                 days: (-history_days..0)
                     .map(|offset| TrendDay {
                         date: today + Duration::days(offset),
-                        downloads: if offset >= -8 { 100 + offset } else { 0 },
+                        downloads: if offset == -i64::from(period) - 1 {
+                            downloads(7, 14, 21)
+                        } else {
+                            downloads(if offset >= -8 { 100 + offset } else { 0 }, 0, 0)
+                        },
                         new_chats: if offset == -i64::from(period) - 1 {
                             ChatCounts([7, 14, 21])
                         } else {
@@ -175,15 +238,19 @@ mod tests {
             assert_eq!(days[0].date, today - Duration::days(i64::from(period)));
             assert_eq!(points.len(), usize::from(period));
             let first_download = usize::from(period) - 8;
-            assert!(points[first_download - 1].downloads.abs() < f64::EPSILON);
-            assert!((points[first_download].downloads - 92.0 / 7.0).abs() < f64::EPSILON);
-            assert!((points[first_download + 7].downloads - 96.0).abs() < f64::EPSILON);
+            for (actual, expected) in points[0].downloads.into_iter().zip([6.0, 1.0, 2.0, 3.0]) {
+                assert!((actual - expected).abs() < f64::EPSILON);
+            }
+            assert!(points[first_download - 1].downloads[0].abs() < f64::EPSILON);
+            assert!((points[first_download].downloads[0] - 92.0 / 7.0).abs() < f64::EPSILON);
+            assert!((points[first_download + 7].downloads[0] - 96.0).abs() < f64::EPSILON);
             for (actual, expected) in points[0].new_chats.into_iter().zip([1.0, 2.0, 3.0]) {
                 assert!((actual - expected).abs() < f64::EPSILON);
             }
             assert!(points[6].new_chats.iter().all(|count| count.abs() < f64::EPSILON));
-            let chart = render(&data, Locale::En).unwrap();
-            assert!(chart.starts_with(b"\x89PNG\r\n\x1a\n"));
+            for slide in render(&data, Locale::En).unwrap() {
+                assert!(slide.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
         }
     }
 
@@ -192,10 +259,14 @@ mod tests {
         let start = OffsetDateTime::UNIX_EPOCH.date() + Duration::days(20_000);
         let data = TrendsData {
             warmup_days: 0,
+            top_domains: vec![DownloadedMediaByDomainCount {
+                domain: "media.example.test".into(),
+                count: 181,
+            }],
             days: (0..730)
                 .map(|offset| TrendDay {
                     date: start + Duration::days(offset),
-                    downloads: offset * 2,
+                    downloads: downloads(offset * 2, 0, 0),
                     new_chats: ChatCounts([offset * 2, 0, 0]),
                 })
                 .collect(),
@@ -203,10 +274,11 @@ mod tests {
         let (days, points) = series(&data).unwrap();
         assert_eq!(days.first().unwrap().date, start);
         assert_eq!(points.len(), 730);
-        assert!(points[0].downloads.abs() < f64::EPSILON);
-        assert!((points[1].downloads - 1.0).abs() < f64::EPSILON);
+        assert!(points[0].downloads[0].abs() < f64::EPSILON);
+        assert!((points[1].downloads[0] - 1.0).abs() < f64::EPSILON);
         assert!((points[1].new_chats[0] - 1.0).abs() < f64::EPSILON);
-        let chart = render(&data, Locale::En).unwrap();
-        assert!(chart.starts_with(b"\x89PNG\r\n\x1a\n"));
+        for slide in render(&data, Locale::En).unwrap() {
+            assert!(slide.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
     }
 }

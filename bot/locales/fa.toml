@@ -119,6 +119,10 @@ trends_all_time = "همهٔ دوره‌ها"
 trends_downloads_line = "میانگین دانلودها"
 trends_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
 trends_chats_line = "میانگین روزانهٔ گفتگوهای جدید"
+trends_total = "کل"
+trends_photo = "عکس"
+trends_domains = "محبوب‌ترین دامنه‌ها"
+trends_domains_empty = "در این بازه دامنه‌ای ثبت نشده است"
 trends_unavailable = "روندها موقتاً در دسترس نیستند."
 
 [progress]

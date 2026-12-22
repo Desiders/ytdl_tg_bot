@@ -18,7 +18,7 @@ pub use chat::{Chat, ChatStats, ChatTypeCount, DailyChatCount};
 pub use chat_config::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate, OwnChatConfig};
 pub use domains::Domains;
 pub use download_job::{DownloadJob, JobTarget, MediaOptions};
-pub use downloaded_media::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats};
+pub use downloaded_media::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats, MediaCountsByType};
 pub use media::{
     AudioForUpload, Media, MediaByteStream, MediaForUpload, MediaFormat, MediaInPlaylist, Playlist, RawMediaWithFormat, ShortMedia,
 };

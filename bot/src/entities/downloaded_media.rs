@@ -22,6 +22,31 @@ pub struct DownloadedMediaCount {
     pub count: i64,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MediaCountsByType([i64; 3]);
+
+impl MediaCountsByType {
+    fn index(media_type: MediaType) -> usize {
+        match media_type {
+            MediaType::Video => 0,
+            MediaType::Audio => 1,
+            MediaType::Photo => 2,
+        }
+    }
+
+    pub fn get(self, media_type: MediaType) -> i64 {
+        self.0[Self::index(media_type)]
+    }
+
+    pub fn set(&mut self, media_type: MediaType, count: i64) {
+        self.0[Self::index(media_type)] = count;
+    }
+
+    pub fn total(self) -> i64 {
+        self.0.into_iter().sum()
+    }
+}
+
 #[derive(Debug)]
 pub struct DownloadedMediaByDomainCount {
     pub domain: String,

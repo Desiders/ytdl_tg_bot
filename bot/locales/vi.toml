@@ -119,6 +119,10 @@ trends_all_time = "Toàn bộ thời gian"
 trends_downloads_line = "Lượt tải trung bình"
 trends_average = "Trung bình trượt tối đa 7 ngày UTC trọn vẹn"
 trends_chats_line = "Số cuộc trò chuyện mới trung bình mỗi ngày"
+trends_total = "Tổng"
+trends_photo = "Ảnh"
+trends_domains = "Tên miền phổ biến nhất"
+trends_domains_empty = "Không có tên miền trong kỳ này"
 trends_unavailable = "Xu hướng tạm thời không khả dụng."
 
 [progress]

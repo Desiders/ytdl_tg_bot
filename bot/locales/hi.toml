@@ -119,6 +119,10 @@ trends_all_time = "पूरे समय"
 trends_downloads_line = "औसत डाउनलोड"
 trends_average = "अधिकतम 7 पूरे यूटीसी दिनों का रोलिंग औसत"
 trends_chats_line = "हर दिन नए चैट का औसत"
+trends_total = "कुल"
+trends_photo = "फ़ोटो"
+trends_domains = "सबसे लोकप्रिय डोमेन"
+trends_domains_empty = "इस अवधि में कोई डोमेन नहीं है"
 trends_unavailable = "रुझान अस्थायी रूप से उपलब्ध नहीं हैं।"
 
 [progress]

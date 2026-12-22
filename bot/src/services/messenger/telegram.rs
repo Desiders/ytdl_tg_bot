@@ -30,8 +30,8 @@ use telers::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
         InputRichBlockButtons, InputRichBlockExpandableBlockQuotation, InputRichBlockParagraph, InputRichBlockPhoto,
-        InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters,
-        RichMessageButton,
+        InputRichBlockSectionHeading, InputRichBlockSlideshow, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, Message,
+        ReplyParameters, RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
     Bot, Either,
@@ -980,9 +980,12 @@ impl From<&RichBlock> for InputRichBlock {
             RichBlock::ExpandableBlockquote(text) => {
                 InputRichBlockExpandableBlockQuotation::new([InputRichBlockParagraph::new(text.as_str())]).into()
             }
-            RichBlock::Photo(png) => {
-                InputRichBlockPhoto::new(InputMediaPhoto::new(InputFile::buffered_with_name(png.clone(), "trends.png"))).into()
-            }
+            RichBlock::PhotoSlideshow(slides) => InputRichBlockSlideshow::new(
+                slides
+                    .iter()
+                    .map(|png| InputRichBlockPhoto::new(InputMediaPhoto::new(InputFile::buffered_with_name(png.clone(), "trends.png")))),
+            )
+            .into(),
             RichBlock::Choice { button, selected, is_best } => {
                 let marker = if *selected { "◉" } else { "○" };
                 let label = format!("{marker} {}", button.text);
@@ -2401,33 +2404,76 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
-    async fn group_chart_edits_upload_the_png_as_rich_media() {
+    async fn rich_chart_slides_upload_distinct_photos_on_send_and_edit() {
+        const SLIDES: [&str; 3] = ["synthetic downloads chart", "synthetic chats chart", "synthetic domains chart"];
+
+        fn assert_multipart_slides(request: &str, method: &str) {
+            assert!(request.contains(method));
+            let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+            let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+            let slideshow = &payload["blocks"][0];
+            assert_eq!(slideshow["type"], "slideshow");
+            let blocks = slideshow["blocks"].as_array().unwrap();
+            assert_eq!(blocks.len(), SLIDES.len());
+            for (block, png) in blocks.iter().zip(SLIDES) {
+                assert_eq!(block["type"], "photo");
+                assert_eq!(block["photo"]["type"], "photo");
+                let attachment = block["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
+                let part = request
+                    .split_once(&format!("name=\"{attachment}\"; filename=\"trends.png\""))
+                    .unwrap()
+                    .1;
+                assert!(part.split_once("\r\n\r\n").unwrap().1.starts_with(png));
+            }
+        }
+
         let fixture = Fixture::new().await;
-        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
-        let blocks = [RichBlock::Photo(Bytes::from_static(b"synthetic chart bytes"))];
-        test_messenger(server.address, &fixture)
-            .edit_rich_menu(EditRichMenuRequest {
+        let blocks = [RichBlock::PhotoSlideshow(
+            SLIDES.map(|png| Bytes::from_static(png.as_bytes())).into(),
+        )];
+        let response = json!({
+            "ok": true,
+            "result": {
+                "message_id": 42, "date": 1,
+                "chat": {"id": -100, "type": "group", "title": "Synthetic group"},
+                "rich_message": {"blocks": []}
+            }
+        });
+        let server = reply_once("200 OK", &response.to_string()).await;
+        let target = test_messenger(server.address, &fixture)
+            .send_rich_menu(SendRichMenuRequest {
                 outcome: None,
-                target: MenuMessage::EphemeralMessage {
-                    chat_id: -100,
-                    receiver_user_id: 1,
-                    ephemeral_message_id: 42,
-                },
+                chat_id: -100,
+                ephemeral: None,
+                reply_to_message_id: None,
                 blocks: &blocks,
             })
             .await
             .unwrap();
+        assert_multipart_slides(&server.request.await.unwrap(), "/sendRichMessage ");
 
-        let request = server.request.await.unwrap();
-        assert!(request.contains("/editEphemeralMessageText "));
-        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
-        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
-        let block = &payload["blocks"][0];
-        assert_eq!(block["type"], "photo");
-        assert_eq!(block["photo"]["type"], "photo");
-        let attachment = block["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
-        assert!(request.contains(&format!("name=\"{attachment}\"; filename=\"trends.png\"")));
-        assert!(request.contains("synthetic chart bytes"));
+        for (target, method) in [
+            (target, "/editMessageText "),
+            (
+                MenuMessage::EphemeralMessage {
+                    chat_id: -100,
+                    receiver_user_id: 1,
+                    ephemeral_message_id: 42,
+                },
+                "/editEphemeralMessageText ",
+            ),
+        ] {
+            let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+            test_messenger(server.address, &fixture)
+                .edit_rich_menu(EditRichMenuRequest {
+                    outcome: None,
+                    target,
+                    blocks: &blocks,
+                })
+                .await
+                .unwrap();
+            assert_multipart_slides(&server.request.await.unwrap(), method);
+        }
     }
 
     #[tokio::test]

@@ -119,6 +119,10 @@ trends_all_time = "Todo el tiempo"
 trends_downloads_line = "Media de descargas"
 trends_average = "Media móvil de hasta 7 días completos en UTC"
 trends_chats_line = "Media diaria de chats nuevos"
+trends_total = "Total"
+trends_photo = "Foto"
+trends_domains = "Dominios más populares"
+trends_domains_empty = "No hay dominios en este período"
 trends_unavailable = "Las tendencias no están disponibles temporalmente."
 
 [progress]

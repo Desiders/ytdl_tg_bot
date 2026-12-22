@@ -67,11 +67,11 @@ impl<Messenger> Stats<Messenger> {
 
     pub async fn rich_blocks(&self, language: Locale, days: Option<u8>) -> Vec<RichBlock> {
         let locale = language.as_str();
-        let render_chart = async {
+        let render_slides = async {
             let data = self.trends.load(days).await?;
             tokio::task::spawn_blocking(move || chart::render(&data, language)).await?
         };
-        let (body, chart) = tokio::join!(self.body(locale, str::to_owned), render_chart);
+        let (body, slides) = tokio::join!(self.body(locale, str::to_owned), render_slides);
         let mut blocks = match body {
             Ok(body) => vec![
                 RichBlock::Heading(t!("stats.title", locale = locale).into_owned()),
@@ -82,8 +82,8 @@ impl<Messenger> Stats<Messenger> {
                 RichBlock::ExpandableBlockquote(details),
             ],
         };
-        match chart {
-            Ok(chart) => blocks.push(RichBlock::Photo(chart)),
+        match slides {
+            Ok(slides) => blocks.push(RichBlock::PhotoSlideshow(slides.into())),
             Err(err) => {
                 error!(%err, "Build trends chart failed");
                 blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));

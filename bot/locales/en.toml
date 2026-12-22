@@ -119,6 +119,10 @@ trends_all_time = "All time"
 trends_downloads_line = "Avg downloads"
 trends_average = "Rolling average over up to 7 completed UTC days"
 trends_chats_line = "Avg new chats per day"
+trends_total = "Total"
+trends_photo = "Photo"
+trends_domains = "Most popular domains"
+trends_domains_empty = "No domains for this period"
 trends_unavailable = "Trends are temporarily unavailable."
 
 [progress]

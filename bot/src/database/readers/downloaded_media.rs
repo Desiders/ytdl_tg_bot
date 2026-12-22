@@ -16,7 +16,7 @@ use crate::{
         interfaces::downloaded_media::DownloadedMediaReader,
         models::{downloaded_media, sea_orm_active_enums},
     },
-    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats, Media},
+    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats, Media, MediaCountsByType},
     errors::ErrorKind,
     value_objects::MediaType,
 };
@@ -159,18 +159,12 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
 
     async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{CreatedAt, Domain, FileId},
+            Column::{CreatedAt, FileId},
             Entity,
         };
 
         #[derive(Default, Debug, FromQueryResult)]
         struct CountResult {
-            count: i64,
-        }
-
-        #[derive(Debug, FromQueryResult)]
-        struct DomainCountResult {
-            domain: String,
             count: i64,
         }
 
@@ -192,23 +186,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         let count_last_day = count_by_period(self.conn, Some(now - Duration::days(1))).await?;
         let count_last_week = count_by_period(self.conn, Some(now - Duration::days(7))).await?;
         let count_last_month = count_by_period(self.conn, Some(now - Duration::days(30))).await?;
-        let top_domains = Entity::find()
-            .select_only()
-            .column(Domain)
-            .expr_as(Expr::col(Domain).count(), "count")
-            .filter(Expr::col(Domain).is_not_null())
-            .group_by(Domain)
-            .order_by_desc(Expr::col("count"))
-            .limit(Some(top_domains_limit))
-            .into_model::<DomainCountResult>()
-            .all(self.conn)
-            .await?
-            .into_iter()
-            .map(|val| DownloadedMediaByDomainCount {
-                domain: val.domain,
-                count: val.count,
-            })
-            .collect();
+        let top_domains = self.top_domains(None, None, top_domains_limit).await?;
 
         Ok(DownloadedMediaStats {
             last_day: count_last_day,
@@ -219,9 +197,9 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         })
     }
 
-    async fn count_by_day(&self, start: Option<Date>, today: Date) -> Result<BTreeMap<Date, i64>, ErrorKind<Infallible>> {
+    async fn count_by_day(&self, start: Option<Date>, today: Date) -> Result<BTreeMap<Date, MediaCountsByType>, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{CreatedAt, FileId},
+            Column::{CreatedAt, FileId, MediaType},
             Entity,
         };
 
@@ -232,15 +210,57 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         let mut query = Entity::find()
             .select_only()
             .expr_as(utc_date, "day")
+            .column(MediaType)
             .expr_as(FileId.count(), "count")
             .filter(CreatedAt.lt(today.midnight().assume_utc()))
-            .group_by(Expr::col(Alias::new("day")));
+            .group_by(Expr::col(Alias::new("day")))
+            .group_by(MediaType);
         if let Some(start) = start {
             query = query.filter(CreatedAt.gte(start.midnight().assume_utc()));
         }
 
-        let rows = query.into_tuple::<(Date, i64)>().all(self.conn).await?;
-        Ok(rows.into_iter().collect())
+        let rows = query
+            .into_tuple::<(Date, sea_orm_active_enums::MediaType, i64)>()
+            .all(self.conn)
+            .await?;
+        let mut days = BTreeMap::<_, MediaCountsByType>::new();
+        for (day, media_type, count) in rows {
+            days.entry(day).or_default().set(media_type.into(), count);
+        }
+        Ok(days)
+    }
+
+    async fn top_domains(
+        &self,
+        since: Option<OffsetDateTime>,
+        before: Option<OffsetDateTime>,
+        limit: u64,
+    ) -> Result<Vec<DownloadedMediaByDomainCount>, ErrorKind<Infallible>> {
+        use downloaded_media::{
+            Column::{CreatedAt, Domain},
+            Entity,
+        };
+
+        let mut query = Entity::find()
+            .select_only()
+            .column(Domain)
+            .expr_as(Expr::col(Domain).count(), "count")
+            .filter(Domain.is_not_null())
+            .group_by(Domain)
+            .order_by_desc(Expr::col("count"))
+            .order_by_asc(Domain)
+            .limit(Some(limit));
+        if let Some(since) = since {
+            query = query.filter(CreatedAt.gte(since));
+        }
+        if let Some(before) = before {
+            query = query.filter(CreatedAt.lt(before));
+        }
+        let rows = query.into_tuple::<(String, i64)>().all(self.conn).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(domain, count)| DownloadedMediaByDomainCount { domain, count })
+            .collect())
     }
 }
 
@@ -353,33 +373,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn daily_counts_use_current_cache_rows_and_completed_utc_days() {
+    async fn trend_queries_use_media_types_and_completed_utc_days() {
         let today = OffsetDateTime::UNIX_EPOCH.date() + Duration::days(20_000);
         let start = today - Duration::days(2);
         let start_utc = start.midnight().assume_utc();
         let today_utc = today.midnight().assume_utc();
-        let row = |id, created_at| DownloadedMedia {
+        let row = |id, created_at, media_type, domain| DownloadedMedia {
             created_at,
-            ..video(id, id, None, EXAMPLE)
+            media_type,
+            ..video(id, id, None, domain)
         };
+        use MediaType::{Audio, Photo, Video};
         let db = Db::with_rows(vec![
-            row("older", start_utc - Duration::seconds(1)),
-            row("first", start_utc.to_offset(UtcOffset::from_hms(-5, 0, 0).unwrap())),
-            row("second", start_utc + Duration::hours(1)),
-            row("last", today_utc - Duration::seconds(1)),
-            row("today", today_utc),
+            row("older", start_utc - Duration::seconds(1), Video, Some("older.example.test")),
+            row("first", start_utc.to_offset(UtcOffset::from_hms(-5, 0, 0).unwrap()), Video, EXAMPLE),
+            row("second", start_utc + Duration::hours(1), Photo, Some("photos.example.test")),
+            row("last", today_utc - Duration::seconds(1), Audio, EXAMPLE),
+            row("no-domain", today_utc - Duration::hours(1), Audio, None),
+            row("today", today_utc, Video, Some("today.example.test")),
         ])
         .await;
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         let yesterday = today - Duration::days(1);
+        let days = reader.count_by_day(Some(start), today).await.unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!([Video, Audio, Photo].map(|kind| days[&start].get(kind)), [1, 0, 1]);
+        assert_eq!([Video, Audio, Photo].map(|kind| days[&yesterday].get(kind)), [0, 2, 0]);
         assert_eq!(
-            reader.count_by_day(Some(start), today).await.unwrap().into_iter().collect::<Vec<_>>(),
-            [(start, 2), (yesterday, 1)],
+            reader
+                .count_by_day(None, today)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(day, counts)| (day, counts.total()))
+                .collect::<Vec<_>>(),
+            [(start - Duration::days(1), 1), (start, 2), (yesterday, 2)],
         );
-        assert_eq!(
-            reader.count_by_day(None, today).await.unwrap().into_iter().collect::<Vec<_>>(),
-            [(start - Duration::days(1), 1), (start, 2), (yesterday, 1)],
-        );
+        let domains = reader.top_domains(Some(start_utc), Some(today_utc), 5).await.unwrap();
+        let ranking: Vec<_> = domains.iter().map(|row| (row.domain.as_str(), row.count)).collect();
+        assert_eq!(ranking, [(EXAMPLE.unwrap(), 2), ("photos.example.test", 1)]);
     }
 
     #[tokio::test]
