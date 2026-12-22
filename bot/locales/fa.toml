@@ -116,9 +116,9 @@ get_error = "دریافت آمار ممکن نشد"
 
 trends_period = "%{days} روز"
 trends_all_time = "همهٔ دوره‌ها"
-trends_downloads_line = "دانلودهای ذخیره‌شده در حافظهٔ نهان"
-trends_downloads_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
-trends_chats_line = "گفتگوهای شناخته‌شده"
+trends_downloads_line = "میانگین دانلودها"
+trends_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
+trends_chats_line = "میانگین روزانهٔ گفتگوهای جدید"
 trends_unavailable = "روندها موقتاً در دسترس نیستند."
 
 [progress]

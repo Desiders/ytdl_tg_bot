@@ -116,9 +116,9 @@ get_error = "Gagal mengambil statistik"
 
 trends_period = "%{days} hari"
 trends_all_time = "Sepanjang waktu"
-trends_downloads_line = "Unduhan dalam cache"
-trends_downloads_average = "Rata-rata bergerak hingga 7 hari penuh dalam UTC"
-trends_chats_line = "Obrolan dikenal"
+trends_downloads_line = "Rata-rata unduhan"
+trends_average = "Rata-rata bergerak hingga 7 hari penuh dalam UTC"
+trends_chats_line = "Rata-rata chat baru per hari"
 trends_unavailable = "Tren sementara tidak tersedia."
 
 [progress]

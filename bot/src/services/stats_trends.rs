@@ -3,7 +3,7 @@ use std::{error::Error, sync::Arc, time::Duration};
 use time::{Date, Duration as DateDuration, OffsetDateTime};
 use tokio::time::timeout;
 
-use crate::database::TxManager;
+use crate::{database::TxManager, value_objects::ChatType};
 
 pub mod chart;
 
@@ -19,7 +19,26 @@ pub struct TrendsData {
 pub struct TrendDay {
     pub date: Date,
     pub downloads: i64,
-    pub chats: i64,
+    pub new_chats: ChatCounts,
+}
+
+#[derive(Default)]
+pub struct ChatCounts([i64; 5]);
+
+impl ChatCounts {
+    fn index(kind: Option<ChatType>) -> usize {
+        match kind {
+            Some(ChatType::Private) => 0,
+            Some(ChatType::Group) => 1,
+            Some(ChatType::Supergroup) => 2,
+            Some(ChatType::Channel) => 3,
+            None => 4,
+        }
+    }
+
+    fn get(&self, kind: Option<ChatType>) -> i64 {
+        self.0[Self::index(kind)]
+    }
 }
 
 pub struct Trends {
@@ -39,7 +58,7 @@ impl Trends {
         let media_reader = self.tx_manager.downloaded_media_reader();
         let (chat_days, downloads) = timeout(LOAD_TIMEOUT, async {
             tokio::try_join!(
-                chat_reader.count_known_chats_by_day(start, today),
+                chat_reader.count_new_chats_by_day(start, today),
                 media_reader.count_by_day(start, today),
             )
         })
@@ -51,15 +70,19 @@ impl Trends {
             let first_download = downloads.first_key_value().map_or(latest_start, |(&day, _)| day);
             latest_start.min(first_chat).min(first_download)
         });
-        let mut chats = 0;
         let days = (0..(today - chart_start).whole_days())
             .map(|offset| {
                 let date = chart_start + DateDuration::days(offset);
-                while let Some(row) = chat_days.next_if(|row| row.day <= date) {
-                    chats += row.count;
+                let mut new_chats = ChatCounts::default();
+                while let Some(row) = chat_days.next_if(|row| row.day == date) {
+                    new_chats.0[ChatCounts::index(row.kind)] = row.count;
                 }
                 let downloads = downloads.get(&date).copied().unwrap_or_default();
-                TrendDay { date, downloads, chats }
+                TrendDay {
+                    date,
+                    downloads,
+                    new_chats,
+                }
             })
             .collect();
         Ok(TrendsData {

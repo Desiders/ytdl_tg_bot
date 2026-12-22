@@ -116,9 +116,9 @@ get_error = "تعذّر جلب الإحصاءات"
 
 trends_period = "%{days} يومًا"
 trends_all_time = "كل الوقت"
-trends_downloads_line = "التنزيلات المخزنة مؤقتًا"
-trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
-trends_chats_line = "المحادثات المعروفة"
+trends_downloads_line = "متوسط التنزيلات"
+trends_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
+trends_chats_line = "متوسط المحادثات الجديدة يوميًا"
 trends_unavailable = "الاتجاهات غير متاحة مؤقتًا."
 
 [progress]

@@ -116,9 +116,9 @@ get_error = "Không thể lấy thống kê"
 
 trends_period = "%{days} ngày"
 trends_all_time = "Toàn bộ thời gian"
-trends_downloads_line = "Lượt tải trong bộ nhớ đệm"
-trends_downloads_average = "Trung bình trượt tối đa 7 ngày UTC trọn vẹn"
-trends_chats_line = "Cuộc trò chuyện đã biết"
+trends_downloads_line = "Lượt tải trung bình"
+trends_average = "Trung bình trượt tối đa 7 ngày UTC trọn vẹn"
+trends_chats_line = "Số cuộc trò chuyện mới trung bình mỗi ngày"
 trends_unavailable = "Xu hướng tạm thời không khả dụng."
 
 [progress]

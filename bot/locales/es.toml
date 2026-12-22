@@ -116,9 +116,9 @@ get_error = "No se pudieron obtener las estadísticas"
 
 trends_period = "%{days} días"
 trends_all_time = "Todo el tiempo"
-trends_downloads_line = "Descargas en caché"
-trends_downloads_average = "Media móvil de hasta 7 días completos en UTC"
-trends_chats_line = "Chats conocidos"
+trends_downloads_line = "Media de descargas"
+trends_average = "Media móvil de hasta 7 días completos en UTC"
+trends_chats_line = "Media diaria de chats nuevos"
 trends_unavailable = "Las tendencias no están disponibles temporalmente."
 
 [progress]

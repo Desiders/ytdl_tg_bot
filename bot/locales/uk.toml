@@ -116,9 +116,9 @@ get_error = "Не вдалося отримати статистику"
 
 trends_period = "%{days} днів"
 trends_all_time = "За весь час"
-trends_downloads_line = "Завантаження в кеші"
-trends_downloads_average = "Ковзне середнє за період до 7 повних днів за UTC"
-trends_chats_line = "Відомі чати"
+trends_downloads_line = "Середня кількість завантажень"
+trends_average = "Ковзне середнє за період до 7 повних днів за UTC"
+trends_chats_line = "Середня кількість нових чатів за день"
 trends_unavailable = "Графіки тимчасово недоступні."
 
 [progress]
