@@ -99,8 +99,6 @@ body = """
 %{nodes}- Очередь:
   - Ждут запуска: %{queue_waiting}
   - Ожидают подтверждения: %{queue_pending}
-- Самые популярные домены:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Личные чаты"
@@ -111,14 +109,17 @@ chat_type_unknown = "Неизвестно"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — недоступен (нагрузка неизвестна)"
 queue_unavailable = "Недоступна"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Не удалось получить статистику"
 
 trends_period = "%{days} дней"
 trends_all_time = "За всё время"
-trends_downloads_line = "Загрузки в кэше"
-trends_downloads_average = "Скользящее среднее за период до 7 полных дней по UTC"
-trends_chats_line = "Известные чаты"
+trends_downloads_line = "Среднее число загрузок"
+trends_average = "Скользящее среднее за период до 7 полных дней по UTC"
+trends_chats_line = "Среднее число новых чатов в день"
+trends_total = "Всего"
+trends_photo = "Фото"
+trends_domains = "Самые популярные домены"
+trends_domains_empty = "Нет доменов за этот период"
 trends_unavailable = "Графики временно недоступны."
 
 [progress]

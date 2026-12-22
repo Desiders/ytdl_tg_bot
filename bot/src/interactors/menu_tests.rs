@@ -249,9 +249,9 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
     for block in blocks {
         match block {
             RichBlock::Heading(text) | RichBlock::Paragraph(text) | RichBlock::ExpandableBlockquote(text) => lines.push(text.clone()),
-            RichBlock::Photo(bytes) => {
-                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-                lines.push("[chart photo]".into());
+            RichBlock::PhotoSlideshow(slides) => {
+                assert!(slides.iter().all(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n")));
+                lines.push(format!("[chart slideshow: {} photos]", slides.len()));
             }
             RichBlock::Choice { button, selected, .. } => {
                 let marker = if *selected { "◉" } else { "○" };
@@ -488,8 +488,8 @@ async fn private_statistics_place_the_buttons_below_the_chart() {
     let events = fixture.events();
     assert_eq!(events[0], "answer None");
     assert!(events[1].starts_with("edit rich Statistics\n- Total chats: 1"));
-    assert_eq!(events[1].matches("[chart photo]").count(), 1);
-    let (_, buttons) = events[1].split_once("\n[chart photo]\n").unwrap();
+    assert_eq!(events[1].matches("[chart slideshow: 3 photos]").count(), 1);
+    let (_, buttons) = events[1].split_once("\n[chart slideshow: 3 photos]\n").unwrap();
     assert!(buttons.contains("✓ 30 days"));
     assert!(buttons.contains("[All time open:trend.all]"));
     let callback = buttons
@@ -512,8 +512,8 @@ async fn private_statistics_place_the_buttons_below_the_chart() {
     open(screen).await.unwrap();
     let events = fixture.events();
     assert!(events[3].starts_with("edit rich Statistics\n- Total chats: 2"));
-    assert_eq!(events[3].matches("[chart photo]").count(), 1);
-    let (_, buttons) = events[3].split_once("\n[chart photo]\n").unwrap();
+    assert_eq!(events[3].matches("[chart slideshow: 3 photos]").count(), 1);
+    let (_, buttons) = events[3].split_once("\n[chart slideshow: 3 photos]\n").unwrap();
     assert!(buttons.contains("✓ 60 days"));
     let refresh = t!("menu.btn_refresh", locale = "en");
     let back = t!("menu.btn_back", locale = "en");
@@ -524,7 +524,9 @@ async fn private_statistics_place_the_buttons_below_the_chart() {
 #[tokio::test]
 async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
     const GROUP_ID: i64 = -2;
+    const DOMAIN: &str = "media.example.test";
     let fixture = Fixture::new(&[]).await;
+    fixture.add_downloaded_video("stats-video", Some(DOMAIN)).await;
     let Saved { config, exclude_domains } = fixture.chat().await;
     for (screen, period) in [(Screen::Stats, 30), (Screen::TrendPeriod { days: Some(60) }, 60)] {
         fixture
@@ -551,7 +553,8 @@ async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
         let events = std::mem::take(&mut *fixture.events.lock().unwrap());
         assert_eq!(&events[..2], ["answer None", "ephemeral edit -2:1:2"]);
         assert!(events[2].starts_with("edit rich Statistics"));
-        let (_, buttons) = events[2].split_once("\n[chart photo]\n").unwrap();
+        assert!(!events[2].contains(DOMAIN));
+        let (_, buttons) = events[2].split_once("\n[chart slideshow: 3 photos]\n").unwrap();
         assert!(buttons.contains(&format!("✓ {period} days")));
         let refresh = t!("menu.btn_refresh", locale = "en");
         assert!(buttons.contains(&format!("[{refresh} open:trend.{period}]")));
@@ -569,12 +572,14 @@ async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
     let events = std::mem::take(&mut *fixture.events.lock().unwrap());
     assert_eq!(events.len(), 1);
     assert!(events[0].starts_with("send rich Statistics"));
-    assert!(events[0].ends_with("\n[chart photo]"));
+    assert!(!events[0].contains(DOMAIN));
+    assert!(events[0].ends_with("\n[chart slideshow: 3 photos]"));
 
     *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::RichMessageRejected("Synthetic media rejection".into()));
     public_stats().await.unwrap();
     let events = std::mem::take(&mut *fixture.events.lock().unwrap());
     assert!(events[1].starts_with("notice -2 <b>Statistics</b>"));
+    assert!(!events[1].contains(DOMAIN));
     assert_eq!(events[2], "reply 7");
 
     *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic transport error"));

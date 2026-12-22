@@ -99,8 +99,6 @@ body = """
 %{nodes}- Cola:
   - En espera: %{queue_waiting}
   - Pendientes de confirmación: %{queue_pending}
-- Dominios más populares:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Chats privados"
@@ -111,14 +109,17 @@ chat_type_unknown = "Desconocido"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — no disponible (carga desconocida)"
 queue_unavailable = "No disponible"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "No se pudieron obtener las estadísticas"
 
 trends_period = "%{days} días"
 trends_all_time = "Todo el tiempo"
-trends_downloads_line = "Descargas en caché"
-trends_downloads_average = "Media móvil de hasta 7 días completos en UTC"
-trends_chats_line = "Chats conocidos"
+trends_downloads_line = "Media de descargas"
+trends_average = "Media móvil de hasta 7 días completos en UTC"
+trends_chats_line = "Media diaria de chats nuevos"
+trends_total = "Total"
+trends_photo = "Foto"
+trends_domains = "Dominios más populares"
+trends_domains_empty = "No hay dominios en este período"
 trends_unavailable = "Las tendencias no están disponibles temporalmente."
 
 [progress]

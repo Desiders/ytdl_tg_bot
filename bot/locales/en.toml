@@ -99,8 +99,6 @@ body = """
 %{nodes}- Queue:
   - Waiting: %{queue_waiting}
   - Awaiting confirmation: %{queue_pending}
-- Most popular domains:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Private"
@@ -111,14 +109,17 @@ chat_type_unknown = "Unknown"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — unavailable (load unknown)"
 queue_unavailable = "Unavailable"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
 
 trends_period = "%{days} days"
 trends_all_time = "All time"
-trends_downloads_line = "Cached downloads"
-trends_downloads_average = "Rolling average over up to 7 completed UTC days"
-trends_chats_line = "Known chats"
+trends_downloads_line = "Avg downloads"
+trends_average = "Rolling average over up to 7 completed UTC days"
+trends_chats_line = "Avg new chats per day"
+trends_total = "Total"
+trends_photo = "Photo"
+trends_domains = "Most popular domains"
+trends_domains_empty = "No domains for this period"
 trends_unavailable = "Trends are temporarily unavailable."
 
 [progress]

@@ -99,8 +99,6 @@ body = """
 %{nodes}- قائمة الانتظار:
   - في الانتظار: %{queue_waiting}
   - بانتظار التأكيد: %{queue_pending}
-- النطاقات الأكثر استخدامًا:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "محادثات خاصة"
@@ -111,14 +109,17 @@ chat_type_unknown = "غير معروف"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — غير متاح (الحمل غير معروف)"
 queue_unavailable = "غير متاح"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "تعذّر جلب الإحصاءات"
 
 trends_period = "%{days} يومًا"
 trends_all_time = "كل الوقت"
-trends_downloads_line = "التنزيلات المخزنة مؤقتًا"
-trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
-trends_chats_line = "المحادثات المعروفة"
+trends_downloads_line = "متوسط التنزيلات"
+trends_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
+trends_chats_line = "متوسط المحادثات الجديدة يوميًا"
+trends_total = "الإجمالي"
+trends_photo = "صورة"
+trends_domains = "أشهر النطاقات"
+trends_domains_empty = "لا توجد نطاقات في هذه الفترة"
 trends_unavailable = "الاتجاهات غير متاحة مؤقتًا."
 
 [progress]

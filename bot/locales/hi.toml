@@ -99,8 +99,6 @@ body = """
 %{nodes}- डाउनलोड कतार:
   - इंतज़ार में: %{queue_waiting}
   - पुष्टि बाकी: %{queue_pending}
-- सबसे लोकप्रिय डोमेन:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "निजी चैट"
@@ -111,14 +109,17 @@ chat_type_unknown = "अज्ञात"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — उपलब्ध नहीं (लोड की जानकारी नहीं है)"
 queue_unavailable = "उपलब्ध नहीं"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "आँकड़े नहीं मिल सके"
 
 trends_period = "%{days} दिन"
 trends_all_time = "पूरे समय"
-trends_downloads_line = "कैश में सहेजे गए डाउनलोड"
-trends_downloads_average = "अधिकतम 7 पूरे यूटीसी दिनों का रोलिंग औसत"
-trends_chats_line = "ज्ञात चैट"
+trends_downloads_line = "औसत डाउनलोड"
+trends_average = "अधिकतम 7 पूरे यूटीसी दिनों का रोलिंग औसत"
+trends_chats_line = "हर दिन नए चैट का औसत"
+trends_total = "कुल"
+trends_photo = "फ़ोटो"
+trends_domains = "सबसे लोकप्रिय डोमेन"
+trends_domains_empty = "इस अवधि में कोई डोमेन नहीं है"
 trends_unavailable = "रुझान अस्थायी रूप से उपलब्ध नहीं हैं।"
 
 [progress]

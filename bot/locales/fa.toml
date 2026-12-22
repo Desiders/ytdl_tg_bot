@@ -99,8 +99,6 @@ body = """
 %{nodes}- صف:
   - در انتظار: %{queue_waiting}
   - در انتظار تأیید: %{queue_pending}
-- پرکاربردترین دامنه‌ها:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "خصوصی"
@@ -111,14 +109,17 @@ chat_type_unknown = "نامشخص"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — در دسترس نیست (بار سرور مشخص نیست)"
 queue_unavailable = "در دسترس نیست"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "دریافت آمار ممکن نشد"
 
 trends_period = "%{days} روز"
 trends_all_time = "همهٔ دوره‌ها"
-trends_downloads_line = "دانلودهای ذخیره‌شده در حافظهٔ نهان"
-trends_downloads_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
-trends_chats_line = "گفتگوهای شناخته‌شده"
+trends_downloads_line = "میانگین دانلودها"
+trends_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
+trends_chats_line = "میانگین روزانهٔ گفتگوهای جدید"
+trends_total = "کل"
+trends_photo = "عکس"
+trends_domains = "محبوب‌ترین دامنه‌ها"
+trends_domains_empty = "در این بازه دامنه‌ای ثبت نشده است"
 trends_unavailable = "روندها موقتاً در دسترس نیستند."
 
 [progress]

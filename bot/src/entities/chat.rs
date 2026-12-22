@@ -38,6 +38,7 @@ pub struct ChatTypeCount {
 #[derive(Debug)]
 pub struct DailyChatCount {
     pub day: Date,
+    pub kind: ChatType,
     pub count: i64,
 }
 
