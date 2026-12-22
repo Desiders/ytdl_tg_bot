@@ -1,6 +1,6 @@
 [package]
 name = "bot"
-version = "5.15.0"
+version = "5.16.0"
 edition = "2021"
 resolver = "2"
 

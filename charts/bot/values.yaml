@@ -1,7 +1,7 @@
 bot:
   image:
     repository: ghcr.io/desiders/ytdl_tg_bot
-    tag: "5.15.0"
+    tag: "5.16.0"
     pullPolicy: Always
 
 postgres:
