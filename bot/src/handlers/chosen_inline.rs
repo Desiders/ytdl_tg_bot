@@ -39,7 +39,10 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
-            media_options: media_options.map(|options| options.0).unwrap_or_default(),
+            media_options: media_options
+                .map(|options| options.0)
+                .unwrap_or_default()
+                .with_caption_preference(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -77,7 +80,10 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
-            media_options: media_options.map(|options| options.0).unwrap_or_default(),
+            media_options: media_options
+                .map(|options| options.0)
+                .unwrap_or_default()
+                .with_caption_preference(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -115,7 +121,10 @@ where
             inline_message_id,
             result_id: &result_id,
             url,
-            media_options: media_options.map(|options| options.0).unwrap_or_default(),
+            media_options: media_options
+                .map(|options| options.0)
+                .unwrap_or_default()
+                .with_caption_preference(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),

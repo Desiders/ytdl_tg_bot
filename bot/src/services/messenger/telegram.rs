@@ -1,7 +1,7 @@
 use crate::{
     config::TimeoutsConfig,
-    entities::{MediaByteStream, MediaForUpload},
-    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle, stats_trends::DeliveryStats},
+    entities::{MediaByteStream, MediaForUpload, MediaOptions},
+    services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
 };
@@ -29,8 +29,9 @@ use telers::{
     types::{
         ChatIdKind, ChatMember, EphemeralMessageParameters, InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult,
         InlineQueryResultArticle, InputFile, InputMedia, InputMediaAudio, InputMediaPhoto, InputMediaVideo, InputRichBlock,
-        InputRichBlockButtons, InputRichBlockParagraph, InputRichBlockPhoto, InputRichBlockSectionHeading, InputRichMessage,
-        InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters, RichMessageButton,
+        InputRichBlockButtons, InputRichBlockExpandableBlockQuotation, InputRichBlockParagraph, InputRichBlockPhoto,
+        InputRichBlockSectionHeading, InputRichMessage, InputTextMessageContent, LinkPreviewOptions, Message, ReplyParameters,
+        RichMessageButton,
     },
     utils::text::html_expandable_blockquote,
     Bot, Either,
@@ -67,7 +68,6 @@ pub struct TelegramMessenger {
     timeouts_cfg: Arc<TimeoutsConfig>,
     limits: Arc<Mutex<RequestLimits>>,
     progress_throttle: Arc<ProgressThrottle>,
-    delivery_stats: Arc<DeliveryStats>,
 }
 
 struct RequestLimits {
@@ -90,7 +90,6 @@ impl TelegramMessenger {
         error_formatter: Arc<ErrorFormatter>,
         timeouts_cfg: Arc<TimeoutsConfig>,
         progress_throttle: Arc<ProgressThrottle>,
-        delivery_stats: Arc<DeliveryStats>,
     ) -> Self {
         Self {
             bot,
@@ -98,7 +97,6 @@ impl TelegramMessenger {
             timeouts_cfg,
             limits: Arc::new(Mutex::new(RequestLimits::default())),
             progress_throttle,
-            delivery_stats,
         }
     }
 
@@ -450,7 +448,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
                 .has_spoiler_option(media_options.has_spoiler.then_some(true))
@@ -490,6 +488,7 @@ impl MessengerPort for TelegramMessenger {
     async fn upload_audio(&self, request: UploadAudioRequest<'_>) -> Result<UploadedMedia, MessengerError> {
         let UploadAudioRequest {
             outcome,
+            media_options,
             target,
             media_for_upload:
                 MediaForUpload {
@@ -511,7 +510,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, caption, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, caption, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaAudio::new(audio)
                 .title_option(title)
@@ -562,7 +561,7 @@ impl MessengerPort for TelegramMessenger {
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = self
             .send_photo(outcome, media_options.has_spoiler, target, photo, caption, deadline)
             .await?;
@@ -580,7 +579,7 @@ impl MessengerPort for TelegramMessenger {
             webpage_url,
             link_label,
         } = request;
-        let caption = upload_caption(target, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
         let message = self
             .send_photo(
                 outcome,
@@ -608,6 +607,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -620,7 +620,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -638,6 +637,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -649,7 +649,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -668,6 +667,7 @@ impl MessengerPort for TelegramMessenger {
                         .map(|id| ReplyParameters::new().message_id(id).allow_sending_without_reply(true)),
                 )
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -679,7 +679,6 @@ impl MessengerPort for TelegramMessenger {
             Some(self.timeouts_cfg.send_by_id),
         )
         .await?;
-        self.delivery_stats.record(1);
         Ok(SentMessage {
             message_id: message.message_id(),
         })
@@ -691,6 +690,7 @@ impl MessengerPort for TelegramMessenger {
                 .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
                 .start_timestamp_option(request.media_options.start_timestamp)
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -707,9 +707,6 @@ impl MessengerPort for TelegramMessenger {
         let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
             .await
             .map(|_| ());
-        if result.is_ok() {
-            self.delivery_stats.record(1);
-        }
         media_edit_result(result)
     }
 
@@ -717,6 +714,7 @@ impl MessengerPort for TelegramMessenger {
         let method = methods::EditMessageMedia::new(
             InputMediaAudio::new(InputFile::id(request.remote_id))
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -732,9 +730,6 @@ impl MessengerPort for TelegramMessenger {
         let result = with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id))
             .await
             .map(|_| ());
-        if result.is_ok() {
-            self.delivery_stats.record(1);
-        }
         media_edit_result(result)
     }
 
@@ -743,6 +738,7 @@ impl MessengerPort for TelegramMessenger {
             InputMediaPhoto::new(InputFile::id(request.remote_id))
                 .has_spoiler_option(request.media_options.has_spoiler.then_some(true))
                 .caption_option(caption_with_link(
+                    request.media_options,
                     request.caption,
                     request.description,
                     request.link_label,
@@ -756,7 +752,6 @@ impl MessengerPort for TelegramMessenger {
             EditTarget::InlineMessage { inline_message_id } => method.inline_message_id(inline_message_id),
         };
         with_retries(self, Some(request.outcome), method, 2, Some(self.timeouts_cfg.send_by_id)).await?;
-        self.delivery_stats.record(1);
         Ok(())
     }
 
@@ -793,6 +788,7 @@ impl MessengerPort for TelegramMessenger {
                         None
                     } else {
                         caption_with_link(
+                            request.media_options,
                             request.caption,
                             item.description.as_deref(),
                             request.link_label,
@@ -893,7 +889,6 @@ impl TelegramMessenger {
             self.spawn_delete_message(chat_id, message_id);
             None
         } else {
-            self.delivery_stats.record(1);
             Some(SentMessage { message_id })
         };
         Ok(UploadedMedia {
@@ -980,6 +975,9 @@ impl From<&RichBlock> for InputRichBlock {
         match block {
             RichBlock::Heading(text) => InputRichBlockSectionHeading::new(text.as_str(), 2_u8).into(),
             RichBlock::Paragraph(text) => InputRichBlockParagraph::new(text.as_str()).into(),
+            RichBlock::ExpandableBlockquote(text) => {
+                InputRichBlockExpandableBlockQuotation::new([InputRichBlockParagraph::new(text.as_str())]).into()
+            }
             RichBlock::Photo(png) => {
                 InputRichBlockPhoto::new(InputMediaPhoto::new(InputFile::buffered_with_name(png.clone(), "trends.png"))).into()
             }
@@ -1066,6 +1064,7 @@ fn upload_reply_parameters(target: UploadTarget) -> Option<ReplyParameters> {
 
 fn upload_caption(
     target: UploadTarget,
+    media_options: MediaOptions,
     caption: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
@@ -1073,18 +1072,22 @@ fn upload_caption(
 ) -> Option<String> {
     match target {
         UploadTarget::Staging { .. } => link_label.map(|label| media_link(webpage_url, label)),
-        _ => caption_with_link(caption, description, link_label, Some(webpage_url)),
+        _ => caption_with_link(media_options, caption, description, link_label, Some(webpage_url)),
     }
 }
 
 /// A custom caption, or the expandable source description, followed by the source link when visible.
 fn caption_with_link(
+    media_options: MediaOptions,
     caption: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
     webpage_url: Option<&Url>,
 ) -> Option<String> {
     let link = webpage_url.zip(link_label).map(|(url, label)| media_link(url, label));
+    if media_options.hide_caption {
+        return link;
+    }
     let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let description = description?.trim();
@@ -1277,14 +1280,7 @@ async fn media_groups(
         )
         .await
         {
-            Ok(new_messages) => {
-                if new_messages.len() == group_len {
-                    messenger
-                        .delivery_stats
-                        .record(i64::try_from(group_len).expect("Telegram group length fits in i64"));
-                }
-                messages.extend(new_messages);
-            }
+            Ok(new_messages) => messages.extend(new_messages),
             Err(err) => {
                 warn!("Skip {group_len} media count to send");
                 failures.push((start..start + group_len, MessengerError::from(err)));
@@ -1383,7 +1379,6 @@ mod upload_deadline_tests {
 #[cfg(test)]
 mod rate_limit_tests {
     use super::*;
-    use crate::entities::MediaOptions;
     use crate::{
         entities::MediaInPlaylist,
         services::{messenger::Button, queue::test_support::Fixture},
@@ -1539,6 +1534,7 @@ mod rate_limit_tests {
                 media_options: MediaOptions {
                     has_spoiler: true,
                     start_timestamp: Some(4),
+                    ..MediaOptions::default()
                 },
                 shared_caption: true,
                 chat_id: 1,
@@ -1690,6 +1686,7 @@ mod rate_limit_tests {
                 media_options: MediaOptions {
                     has_spoiler: true,
                     start_timestamp: Some(4),
+                    ..MediaOptions::default()
                 },
                 target: UploadTarget::Edit {
                     chat_id: 321,
@@ -1737,6 +1734,7 @@ mod rate_limit_tests {
                     media_options: MediaOptions {
                         has_spoiler: enabled,
                         start_timestamp: enabled.then_some(125),
+                        ..MediaOptions::default()
                     },
                     chat_id: 1,
                     reply_to_message_id: None,
@@ -1795,6 +1793,7 @@ mod rate_limit_tests {
                         media_options: MediaOptions {
                             has_spoiler: true,
                             start_timestamp: Some(12),
+                            ..MediaOptions::default()
                         },
                         target,
                         remote_id: "synthetic-file-id",
@@ -2286,33 +2285,6 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
-    async fn rich_trends_edit_attaches_one_chart_photo() {
-        let fixture = Fixture::new().await;
-        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
-        let blocks = [RichBlock::Photo(Bytes::from_static(b"synthetic-chart-bytes"))];
-        test_messenger(server.address, &fixture)
-            .edit_rich_menu(EditRichMenuRequest {
-                outcome: None,
-                target: MenuMessage::ChatMessage {
-                    chat_id: 1,
-                    message_id: 42,
-                },
-                blocks: &blocks,
-            })
-            .await
-            .unwrap();
-        let request = server.request.await.unwrap();
-        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
-        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
-        let blocks = payload["blocks"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["type"], "photo");
-        let attachment = blocks[0]["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
-        assert!(request.contains(&format!("name=\"{attachment}\"; filename=\"trends.png\"")));
-        assert!(request.contains("synthetic-chart-bytes"));
-    }
-
-    #[tokio::test]
     async fn rich_menu_edits_send_native_buttons_with_radio_indicators() {
         let fixture = Fixture::new().await;
         let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
@@ -2605,7 +2577,6 @@ mod rate_limit_tests {
             Arc::new(ErrorFormatter::new("synthetic")),
             Arc::new(TimeoutsConfig::default()),
             Arc::new(ProgressThrottle::new(fixture.connection())),
-            Arc::new(DeliveryStats::default()),
         )
     }
 
@@ -2769,7 +2740,6 @@ mod rate_limit_tests {
             Arc::new(ErrorFormatter::new("synthetic")),
             Arc::new(TimeoutsConfig::default()),
             Arc::new(ProgressThrottle::new(fixture.connection())),
-            Arc::new(DeliveryStats::default()),
         );
         let temp_dir = TempDir::new().unwrap();
         let url = Url::parse("https://example.test/media").unwrap();

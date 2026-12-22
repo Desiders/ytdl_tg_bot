@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "الإحصاءات"
 body = """
-<b>الإحصاءات</b>
 - إجمالي المحادثات: %{chats_count}
 - حسب النوع:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "غير متاح"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "تعذّر جلب الإحصاءات"
 
-trends_title = "التنزيلات والمحادثات"
 trends_period = "%{days} يومًا"
 trends_all_time = "كل الوقت"
-trends_as_of = "حتى %{date} UTC · %{chats} محادثة معروفة"
-trends_downloads_line = "التنزيلات المُسلّمة"
-trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة منذ تشغيل البوت"
+trends_downloads_line = "التنزيلات المخزنة مؤقتًا"
+trends_downloads_average = "متوسط متحرك لما يصل إلى سبعة أيام كاملة بالتوقيت العالمي"
 trends_chats_line = "المحادثات المعروفة"
-trends_pending = "تظهر البيانات بعد أول يوم كامل بالتوقيت العالمي منذ تشغيل البوت"
 trends_unavailable = "الاتجاهات غير متاحة مؤقتًا."
-trends_overview = "نظرة عامة"
 
 [progress]
 sending = "جارٍ الإرسال..."
@@ -205,7 +201,7 @@ group_start_help = "أرسل رابطًا لتنزيل فيديو أو ملف ص
 music_recognition = "يمكنني أيضًا التعرّف على الأغنية من تسجيل صوتي."
 successful_sources = "المصادر التي نجح التنزيل منها — %{count}."
 settings = "<b>الإعدادات</b>"
-group_settings = "<b>الإعدادات</b>\nتنطبق إعدادات اللغة وصيغة الفيديو وإظهار الرابط في الوصف عليك وحدك. أمّا قائمة الاستثناءات فتسري على الجميع في هذه المحادثة."
+group_settings = "<b>الإعدادات</b>\nتنطبق إعدادات اللغة وصيغة الفيديو وإعدادات وصف الوسائط والرابط عليك وحدك. أمّا قائمة الاستثناءات فتسري على الجميع في هذه المحادثة."
 language = "<b>اللغة</b>"
 help = "<b>المساعدة</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ رجوع"
 btn_cancel = "❌ إلغاء"
 btn_refresh = "🔄 تحديث"
 btn_link_visibility = "🔗 الرابط في الوصف"
+btn_caption_visibility = "📝 وصف الوسائط"
+caption_visibility_error = "تعذّر تغيير إعداد وصف الوسائط."
 btn_video_format = "🎞 صيغة الفيديو"
 btn_domains = "🚫 النطاقات المستثناة"
 btn_add = "➕ إضافة"

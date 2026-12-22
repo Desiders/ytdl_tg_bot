@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "आँकड़े"
 body = """
-<b>आँकड़े</b>
 - कुल चैट: %{chats_count}
 - चैट के प्रकार के अनुसार:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "उपलब्ध नहीं"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "आँकड़े नहीं मिल सके"
 
-trends_title = "डाउनलोड और चैट"
 trends_period = "%{days} दिन"
 trends_all_time = "पूरे समय"
-trends_as_of = "%{date} UTC तक · %{chats} ज्ञात चैट"
-trends_downloads_line = "भेजे गए डाउनलोड"
-trends_downloads_average = "बॉट के इस सत्र के अधिकतम 7 पूरे दिनों का रोलिंग औसत"
+trends_downloads_line = "कैश में सहेजे गए डाउनलोड"
+trends_downloads_average = "अधिकतम 7 पूरे यूटीसी दिनों का रोलिंग औसत"
 trends_chats_line = "ज्ञात चैट"
-trends_pending = "बॉट के इस सत्र के पहले पूरे यूटीसी दिन के बाद दिखेगा"
 trends_unavailable = "रुझान अस्थायी रूप से उपलब्ध नहीं हैं।"
-trends_overview = "सारांश"
 
 [progress]
 sending = "भेजा जा रहा है..."
@@ -205,7 +201,7 @@ group_start_help = "वीडियो, ऑडियो, फ़ोटो या 
 music_recognition = "मैं ऑडियो रिकॉर्डिंग से गाना भी पहचान सकता हूँ।"
 successful_sources = "सफल डाउनलोड वाले स्रोत — %{count}।"
 settings = "<b>सेटिंग</b>"
-group_settings = "<b>सेटिंग</b>\nभाषा, वीडियो फ़ॉर्मैट और कैप्शन में लिंक दिखाने की सेटिंग सिर्फ़ आप पर लागू होती हैं। डोमेन की सूची पूरे ग्रुप के लिए एक ही है।"
+group_settings = "<b>सेटिंग</b>\nभाषा, वीडियो फ़ॉर्मैट और मीडिया कैप्शन और लिंक दिखाने की सेटिंग सिर्फ़ आप पर लागू होती हैं। डोमेन की सूची पूरे ग्रुप के लिए एक ही है।"
 language = "<b>भाषा</b>"
 help = "<b>मदद</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ वापस"
 btn_cancel = "❌ रद्द करें"
 btn_refresh = "🔄 रीफ़्रेश करें"
 btn_link_visibility = "🔗 कैप्शन में लिंक"
+btn_caption_visibility = "📝 मीडिया कैप्शन"
+caption_visibility_error = "मीडिया कैप्शन की सेटिंग नहीं बदली जा सकी।"
 btn_video_format = "🎞 वीडियो फ़ॉर्मैट"
 btn_domains = "🚫 डोमेन की सूची"
 btn_add = "➕ जोड़ें"

@@ -410,7 +410,7 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.id.clone(),
+                                id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
                                 description: media.description.clone(),
                                 media_format_id: format.id,
@@ -783,7 +783,7 @@ where
                             .add_downloaded_media
                             .execute(downloaded_media::AddMediaInput {
                                 file_id: uploaded.remote_id.to_string(),
-                                id: media.id.clone(),
+                                id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
                                 description: media.description.clone(),
                                 media_format_id: format.id,
@@ -861,6 +861,7 @@ impl<Messenger> Random<Messenger> {
 }
 
 pub struct RandomInput<'a> {
+    pub media_options: MediaOptions,
     pub message_id: i64,
     pub chat_id: i64,
     pub params: &'a Params,
@@ -889,7 +890,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
-                        media_options: MediaOptions::default(),
+                        media_options: input.media_options,
                         outcome: &ExecutionOutcome::default(),
                         shared_caption: false,
                         chat_id: input.chat_id,

@@ -101,6 +101,7 @@ impl fmt::Display for Thumbnail {
 #[derive(Debug, Clone)]
 pub struct Media {
     pub id: String,
+    pub scoped_cache_id: Option<String>,
     pub display_id: Option<String>,
     pub description: Option<String>,
     pub webpage_url: Url,
@@ -115,6 +116,17 @@ pub struct Media {
 }
 
 impl Media {
+    pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
+
+    pub fn cache_id(&self, media_format_id: Option<i64>) -> &str {
+        if media_format_id.is_none() {
+            if let Some(id) = &self.scoped_cache_id {
+                return id;
+            }
+        }
+        &self.id
+    }
+
     pub fn photo_url<T>(&self, formats: &[(MediaFormat, T)]) -> Option<&Url> {
         match formats {
             [(format, _)] if format.format_id == proto::PHOTO_FORMAT_ID => self.direct_url.as_ref(),
@@ -363,6 +375,7 @@ impl From<MediaWithFormat> for Media {
     ) -> Self {
         Self {
             id,
+            scoped_cache_id: None,
             display_id,
             description,
             webpage_url,

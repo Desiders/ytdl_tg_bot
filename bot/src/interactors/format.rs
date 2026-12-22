@@ -24,8 +24,8 @@ use crate::{
         menu_access::MenuAccessInput,
         messenger::{
             format::{is_choice_visible, render},
-            AnswerCallbackRequest, EditMenuRequest, EditRichMenuRequest, EphemeralMessage, Keyboard, MenuMessage, MessengerError,
-            MessengerPort, RichBlock, SendRichMenuRequest, TextFormat,
+            AnswerCallbackRequest, DeleteMessageRequest, EditMenuRequest, EditRichMenuRequest, EphemeralMessage, Keyboard, MenuMessage,
+            MessengerError, MessengerPort, RichBlock, SendRichMenuRequest, TextFormat,
         },
         node_router::{list_media_formats, GetMediaInfoErrorKind, NodeRouter},
         queue::RedisJobQueue,
@@ -65,6 +65,7 @@ impl FormatSelection {
         job.media_type = media_type;
         job.chat_cfg.clone_from(chat_cfg);
         job.link_is_visible = chat_cfg.link_is_visible;
+        job.media_options = job.media_options.with_caption_preference(Some(chat_cfg));
         job.selected_media = if let Some((id, format)) = format {
             Some(SelectedMedia {
                 media_format_id: id,
@@ -252,6 +253,37 @@ async fn send_rich_menu(
     }
 }
 
+async fn send_command_menu(
+    messenger: &impl MessengerPort,
+    access: &MenuAccessInput<'_>,
+    chat_cfg: &ChatConfig,
+    message_id: Option<i64>,
+    blocks: &[RichBlock],
+) -> Result<Option<MenuMessage>, HandlerError> {
+    let message_id = message_id.filter(|&id| id > 0);
+    let target = send_rich_menu(
+        messenger,
+        None,
+        access.chat_id,
+        chat_cfg,
+        message_id,
+        access.ephemeral_message_id,
+        blocks,
+    )
+    .await?;
+    if let (Some(MenuMessage::EphemeralMessage { chat_id, .. }), Some(message_id), None) = (target, message_id, access.ephemeral_message_id)
+    {
+        let _ = messenger
+            .delete_message(DeleteMessageRequest {
+                outcome: None,
+                chat_id,
+                message_id,
+            })
+            .await;
+    }
+    Ok(target)
+}
+
 pub struct OpenInput<'a> {
     pub access: MenuAccessInput<'a>,
     pub message_id: i64,
@@ -283,13 +315,11 @@ where
         let blocks = [RichBlock::Paragraph(
             t!(key, locale = input.chat_cfg.locale().as_str()).into_owned(),
         )];
-        let Some(target) = send_rich_menu(
+        let Some(target) = send_command_menu(
             self.messenger.as_ref(),
-            None,
-            chat_id,
+            &input.access,
             input.chat_cfg,
-            (input.message_id > 0).then_some(input.message_id),
-            input.access.ephemeral_message_id,
+            Some(input.message_id),
             &blocks,
         )
         .await?

@@ -28,7 +28,9 @@ use crate::{
     utils::ErrorFormatter,
     value_objects::{
         format::OPEN_VIDEO_PREFERENCES,
-        menu::{DeleteDomain, DomainKey, MenuState, OpenScreen, Screen, SetLanguage, SetLinkVisibility},
+        menu::{
+            DeleteDomain, DomainKey, MediaVisibility, MenuState, OpenScreen, Screen, SetCaptionVisibility, SetLanguage, SetLinkVisibility,
+        },
         ChatType,
     },
 };
@@ -167,7 +169,7 @@ where
         }
         let domains = &input.exclude_domains.0;
         let screen = match input.screen {
-            Screen::Trends | Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
+            Screen::TrendPeriod { .. } if input.access.chat_type != ChatType::Private => Screen::Stats,
             screen => existing_screen(screen, domains),
         };
         if let Err(err) = track_input(screen, input.fsm).await {
@@ -197,14 +199,15 @@ where
         }
 
         let locale = input.chat_cfg.locale();
-        if matches!(screen, Screen::Trends | Screen::TrendPeriod { .. }) {
-            self.show_trends(screen, input.target, locale).await;
+        if input.access.chat_type == ChatType::Private && matches!(screen, Screen::Stats | Screen::TrendPeriod { .. }) {
+            self.show_stats(screen, input.target, locale).await;
             return Ok(());
         }
         let page = Page {
             locale,
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
             link_is_visible: input.chat_cfg.link_is_visible,
+            media_captions_visible: !input.chat_cfg.media_captions_hidden,
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
             src_url: &self.cfg.bot.src_url,
@@ -473,14 +476,14 @@ where
     }
 }
 
-pub struct SetMenuLinkVisibility<Messenger> {
+pub struct SetMenuMediaVisibility<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     update_chat_cfg: Arc<chat::UpdateChatConfig>,
     open_menu: Arc<OpenMenu<Messenger>>,
     access: Arc<MenuAccess<Messenger>>,
 }
 
-impl<Messenger> SetMenuLinkVisibility<Messenger> {
+impl<Messenger> SetMenuMediaVisibility<Messenger> {
     #[must_use]
     pub const fn new(
         error_formatter: Arc<ErrorFormatter>,
@@ -497,23 +500,23 @@ impl<Messenger> SetMenuLinkVisibility<Messenger> {
     }
 }
 
-pub struct SetMenuLinkVisibilityInput<'a> {
+pub struct SetMenuMediaVisibilityInput<'a> {
     pub target: MenuTarget<'a>,
-    pub link_is_visible: bool,
+    pub setting: MediaVisibility,
     pub chat_cfg: &'a ChatConfig,
     pub exclude_domains: &'a ChatConfigExcludeDomains,
     pub fsm: &'a Fsm,
     pub access: MenuAccessInput<'a>,
 }
 
-impl<Messenger> Interactor<SetMenuLinkVisibilityInput<'_>> for &SetMenuLinkVisibility<Messenger>
+impl<Messenger> Interactor<SetMenuMediaVisibilityInput<'_>> for &SetMenuMediaVisibility<Messenger>
 where
     Messenger: MessengerPort,
 {
     type Output = ();
     type Err = HandlerError;
 
-    async fn execute(self, input: SetMenuLinkVisibilityInput<'_>) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: SetMenuMediaVisibilityInput<'_>) -> Result<Self::Output, Self::Err> {
         if !self
             .access
             .check(&input.access, input.chat_cfg, false, input.target.message())
@@ -521,17 +524,16 @@ where
         {
             return Ok(());
         }
-        let (chat_cfg, notice) = match self
-            .update_chat_cfg
-            .execute(chat::UpdateChatConfigInput {
-                dto: ChatConfigUpdate::new(input.chat_cfg.tg_id).with_link_is_visible(input.link_is_visible),
-            })
-            .await
-        {
+        let dto = ChatConfigUpdate::new(input.chat_cfg.tg_id);
+        let (dto, error_key) = match input.setting {
+            MediaVisibility::Link(visible) => (dto.with_link_is_visible(visible), "link_visibility.error"),
+            MediaVisibility::Captions(visible) => (dto.with_media_captions_hidden(!visible), "menu.caption_visibility_error"),
+        };
+        let (chat_cfg, notice) = match self.update_chat_cfg.execute(chat::UpdateChatConfigInput { dto }).await {
             Ok(chat_cfg) => (chat_cfg, None),
             Err(err) => {
                 error!(err = %self.error_formatter.format(&err), "Update error");
-                let notice = t!("link_visibility.error", locale = input.chat_cfg.locale().as_str()).into_owned();
+                let notice = t!(error_key, locale = input.chat_cfg.locale().as_str()).into_owned();
                 (input.chat_cfg.clone(), Some(Notice::new(notice)))
             }
         };
@@ -849,6 +851,7 @@ struct Page<'a> {
     locale: Locale,
     is_group: bool,
     link_is_visible: bool,
+    media_captions_visible: bool,
     domains: &'a [String],
     max_file_size_in_mb: u64,
     src_url: &'a str,
@@ -896,7 +899,7 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                 open(label("menu.btn_settings"), Screen::Settings),
                 open(label("menu.btn_language"), Screen::Language),
                 open(label("menu.btn_help"), Screen::Help),
-                open(label("menu.btn_stats"), if page.is_group { Screen::Stats } else { Screen::Trends }),
+                open(label("menu.btn_stats"), Screen::Stats),
                 Button {
                     text: label("menu.btn_source"),
                     action: ButtonAction::Url(page.src_url.to_owned()),
@@ -920,6 +923,12 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                     text: with_tick(&label("menu.btn_link_visibility"), page.link_is_visible),
                     action: callback(&SetLinkVisibility {
                         visible: !page.link_is_visible,
+                    }),
+                },
+                Button {
+                    text: with_tick(&label("menu.btn_caption_visibility"), page.media_captions_visible),
+                    action: callback(&SetCaptionVisibility {
+                        visible: !page.media_captions_visible,
                     }),
                 },
                 Button {
@@ -975,10 +984,10 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
             page.stats.clone(),
             vec![
                 open(label("menu.btn_refresh"), Screen::Stats),
-                back(if page.is_group { Screen::Main } else { Screen::Trends }),
+                back(Screen::Main),
             ],
         ),
-        Screen::Trends | Screen::TrendPeriod { .. } => unreachable!("Trends have a Rich Message renderer"),
+        Screen::TrendPeriod { .. } => unreachable!("Statistics periods have a Rich Message renderer"),
         Screen::Domains => {
             let text = t!(
                 "menu.domains",
@@ -1065,6 +1074,7 @@ mod tests {
             locale: Locale::En,
             is_group: false,
             link_is_visible: true,
+            media_captions_visible: true,
             domains,
             max_file_size_in_mb: 50,
             src_url: "https://example.com/source",

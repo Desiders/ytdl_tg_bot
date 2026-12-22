@@ -152,6 +152,7 @@ pub enum ButtonStyle {
 pub enum RichBlock {
     Heading(String),
     Paragraph(String),
+    ExpandableBlockquote(String),
     Photo(bytes::Bytes),
     Choice { button: Button, selected: bool, is_best: bool },
     Buttons(Vec<Button>),
@@ -255,6 +256,7 @@ pub struct UploadVideoRequest<'a> {
 
 pub struct UploadAudioRequest<'a> {
     pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,

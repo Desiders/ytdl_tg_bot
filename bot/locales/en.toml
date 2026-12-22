@@ -85,8 +85,8 @@ To exclude it again, use <code>/add_exclude_domain</code>.\
 """
 
 [stats]
+title = "Statistics"
 body = """
-<b>Statistics</b>
 - Total chats: %{chats_count}
 - By type:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "Unavailable"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
 
-trends_title = "Downloads and chats"
 trends_period = "%{days} days"
 trends_all_time = "All time"
-trends_as_of = "Through %{date} UTC · %{chats} known chats"
-trends_downloads_line = "Downloads served"
-trends_downloads_average = "Rolling average of up to 7 complete days in this bot run"
+trends_downloads_line = "Cached downloads"
+trends_downloads_average = "Rolling average over up to 7 completed UTC days"
 trends_chats_line = "Known chats"
-trends_pending = "Appears after the first complete UTC day of this bot run"
 trends_unavailable = "Trends are temporarily unavailable."
-trends_overview = "Overview"
 
 [progress]
 sending = "Sending..."
@@ -205,7 +201,7 @@ group_start_help = "Send me a link to download a video, audio file, photo or pos
 music_recognition = "I can also identify a song from an audio recording."
 successful_sources = "Sources with successful downloads — %{count}."
 settings = "<b>Settings</b>"
-group_settings = "<b>Settings</b>\nLanguage, video format and caption links are personal. The list of excluded domains applies to everyone in this chat."
+group_settings = "<b>Settings</b>\nLanguage, video format, media captions, and source links are personal. The list of excluded domains applies to everyone in this chat."
 language = "<b>Language</b>"
 help = "<b>Help</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ Back"
 btn_cancel = "❌ Cancel"
 btn_refresh = "🔄 Refresh"
 btn_link_visibility = "🔗 Link in captions"
+btn_caption_visibility = "📝 Media captions"
+caption_visibility_error = "Could not change media caption visibility."
 btn_video_format = "🎞 Video format"
 btn_domains = "🚫 Excluded domains"
 btn_add = "➕ Add"

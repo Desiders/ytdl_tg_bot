@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "Статистика"
 body = """
-<b>Статистика</b>
 - Количество чатов: %{chats_count}
 - По типам:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "Недоступна"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Не удалось получить статистику"
 
-trends_title = "Загрузки и чаты"
 trends_period = "%{days} дней"
 trends_all_time = "За всё время"
-trends_as_of = "По %{date} UTC · Известных чатов: %{chats}"
-trends_downloads_line = "Отправленные загрузки"
-trends_downloads_average = "Скользящее среднее за период до 7 полных дней с запуска бота"
+trends_downloads_line = "Загрузки в кэше"
+trends_downloads_average = "Скользящее среднее за период до 7 полных дней по UTC"
 trends_chats_line = "Известные чаты"
-trends_pending = "Данные появятся после первого полного дня по UTC с запуска бота"
 trends_unavailable = "Графики временно недоступны."
-trends_overview = "Сводка"
 
 [progress]
 sending = "Отправляю…"
@@ -205,7 +201,7 @@ group_start_help = "Пришли ссылку, и я скачаю видео, а
 music_recognition = "Ещё могу распознать трек по аудиозаписи."
 successful_sources = "Источники с успешными загрузками — %{count}."
 settings = "<b>Настройки</b>"
-group_settings = "<b>Настройки</b>\nЯзык, формат видео и видимость ссылки в подписи ты выбираешь для себя. Список исключений общий для всех участников чата."
+group_settings = "<b>Настройки</b>\nЯзык, формат видео и видимость подписей к медиа и ссылок ты выбираешь для себя. Список исключений общий для всех участников чата."
 language = "<b>Язык</b>"
 help = "<b>Помощь</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ Назад"
 btn_cancel = "❌ Отмена"
 btn_refresh = "🔄 Обновить"
 btn_link_visibility = "🔗 Ссылка в подписи"
+btn_caption_visibility = "📝 Подписи к медиа"
+caption_visibility_error = "Не удалось изменить видимость подписей к медиа."
 btn_video_format = "🎞 Формат видео"
 btn_domains = "🚫 Исключённые домены"
 btn_add = "➕ Добавить"

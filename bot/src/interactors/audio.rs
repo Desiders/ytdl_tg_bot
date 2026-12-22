@@ -316,6 +316,7 @@ where
 
                     let uploaded = match progress::send_with_status(
                         self.upload_media.execute(send_media::upload::SendAudioInput {
+                            media_options: input.media_options,
                             outcome: input.outcome,
                             target,
                             audio,
@@ -350,14 +351,15 @@ where
                         }
                     };
 
+                    let media_format_id = input.selected_media.map(|selected| selected.media_format_id);
                     if let Err(err) = self
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
-                            id: media.id,
+                            id: media.cache_id(media_format_id).to_owned(),
                             display_id: media.display_id,
                             description: media.description.clone(),
-                            media_format_id: input.selected_media.map(|selected| selected.media_format_id),
+                            media_format_id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
                             audio_language: audio_language.clone(),
                             sections: sections.clone(),
@@ -488,6 +490,7 @@ impl<Messenger> Random<Messenger> {
 }
 
 pub struct RandomInput<'a> {
+    pub media_options: MediaOptions,
     pub message_id: i64,
     pub chat_id: i64,
     pub params: &'a Params,
@@ -516,7 +519,7 @@ where
                 if let Err(err) = self
                     .send_playlist
                     .execute(send_media::id::SendPlaylistInput {
-                        media_options: MediaOptions::default(),
+                        media_options: input.media_options,
                         outcome: &ExecutionOutcome::default(),
                         shared_caption: false,
                         chat_id: input.chat_id,

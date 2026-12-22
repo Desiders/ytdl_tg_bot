@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "Thống kê"
 body = """
-<b>Thống kê</b>
 - Tổng số cuộc trò chuyện: %{chats_count}
 - Theo loại:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "Không khả dụng"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Không thể lấy thống kê"
 
-trends_title = "Lượt tải và cuộc trò chuyện"
 trends_period = "%{days} ngày"
 trends_all_time = "Toàn bộ thời gian"
-trends_as_of = "Đến %{date} UTC · %{chats} cuộc trò chuyện đã biết"
-trends_downloads_line = "Lượt tải đã gửi"
-trends_downloads_average = "Trung bình trượt tối đa 7 ngày trọn vẹn kể từ khi bot khởi chạy"
+trends_downloads_line = "Lượt tải trong bộ nhớ đệm"
+trends_downloads_average = "Trung bình trượt tối đa 7 ngày UTC trọn vẹn"
 trends_chats_line = "Cuộc trò chuyện đã biết"
-trends_pending = "Xuất hiện sau ngày UTC trọn vẹn đầu tiên kể từ khi bot khởi chạy"
 trends_unavailable = "Xu hướng tạm thời không khả dụng."
-trends_overview = "Tổng quan"
 
 [progress]
 sending = "Đang gửi..."
@@ -205,7 +201,7 @@ group_start_help = "Gửi liên kết để tải video, âm thanh, ảnh hoặc
 music_recognition = "Tôi cũng có thể nhận diện bài hát từ bản ghi âm."
 successful_sources = "Số nguồn đã tải thành công — %{count}."
 settings = "<b>Cài đặt</b>"
-group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và việc hiển thị liên kết chỉ áp dụng cho bạn. Danh sách loại trừ áp dụng cho cả nhóm."
+group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và chế độ hiển thị chú thích tệp và liên kết chỉ áp dụng cho bạn. Danh sách loại trừ áp dụng cho cả nhóm."
 language = "<b>Ngôn ngữ</b>"
 help = "<b>Trợ giúp</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ Quay lại"
 btn_cancel = "❌ Hủy"
 btn_refresh = "🔄 Làm mới"
 btn_link_visibility = "🔗 Liên kết trong chú thích"
+btn_caption_visibility = "📝 Chú thích tệp"
+caption_visibility_error = "Không thể thay đổi chế độ hiển thị chú thích tệp."
 btn_video_format = "🎞 Định dạng video"
 btn_domains = "🚫 Danh sách loại trừ"
 btn_add = "➕ Thêm"

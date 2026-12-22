@@ -18,7 +18,7 @@ use super::{
     config::MAX_EXCLUDE_DOMAINS,
     menu::{
         AddMenuDomain, AddMenuDomainInput, Fsm, MenuTarget, OpenMenu, OpenMenuInput, RemoveMenuDomain, RemoveMenuDomainInput,
-        SetMenuLanguage, SetMenuLanguageInput, SetMenuLinkVisibility, SetMenuLinkVisibilityInput,
+        SetMenuLanguage, SetMenuLanguageInput, SetMenuMediaVisibility, SetMenuMediaVisibilityInput,
     },
     stats::Stats,
     test_support, Interactor,
@@ -39,12 +39,12 @@ use crate::{
             UploadPhotoUrlRequest, UploadVideoRequest, UploadedMedia,
         },
         node_router, queue,
-        stats_trends::{DeliveryStats, Trends},
+        stats_trends::Trends,
     },
     utils::ErrorFormatter,
     value_objects::{
         format::OPEN_VIDEO_PREFERENCES,
-        menu::{DomainKey, MenuState, Screen},
+        menu::{DomainKey, MediaVisibility, MenuState, Screen},
         ChatType,
     },
 };
@@ -248,7 +248,7 @@ fn rich_blocks(blocks: &[RichBlock], lines: &mut Vec<String>) {
 
     for block in blocks {
         match block {
-            RichBlock::Heading(text) | RichBlock::Paragraph(text) => lines.push(text.clone()),
+            RichBlock::Heading(text) | RichBlock::Paragraph(text) | RichBlock::ExpandableBlockquote(text) => lines.push(text.clone()),
             RichBlock::Photo(bytes) => {
                 assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
                 lines.push("[chart photo]".into());
@@ -323,7 +323,6 @@ impl Fixture {
 
         let redis = queue::test_support::Fixture::new().await;
         let message_cache = Arc::new(MenuMessageCache::new(redis.connection()));
-        let delivery_stats = Arc::new(DeliveryStats::default());
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let menu_send_error = Arc::new(Mutex::new(None));
@@ -346,7 +345,7 @@ impl Fixture {
                 formatter.clone(),
                 messenger,
                 Arc::new(stats),
-                Arc::new(Trends::new(tx_manager.clone(), delivery_stats)),
+                Arc::new(Trends::new(tx_manager.clone())),
                 Arc::new(downloaded_media::GetSourceCount::new(tx_manager.clone())),
                 access.clone(),
                 message_cache.clone(),
@@ -466,7 +465,7 @@ fn domains(count: usize) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn trend_period_edits_one_photo_with_current_chat_counts() {
+async fn private_statistics_place_the_buttons_below_the_chart() {
     use crate::value_objects::menu::OpenScreen;
     use telers::callback_data::CallbackData as _;
 
@@ -483,14 +482,15 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
             fsm: &fixture.fsm,
         })
     };
-    open(Screen::Trends).await.unwrap();
+    open(OpenScreen::unpack("open:trends").unwrap().screen).await.unwrap();
     let events = fixture.events();
     assert_eq!(events[0], "answer None");
-    assert!(events[1].starts_with("edit rich "));
+    assert!(events[1].starts_with("edit rich Statistics\n- Total chats: 1"));
     assert_eq!(events[1].matches("[chart photo]").count(), 1);
-    assert!(events[1].contains("✓ 30 days"));
-    assert!(events[1].contains("[All time open:trend.all]"));
-    let callback = events[1]
+    let (_, buttons) = events[1].split_once("\n[chart photo]\n").unwrap();
+    assert!(buttons.contains("✓ 30 days"));
+    assert!(buttons.contains("[All time open:trend.all]"));
+    let callback = buttons
         .split_whitespace()
         .find(|word| *word == "open:trend.60]")
         .unwrap()
@@ -509,32 +509,14 @@ async fn trend_period_edits_one_photo_with_current_chat_counts() {
         .unwrap();
     open(screen).await.unwrap();
     let events = fixture.events();
-    assert!(events[3].contains("✓ 60 days"));
-    assert!(events[3].contains("1 known chats"));
+    assert!(events[3].starts_with("edit rich Statistics\n- Total chats: 2"));
     assert_eq!(events[3].matches("[chart photo]").count(), 1);
+    let (_, buttons) = events[3].split_once("\n[chart photo]\n").unwrap();
+    assert!(buttons.contains("✓ 60 days"));
     let refresh = t!("menu.btn_refresh", locale = "en");
-    assert!(events[3].contains(&format!("[chart photo]\n[{refresh} open:trend.60]")));
-
-    let mut older_group = Chat::new(-43, None, ChatType::Supergroup);
-    older_group.created_at -= time::Duration::days(365);
-    let oldest_chat = older_group.created_at.date();
-    chat::SaveChat::new(fixture.tx_manager.clone())
-        .execute(chat::SaveChatInput {
-            chat: older_group,
-            chat_config: ChatConfig::new(-43, false, "en".into()),
-        })
-        .await
-        .unwrap();
-    let all_time = OpenScreen::unpack("open:trend.all").unwrap().screen;
-    open(all_time).await.unwrap();
-    let events = fixture.events();
-    assert!(events[5].contains("✓ All time"));
-    assert!(events[5].contains("2 known chats"));
-    assert_eq!(events[5].matches("[chart photo]").count(), 1);
-    assert!(events[5].contains(&format!("[chart photo]\n[{refresh} open:trend.all]")));
-
-    let trends = Trends::new(fixture.tx_manager.clone(), Arc::new(DeliveryStats::default()));
-    assert_eq!(trends.load(None).await.unwrap().days.first().unwrap().date, oldest_chat);
+    let back = t!("menu.btn_back", locale = "en");
+    let actions = format!("[{refresh} open:trend.60] [{back} open:main]");
+    assert_eq!(buttons.lines().last(), Some(actions.as_str()));
 }
 
 #[tokio::test]
@@ -569,7 +551,7 @@ async fn statistics_answer_immediately_and_stay_available_when_redis_stalls() {
     timeout(Duration::from_secs(5), opening).await.unwrap().unwrap();
     let events = fixture.events();
     assert_eq!(events.len(), 2, "{events:?}");
-    assert!(events[1].starts_with("edit "));
+    assert!(events[1].starts_with("edit rich "));
     assert!(events[1].contains(t!("stats.queue_unavailable", locale = "en").as_ref()));
 }
 
@@ -763,16 +745,16 @@ async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
     let Saved { config, exclude_domains } = fixture.chat().await;
     assert!(config.link_is_visible);
 
-    SetMenuLinkVisibility::new(
+    SetMenuMediaVisibility::new(
         fixture.formatter.clone(),
         Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
         fixture.open_menu.clone(),
         fixture.access.clone(),
     )
-    .execute(SetMenuLinkVisibilityInput {
+    .execute(SetMenuMediaVisibilityInput {
         access: access_input(CHAT_ID, Some(CALLBACK_ID)),
         target: EDIT,
-        link_is_visible: false,
+        setting: MediaVisibility::Link(false),
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -828,15 +810,15 @@ async fn preference_interactors_reject_another_menu_user_before_saving() {
     })
     .await
     .unwrap();
-    SetMenuLinkVisibility::new(
+    SetMenuMediaVisibility::new(
         fixture.formatter.clone(),
         update_chat_cfg,
         fixture.open_menu.clone(),
         fixture.access.clone(),
     )
-    .execute(SetMenuLinkVisibilityInput {
+    .execute(SetMenuMediaVisibilityInput {
         target: target(),
-        link_is_visible: !config.link_is_visible,
+        setting: MediaVisibility::Link(!config.link_is_visible),
         chat_cfg: &config,
         exclude_domains: &exclude_domains,
         fsm: &fixture.fsm,
@@ -897,16 +879,16 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     .unwrap();
     personal = fixture.chat().await.config;
 
-    SetMenuLinkVisibility::new(
+    SetMenuMediaVisibility::new(
         fixture.formatter.clone(),
         update_chat_cfg,
         fixture.open_menu.clone(),
         fixture.access.clone(),
     )
-    .execute(SetMenuLinkVisibilityInput {
+    .execute(SetMenuMediaVisibilityInput {
         access: access_input(GROUP_ID, Some(CALLBACK_ID)),
         target: target(),
-        link_is_visible: false,
+        setting: MediaVisibility::Link(false),
         chat_cfg: &personal,
         exclude_domains: &group.exclude_domains,
         fsm: &fsm,
@@ -1297,6 +1279,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         media_options: MediaOptions {
             has_spoiler: true,
             start_timestamp: Some(125),
+            ..MediaOptions::default()
         },
         access: access_input(CHAT_ID, None),
         message_id: 10,
@@ -1536,6 +1519,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         MemoryStorage::new(),
         StorageKey::new(1, -7, CHAT_ID, None, None).destiny(FORMAT_FSM_DESTINY),
     );
+    events.lock().unwrap().clear();
     opener
         .execute(OpenInput {
             access: MenuAccessInput {
@@ -1548,6 +1532,7 @@ async fn rich_format_selects_and_confirms_one_current_choice() {
         })
         .await
         .unwrap();
+    assert_eq!(events.lock().unwrap().get(2).map(String::as_str), Some("delete -7:10"));
     assert!(last_event().contains(t!("format.group_choose_format", locale = "en").as_ref()));
     let group_input = |data| SelectInput {
         access: access_input(-7, Some(CALLBACK_ID)),

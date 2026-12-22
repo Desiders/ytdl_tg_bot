@@ -120,6 +120,7 @@ impl<Messenger> SendPhotoUrl<Messenger> {
 
 pub struct SendAudioInput<'a> {
     pub outcome: &'a ExecutionOutcome,
+    pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub audio: AudioForUpload,
     pub media_id: &'a str,
@@ -187,6 +188,7 @@ where
         self.messenger
             .upload_audio(UploadAudioRequest {
                 outcome: input.outcome,
+                media_options: input.media_options,
                 target: input.target,
                 media_for_upload: input.audio.file,
                 name: input.audio.title.as_deref().unwrap_or(input.media_id),

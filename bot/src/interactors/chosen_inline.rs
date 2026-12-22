@@ -430,7 +430,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(format.id).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: format.id,
@@ -654,6 +654,7 @@ where
 
             let file_id = match progress::send_with_status(
                 interactor.upload_media.execute(send_media::upload::SendAudioInput {
+                    media_options: input.media_options,
                     outcome: input.outcome,
                     target: UploadTarget::Staging {
                         chat_id: interactor.cfg.chat.receiver_chat_id,
@@ -722,7 +723,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,
@@ -948,7 +949,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.id.clone(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,
@@ -1108,6 +1109,7 @@ where
                     },
                     &mut result,
                     false,
+                    input.media_options.hide_caption,
                 )
                 .await
         } else {

@@ -8,6 +8,7 @@ use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use tracing::{debug, info, instrument, warn};
 use url::Url;
 use uuid::Uuid;
@@ -282,6 +283,7 @@ async fn get_media_by_url(
     if let Some(selected) = selected_media {
         let mut media = Media {
             id: selected.source_id.clone(),
+            scoped_cache_id: None,
             display_id: None,
             description: selected.description.clone(),
             webpage_url: selected.source_url.clone(),
@@ -377,6 +379,7 @@ async fn get_media_by_url(
         warn!("Empty playlist");
         return Ok(GetMediaByURLKind::Empty);
     }
+    let request_url = url;
     let single_resolved = resolved_urls.as_ref().and_then(|urls| match urls.as_slice() {
         [(_, url)] => Some(url),
         _ => None,
@@ -494,7 +497,7 @@ async fn get_media_by_url(
             error: GetMediaByURLErrorKind::TooLarge(item.max_file_size),
         });
     }
-    let playlist = playlist_from_response(response)?;
+    let playlist = playlist_from_response(response, request_url)?;
     let playlist_len = playlist.inner.len();
 
     let mut cached = vec![];
@@ -532,7 +535,7 @@ async fn get_media_by_url(
         if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
             if let Some(DownloadedMedia { file_id, description, .. }) = reader
                 .get(
-                    &media.id,
+                    media.cache_id(media_format_id),
                     domain,
                     if media_type == MediaType::Photo {
                         None
@@ -660,14 +663,31 @@ fn select_by_range(urls: Vec<Url>, range: Range) -> Vec<(i16, Url)> {
 }
 
 #[allow(clippy::result_large_err)]
-fn playlist_from_response(response: MediaInfoResponse) -> Result<Playlist, GetInfoErrorKind> {
+fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Result<Playlist, GetInfoErrorKind> {
+    #[derive(Deserialize)]
+    struct ExtractorInfo<'a> {
+        extractor_key: Option<&'a str>,
+    }
+
     let inner = response
         .entries
         .into_iter()
         .map(|entry| {
             let direct_url = entry.direct_url.as_deref().map(Url::parse).transpose()?;
+            // yt-dlp's Generic extractor can use a shared manifest basename as the media ID.
+            let scoped_cache_id = serde_json::from_str::<ExtractorInfo<'_>>(&entry.raw_info_json)
+                .is_ok_and(|info| info.extractor_key == Some("Generic"))
+                .then(|| {
+                    let mut digest = Sha256::new();
+                    digest.update(request_url.as_str().as_bytes());
+                    digest.update([0]);
+                    digest.update(entry.id.as_bytes());
+                    digest.update(entry.playlist_index.to_be_bytes());
+                    format!("{}{:x}", Media::SCOPED_CACHE_ID_PREFIX, digest.finalize())
+                });
             let media = Media {
                 id: entry.id,
+                scoped_cache_id,
                 display_id: entry.display_id,
                 description: entry.description,
                 webpage_url: Url::parse(&entry.webpage_url)?,
@@ -709,7 +729,7 @@ fn merge_info_json(shared: &str, format: &str) -> Result<String, serde_json::Err
 mod tests {
     use proto::downloader::{MediaEntry, MediaFormatEntry, MediaInfoResponse};
 
-    use super::playlist_from_response;
+    use super::{playlist_from_response, Url};
 
     #[test]
     fn merges_shared_info_json_into_each_format() {
@@ -730,7 +750,8 @@ mod tests {
             ..Default::default()
         };
 
-        let playlist = playlist_from_response(response).unwrap();
+        let url = Url::parse("https://media.example.test/test").unwrap();
+        let playlist = playlist_from_response(response, &url).unwrap();
 
         assert_eq!(
             playlist.inner[0].1[0].1,
@@ -756,8 +777,9 @@ mod tests {
             ..Default::default()
         };
 
+        let url = Url::parse("https://media.example.test/test").unwrap();
         assert!(matches!(
-            playlist_from_response(response),
+            playlist_from_response(response, &url),
             Err(super::GetInfoErrorKind::InvalidResponse(_))
         ));
     }

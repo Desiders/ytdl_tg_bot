@@ -85,8 +85,8 @@ removed_template = """
 """
 
 [stats]
+title = "آمار"
 body = """
-<b>آمار</b>
 - تعداد کل گفت‌وگوها: %{chats_count}
 - بر اساس نوع گفت‌وگو:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "در دسترس نیست"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "دریافت آمار ممکن نشد"
 
-trends_title = "دانلودها و گفتگوها"
 trends_period = "%{days} روز"
 trends_all_time = "همهٔ دوره‌ها"
-trends_as_of = "تا %{date} UTC · %{chats} گفتگوی شناخته‌شده"
-trends_downloads_line = "دانلودهای تحویل‌شده"
-trends_downloads_average = "میانگین متحرک حداکثر هفت روز کامل از زمان شروع بات"
+trends_downloads_line = "دانلودهای ذخیره‌شده در حافظهٔ نهان"
+trends_downloads_average = "میانگین متحرک حداکثر هفت روز کامل به وقت جهانی"
 trends_chats_line = "گفتگوهای شناخته‌شده"
-trends_pending = "داده‌ها پس از نخستین روز کامل به وقت جهانی از زمان شروع بات نمایش داده می‌شوند"
 trends_unavailable = "روندها موقتاً در دسترس نیستند."
-trends_overview = "نمای کلی"
 
 [progress]
 sending = "در حال ارسال..."
@@ -205,7 +201,7 @@ group_start_help = "پیوند ویدیو، فایل صوتی، عکس یا پس
 music_recognition = "از روی یک فایل صوتی هم می‌توانم آهنگ را شناسایی کنم."
 successful_sources = "منابع با دانلود موفق — %{count}."
 settings = "<b>تنظیمات</b>"
-group_settings = "<b>تنظیمات</b>\nزبان، فرمت ویدیو و نمایش پیوند در توضیحات فایل فقط برای خودتان تنظیم می‌شوند. فهرست استثناها برای همهٔ اعضای گروه یکسان است."
+group_settings = "<b>تنظیمات</b>\nزبان، فرمت ویدیو و نمایش توضیحات رسانه و پیوند فقط برای خودتان تنظیم می‌شوند. فهرست استثناها برای همهٔ اعضای گروه یکسان است."
 language = "<b>زبان</b>"
 help = "<b>راهنما</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ بازگشت"
 btn_cancel = "❌ لغو"
 btn_refresh = "🔄 به‌روزرسانی"
 btn_link_visibility = "🔗 پیوند در توضیحات فایل"
+btn_caption_visibility = "📝 توضیحات رسانه"
+caption_visibility_error = "تغییر نمایش توضیحات رسانه ممکن نبود."
 btn_video_format = "🎞 فرمت ویدیو"
 btn_domains = "🚫 فهرست استثناها"
 btn_add = "➕ افزودن"

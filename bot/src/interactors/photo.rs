@@ -355,7 +355,7 @@ pub(super) async fn upload<Messenger: MessengerPort>(
     if let Err(err) = cache
         .execute(downloaded_media::AddMediaInput {
             file_id: uploaded.remote_id.to_string(),
-            id: media.id.clone(),
+            id: media.cache_id(None).to_owned(),
             display_id: media.display_id.clone(),
             description: media.description.clone(),
             media_format_id: None,

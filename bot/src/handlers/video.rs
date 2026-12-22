@@ -32,7 +32,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options,
+            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -67,7 +67,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options,
+            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -102,7 +102,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options,
+            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -120,12 +120,18 @@ where
 }
 
 #[instrument(skip_all, fields(%message_id = message.message_id()))]
-pub async fn random<Messenger>(message: Message, params: Params, Inject(interactor): Inject<video::Random<Messenger>>) -> HandlerResult
+pub async fn random<Messenger>(
+    message: Message,
+    params: Params,
+    Extension(OwnChatConfig(own_chat_cfg)): Extension<OwnChatConfig>,
+    Inject(interactor): Inject<video::Random<Messenger>>,
+) -> HandlerResult
 where
     Messenger: MessengerPort,
 {
     interactor
         .execute(video::RandomInput {
+            media_options: MediaOptions::default().with_caption_preference(own_chat_cfg.as_ref()),
             message_id: message.message_id(),
             chat_id: message.chat().id(),
             params: &params,

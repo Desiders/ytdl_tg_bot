@@ -17,7 +17,6 @@ pub enum Screen {
     HelpInline,
     HelpGuest,
     Stats,
-    Trends,
     TrendPeriod { days: Option<u8> },
     Domains,
     DomainAdd,
@@ -95,7 +94,6 @@ impl CallbackDataValue for Screen {
             Self::HelpInline => "help_inline".to_owned(),
             Self::HelpGuest => "help_guest".to_owned(),
             Self::Stats => "stats".to_owned(),
-            Self::Trends => "trends".to_owned(),
             Self::TrendPeriod { days: Some(days) } => format!("trend.{days}"),
             Self::TrendPeriod { days: None } => "trend.all".to_owned(),
             Self::Domains => "domains".to_owned(),
@@ -119,8 +117,7 @@ impl CallbackDataValue for Screen {
             "help_arguments" => Self::HelpArguments,
             "help_inline" => Self::HelpInline,
             "help_guest" => Self::HelpGuest,
-            "stats" => Self::Stats,
-            "trends" => Self::Trends,
+            "stats" | "trends" => Self::Stats,
             "trend.all" => Self::TrendPeriod { days: None },
             "domains" => Self::Domains,
             "domain_add" => Self::DomainAdd,
@@ -181,6 +178,29 @@ pub struct SetLinkVisibility {
 }
 
 #[derive(Debug, Clone, CallbackData)]
+#[callback_data(prefix = "set_caption_visibility")]
+pub struct SetCaptionVisibility {
+    pub visible: bool,
+}
+
+pub enum MediaVisibility {
+    Link(bool),
+    Captions(bool),
+}
+
+impl From<SetLinkVisibility> for MediaVisibility {
+    fn from(value: SetLinkVisibility) -> Self {
+        Self::Link(value.visible)
+    }
+}
+
+impl From<SetCaptionVisibility> for MediaVisibility {
+    fn from(value: SetCaptionVisibility) -> Self {
+        Self::Captions(value.visible)
+    }
+}
+
+#[derive(Debug, Clone, CallbackData)]
 #[callback_data(prefix = "delete_domain")]
 pub struct DeleteDomain {
     pub domain: DomainKey,
@@ -203,7 +223,6 @@ mod tests {
             Screen::HelpInline,
             Screen::HelpGuest,
             Screen::Stats,
-            Screen::Trends,
             Screen::TrendPeriod { days: Some(30) },
             Screen::TrendPeriod { days: Some(60) },
             Screen::TrendPeriod { days: Some(90) },

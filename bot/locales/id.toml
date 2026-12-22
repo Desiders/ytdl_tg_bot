@@ -85,8 +85,8 @@ Untuk mengecualikannya lagi, gunakan <code>/add_exclude_domain</code>.\
 """
 
 [stats]
+title = "Statistik"
 body = """
-<b>Statistik</b>
 - Jumlah chat: %{chats_count}
 - Menurut jenis:
 %{chat_types}\
@@ -114,16 +114,12 @@ queue_unavailable = "Tidak tersedia"
 top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Gagal mengambil statistik"
 
-trends_title = "Unduhan dan obrolan"
 trends_period = "%{days} hari"
 trends_all_time = "Sepanjang waktu"
-trends_as_of = "Hingga %{date} UTC · %{chats} obrolan dikenal"
-trends_downloads_line = "Unduhan terkirim"
-trends_downloads_average = "Rata-rata berjalan hingga 7 hari penuh sejak bot dijalankan"
+trends_downloads_line = "Unduhan dalam cache"
+trends_downloads_average = "Rata-rata bergerak hingga 7 hari penuh dalam UTC"
 trends_chats_line = "Obrolan dikenal"
-trends_pending = "Data muncul setelah hari UTC penuh pertama sejak bot dijalankan"
 trends_unavailable = "Tren sementara tidak tersedia."
-trends_overview = "Ringkasan"
 
 [progress]
 sending = "Mengirim..."
@@ -205,7 +201,7 @@ group_start_help = "Kirim tautan untuk mengunduh video, audio, foto, atau postin
 music_recognition = "Aku juga bisa mengenali lagu dari rekaman audio."
 successful_sources = "Sumber dengan unduhan berhasil — %{count}."
 settings = "<b>Pengaturan</b>"
-group_settings = "<b>Pengaturan</b>\nBahasa, format video, dan tampilan tautan di keterangan hanya berlaku untukmu. Daftar pengecualian berlaku untuk seluruh chat."
+group_settings = "<b>Pengaturan</b>\nBahasa, format video, serta tampilan keterangan media dan tautan hanya berlaku untukmu. Daftar pengecualian berlaku untuk seluruh chat."
 language = "<b>Bahasa</b>"
 help = "<b>Bantuan</b>"
 domains = """
@@ -232,6 +228,8 @@ btn_back = "◀️ Kembali"
 btn_cancel = "❌ Batal"
 btn_refresh = "🔄 Muat ulang"
 btn_link_visibility = "🔗 Tautan di keterangan"
+btn_caption_visibility = "📝 Keterangan media"
+caption_visibility_error = "Tidak dapat mengubah tampilan keterangan media."
 btn_video_format = "🎞 Format video"
 btn_domains = "🚫 Daftar pengecualian"
 btn_add = "➕ Tambah"

@@ -4,7 +4,7 @@ use rust_i18n::t;
 use telers::errors::HandlerError;
 use tracing::error;
 
-use super::{rich_target, send_rich_menu};
+use super::{rich_target, send_command_menu};
 
 use crate::{
     entities::{ChatConfig, ChatConfigUpdate},
@@ -72,16 +72,7 @@ where
             return Ok(());
         }
         let blocks = render_preferences(input.chat_cfg.video_preferences, input.chat_cfg.locale(), Screen::Main);
-        send_rich_menu(
-            self.messenger.as_ref(),
-            None,
-            input.access.chat_id,
-            input.chat_cfg,
-            input.message_id.filter(|&id| id > 0),
-            input.access.ephemeral_message_id,
-            &blocks,
-        )
-        .await?;
+        send_command_menu(self.messenger.as_ref(), &input.access, input.chat_cfg, input.message_id, &blocks).await?;
         Ok(())
     }
 }
