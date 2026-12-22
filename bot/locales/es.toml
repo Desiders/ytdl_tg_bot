@@ -195,9 +195,8 @@ error = "No se pudo cambiar el idioma"
 name = "Español"
 
 [menu]
-main = "Envíame un enlace para descargar un video, un audio o una foto."
+main = "Envíame un enlace para descargar un video, un audio, una foto o una publicación."
 choose_section = "Elige una opción:"
-group_start_help = "Envíame un enlace para descargar un video, un audio, una foto o una publicación."
 music_recognition = "También puedo identificar una canción a partir de una grabación."
 successful_sources = "Fuentes con descargas exitosas — %{count}."
 settings = "<b>Ajustes</b>"

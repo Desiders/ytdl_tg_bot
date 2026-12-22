@@ -1068,21 +1068,23 @@ async fn menu_delivery_keeps_failed_commands_and_reports_missing_permissions() {
         assert_eq!(events.len(), 2 + usize::from(should_delete) + notice_events, "{events:?}");
         assert_eq!(events[0], "ephemeral send -2:1:None");
         assert!(events[1].starts_with("send "));
-        let sources = t!("menu.successful_sources", locale = locale.as_str(), count = 1);
-        assert!(!events[1].contains(sources.as_ref()));
+        let locale = locale.as_str();
+        let sources = t!("menu.successful_sources", locale = locale, count = 1);
+        let intro = t!("menu.main", locale = locale);
+        let music = t!("menu.music_recognition", locale = locale);
+        let greeting = format!("{intro} {music}\n\n{sources}");
         if screen == Screen::Main {
-            let intro = t!("menu.main", locale = locale.as_str());
-            let choose = t!("menu.choose_section", locale = locale.as_str());
-            assert!(events[1].starts_with(&format!("send {intro}\n\n{choose}")));
+            let choose = t!("menu.choose_section", locale = locale);
+            assert!(events[1].starts_with(&format!("send {greeting}\n\n{choose}")));
+        } else {
+            assert!(!events[1].contains(sources.as_ref()));
         }
         if should_delete {
             assert_eq!(events[2], "delete -2:7");
         } else if should_notify {
-            let admin_notice = t!("menu.bot_admin_required", locale = locale.as_str());
+            let admin_notice = t!("menu.bot_admin_required", locale = locale);
             if screen == Screen::Main {
-                let help = t!("menu.group_start_help", locale = locale.as_str());
-                let music = t!("menu.music_recognition", locale = locale.as_str());
-                assert_eq!(events[2], format!("notice -2 {help} {music}\n\n{admin_notice}"));
+                assert_eq!(events[2], format!("notice -2 {greeting}\n\n{admin_notice}"));
                 assert_eq!(events[3], "reply 7");
             } else {
                 assert_eq!(events[2], format!("notice -2 {admin_notice}"));

@@ -214,7 +214,7 @@ where
             news_url: self.cfg.bot.news_url.as_deref(),
             username: self.username(screen).await,
             stats: self.stats_text(screen, locale).await,
-            source_count: self.source_count(screen, input.access.chat_type).await,
+            source_count: self.source_count(screen).await,
         };
         let mut view = render(screen, &page);
 
@@ -230,7 +230,7 @@ where
                     command_message_id.filter(|_| screen == Screen::Main),
                     view,
                     input.notice,
-                    locale,
+                    &page,
                 )
                 .await;
             }
@@ -252,7 +252,7 @@ where
         command_message_id: Option<i64>,
         view: View,
         notice: Option<Notice>,
-        locale: Locale,
+        page: &Page<'_>,
     ) {
         // A new message has no callback answer to carry the notice, so the notice heads the text.
         let text = with_notice(notice, view.text);
@@ -268,11 +268,11 @@ where
         {
             match err {
                 MessengerError::AdministratorRequired(_) if ephemeral.is_some() => {
-                    let locale = locale.as_str();
+                    let locale = page.locale.as_str();
                     let admin_notice = t!("menu.bot_admin_required", locale = locale);
                     let text = if command_message_id.is_some() {
-                        let help = start_intro(&t!("menu.group_start_help", locale = locale), locale, true, None);
-                        format!("{help}\n\n{admin_notice}")
+                        let intro = start_intro(locale, page.source_count);
+                        format!("{intro}\n\n{admin_notice}")
                     } else {
                         admin_notice.into_owned()
                     };
@@ -367,8 +367,8 @@ where
         }
     }
 
-    async fn source_count(&self, screen: Screen, chat_type: ChatType) -> Option<usize> {
-        if screen != Screen::Main || chat_type != ChatType::Private {
+    async fn source_count(&self, screen: Screen) -> Option<usize> {
+        if screen != Screen::Main {
             return None;
         }
         match tokio::time::timeout(SOURCE_COUNT_TIMEOUT, self.get_source_count.execute()).await {
@@ -868,18 +868,15 @@ struct View {
 
 fn main_menu_text(page: &Page<'_>) -> String {
     let locale = page.locale.as_str();
-    let intro = t!("menu.main", locale = locale);
     let choose = t!("menu.choose_section", locale = locale);
-    let intro = start_intro(&intro, locale, !page.is_group, page.source_count);
+    let intro = start_intro(locale, page.source_count);
     format!("{intro}\n\n{choose}")
 }
 
-fn start_intro(intro: &str, locale: &str, show_music_recognition: bool, source_count: Option<usize>) -> String {
-    let mut text = intro.to_owned();
-    if show_music_recognition {
-        text.push(' ');
-        text.push_str(&t!("menu.music_recognition", locale = locale));
-    }
+fn start_intro(locale: &str, source_count: Option<usize>) -> String {
+    let intro = t!("menu.main", locale = locale);
+    let music = t!("menu.music_recognition", locale = locale);
+    let mut text = format!("{intro} {music}");
     if let Some(count) = source_count {
         text.push_str("\n\n");
         text.push_str(&t!("menu.successful_sources", locale = locale, count = count));
