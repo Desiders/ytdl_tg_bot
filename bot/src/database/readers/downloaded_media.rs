@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use sea_orm::{
     prelude::Expr,
-    sea_query::{Alias, Func},
+    sea_query::{
+        extension::postgres::{PgBinOper, PgExpr as _},
+        Alias, Func,
+    },
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, ExprTrait as _, FromQueryResult, QueryFilter as _, QueryOrder as _,
     QuerySelect as _,
 };
@@ -13,10 +16,40 @@ use crate::{
         interfaces::downloaded_media::DownloadedMediaReader,
         models::{downloaded_media, sea_orm_active_enums},
     },
-    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats},
+    entities::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats, Media},
     errors::ErrorKind,
     value_objects::MediaType,
 };
+
+fn domain_matches(domain: &str) -> Expr {
+    use downloaded_media::Column::Domain;
+
+    let stored = Expr::col(Domain);
+    let lower_domain = Func::lower(stored.clone());
+    let lower_search = Func::lower(domain);
+    let length = Func::char_length(stored).add(1);
+    let suffix = Func::cust("right").arg(lower_search.clone()).arg(length);
+    lower_domain
+        .clone()
+        .eq(lower_search)
+        .or(suffix.eq(Expr::val(".").concat(lower_domain)))
+}
+
+fn url_contains_token(search: &str, column: downloaded_media::Column) -> Expr {
+    let token = Expr::col(column);
+    // Generic extractor IDs can contain regex metacharacters.
+    let escaped = Func::cust("regexp_replace")
+        .arg(token.clone())
+        .arg(r"([\[\]\\.^$*+?(){}|])")
+        .arg(r"\\\1")
+        .arg("g");
+    let pattern = Expr::val("(^|[/?&=])").concat(escaped).concat("([&?/#]|$)");
+    token
+        .clone()
+        .ne("")
+        .and(Func::cust("strpos").arg(search).arg(token).gt(0))
+        .and(Expr::val(search).binary(PgBinOper::Regex, pattern))
+}
 
 pub struct SeaOrmDownloadedMediaReader<'a, Conn> {
     conn: &'a Conn,
@@ -32,7 +65,7 @@ impl<'a, Conn> SeaOrmDownloadedMediaReader<'a, Conn> {
 impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReader<'_, Conn> {
     async fn get(
         &self,
-        id: &str,
+        search: &str,
         domain: Option<&str>,
         audio_language: Option<&str>,
         media_type: MediaType,
@@ -41,23 +74,38 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         media_format_id: Option<i64>,
     ) -> Result<Option<DownloadedMedia>, ErrorKind<Infallible>> {
         use downloaded_media::{
-            Column::{AudioLanguage, CropEndTime, CropStartTime, Domain, Id, MediaFormatId, MediaType},
+            Column::{AudioLanguage, CropEndTime, CropStartTime, DisplayId, Domain, Id, MediaFormatId, MediaType},
             Entity,
         };
 
+        // A page-scoped row can only be reused through its complete cache ID.
+        let exact_id = media_format_id.is_some() || search.starts_with(Media::SCOPED_CACHE_ID_PREFIX);
+        let id_matches = Expr::col(Id).eq(search);
+        let search_matches = if exact_id {
+            id_matches
+        } else {
+            id_matches
+                .or(Expr::col(DisplayId).eq(search))
+                .or(url_contains_token(search, Id))
+                .or(url_contains_token(search, DisplayId))
+                .and(Id.not_like(format!("{}%", Media::SCOPED_CACHE_ID_PREFIX)))
+                .and(Id.not_like("generic:%"))
+        };
         let mut query = Entity::find()
             .filter(MediaType.eq(sea_orm_active_enums::MediaType::from(media_type)))
             .filter(match media_format_id {
                 Some(id) => MediaFormatId.eq(id),
                 None => MediaFormatId.is_null(),
             })
-            .filter(Id.eq(id));
+            .filter(search_matches);
         query = match audio_language {
             Some(lang) => query.filter(AudioLanguage.eq(lang)),
-            None => query.filter(AudioLanguage.is_null()),
+            None if exact_id => query.filter(AudioLanguage.is_null()),
+            None => query,
         };
         query = match domain {
-            Some(domain) => query.filter(Domain.eq(domain.trim_start_matches("www."))),
+            Some(domain) if exact_id => query.filter(Domain.eq(domain.trim_start_matches("www."))),
+            Some(domain) => query.filter(domain_matches(domain)),
             None => query.filter(Domain.is_null()),
         };
         if let Some(time) = crop_start_time {
@@ -206,7 +254,7 @@ mod tests {
             models::downloaded_media::{Column, Entity},
             repos::downloaded_media::SeaOrmDownloadedMediaRepo,
         },
-        entities::DownloadedMedia,
+        entities::{DownloadedMedia, Media},
         value_objects::MediaType,
     };
 
@@ -221,6 +269,9 @@ mod tests {
     };
     use time::{Duration, OffsetDateTime, UtcOffset};
 
+    // Generic-extractor style id (file name plus query); `[ABC-123]` is an invalid regex range
+    const FREE_TEXT_ID: &str = "12345678-720p.mp4?dload=SITE.COM - [aBcDeFgHiJk] [ABC-123] Some Title (720)";
+    const CDN_DOMAIN: &str = "cdn-node.example.com";
     const YT_ID: &str = "abcdefghijk";
     const YT_DOMAIN: Option<&str> = Some("youtube.com");
     const EXAMPLE: Option<&str> = Some("example.com");
@@ -276,8 +327,8 @@ mod tests {
         }
 
         async fn assert_cases(&self, domain: Option<&str>, cases: &[(&str, Option<&str>)]) {
-            for (id, expected) in cases {
-                assert_eq!(self.find(id, domain).await.as_deref(), *expected, "{id}");
+            for (url, expected) in cases {
+                assert_eq!(self.find(url, domain).await.as_deref(), *expected, "{url}");
             }
         }
     }
@@ -296,6 +347,10 @@ mod tests {
             crop_start_time: None,
             crop_end_time: None,
         }
+    }
+
+    fn long_free_text_id() -> String {
+        format!("{}tail", "[Part-9] (x)*.+?|{2}\\ ".repeat(60))
     }
 
     #[tokio::test]
@@ -319,12 +374,7 @@ mod tests {
         let reader = SeaOrmDownloadedMediaReader::new(&db.conn);
         let yesterday = today - Duration::days(1);
         assert_eq!(
-            reader
-                .count_by_day(Some(start), today)
-                .await
-                .unwrap()
-                .into_iter()
-                .collect::<Vec<_>>(),
+            reader.count_by_day(Some(start), today).await.unwrap().into_iter().collect::<Vec<_>>(),
             [(start, 2), (yesterday, 1)],
         );
         assert_eq!(
@@ -455,16 +505,190 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lookup_requires_the_complete_cache_id() {
-        let db = Db::with_rows(vec![video("cached", "clip+part.1", Some("display-slug"), EXAMPLE)]).await;
+    async fn ip_and_unrelated_urls_match_nothing() {
+        let db = Db::with_rows(vec![
+            video("any", ".*", None, Some("wild.example")),
+            video("some", ".+", None, Some("wild.example")),
+            video("alt", "|", None, Some("wild.example")),
+            video("empty-id", "", None, Some("wild.example")),
+            video("empty-display", "someid", Some(""), Some("wild.example")),
+            video("free-text", FREE_TEXT_ID, Some(FREE_TEXT_ID), Some(CDN_DOMAIN)),
+            video("long", &long_free_text_id(), None, Some(CDN_DOMAIN)),
+            video("nodomain", "abc", None, None),
+            video("example", "zzzzzzzzzzz", None, EXAMPLE),
+        ])
+        .await;
+
+        let urls = [
+            "https://127.0.0.1/",
+            "https://0.0.0.10/",
+            "https://[::1]/",
+            "https://x/",
+            "https://example.com/",
+            "https://example.com/watch?v=yyyyyyyyyyy",
+            "https://wild.example/anything",
+        ];
+        for url in urls {
+            for domain in [None, Some("127.0.0.1"), Some("wild.example"), EXAMPLE, Some(CDN_DOMAIN)] {
+                assert_eq!(db.find(url, domain).await, None, "{url} {domain:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_regex_id_neither_breaks_nor_leaks() {
+        let db = Db::with_rows(vec![video("free-text", FREE_TEXT_ID, Some(FREE_TEXT_ID), Some(CDN_DOMAIN))]).await;
+        let domain = Some(CDN_DOMAIN);
+
+        assert_eq!(db.find(&format!("https://{CDN_DOMAIN}/other.mp4"), domain).await, None);
+        assert_eq!(
+            db.find(&format!("https://{CDN_DOMAIN}/{FREE_TEXT_ID}"), domain).await.as_deref(),
+            Some("free-text")
+        );
+        assert_eq!(db.find(FREE_TEXT_ID, domain).await.as_deref(), Some("free-text"));
+    }
+
+    #[tokio::test]
+    async fn long_free_text_id_is_matched_literally() {
+        let id = long_free_text_id();
+        let db = Db::with_rows(vec![video("long", &id, None, Some(CDN_DOMAIN))]).await;
+        let domain = Some(CDN_DOMAIN);
+
+        assert_eq!(db.find(&format!("https://{CDN_DOMAIN}/[Part-9] (x)"), domain).await, None);
+        assert_eq!(
+            db.find(&format!("https://{CDN_DOMAIN}/{id}"), domain).await.as_deref(),
+            Some("long")
+        );
+        assert_eq!(db.find(&id, domain).await.as_deref(), Some("long"));
+    }
+
+    #[tokio::test]
+    async fn metacharacters_in_ids_are_literal() {
+        let db = Db::with_rows(vec![
+            video("plus", "a+b", None, EXAMPLE),
+            video("pipe", "x|y", None, EXAMPLE),
+            video("parens", "clip (720)", None, EXAMPLE),
+            video("dot", "dot.id", None, EXAMPLE),
+            video("star", "a.b*", None, EXAMPLE),
+            video("brace", "ab{2}", None, EXAMPLE),
+            video("class", "[abc]", None, EXAMPLE),
+            video("caret", "^top", None, EXAMPLE),
+            video("dollar", "end$", None, EXAMPLE),
+            video("escape", r"\d+", None, EXAMPLE),
+            video("backslash", r"back\slash", None, EXAMPLE),
+            video("question", "q?", None, EXAMPLE),
+            video("cyrillic", "видео", None, EXAMPLE),
+        ])
+        .await;
+
         db.assert_cases(
             EXAMPLE,
             &[
-                ("clip+part.1", Some("cached")),
-                ("clip+part", None),
-                ("clipXpart.1", None),
-                ("display-slug", None),
-                ("https://example.com/v/clip+part.1", None),
+                ("https://example.com/a+b", Some("plus")),
+                ("https://example.com/ab", None),
+                ("https://example.com/aab", None),
+                ("https://example.com/x|y", Some("pipe")),
+                ("https://example.com/x", None),
+                ("https://example.com/y", None),
+                ("https://example.com/clip (720)", Some("parens")),
+                ("https://example.com/clip 720", None),
+                ("https://example.com/dot.id", Some("dot")),
+                ("https://example.com/dotXid", None),
+                ("https://example.com/a.b*", Some("star")),
+                ("https://example.com/a.bbb", None),
+                ("https://example.com/axb", None),
+                ("https://example.com/ab{2}", Some("brace")),
+                ("https://example.com/abb", None),
+                ("https://example.com/[abc]", Some("class")),
+                ("https://example.com/a", None),
+                ("https://example.com/^top", Some("caret")),
+                ("https://example.com/top", None),
+                ("https://example.com/end$", Some("dollar")),
+                ("https://example.com/end", None),
+                (r"https://example.com/\d+", Some("escape")),
+                ("https://example.com/123", None),
+                (r"https://example.com/back\slash", Some("backslash")),
+                ("https://example.com/backslash", None),
+                ("https://example.com/q?", Some("question")),
+                ("https://example.com/q", None),
+                ("https://example.com/видео", Some("cyrillic")),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn id_must_be_a_whole_token() {
+        let db = Db::with_rows(vec![video("row", "abc", None, EXAMPLE)]).await;
+
+        db.assert_cases(
+            EXAMPLE,
+            &[
+                ("abc", Some("row")),
+                ("https://example.com/abc", Some("row")),
+                ("https://example.com/abc/", Some("row")),
+                ("https://example.com/v/abc?x=1", Some("row")),
+                ("https://example.com/?v=abc", Some("row")),
+                ("https://example.com/?a=1&v=abc", Some("row")),
+                ("https://example.com/?v=abc&a=1", Some("row")),
+                ("https://example.com/v/abc#t=10", Some("row")),
+                ("https://example.com/abcd", None),
+                ("https://example.com/xabc", None),
+                ("https://example.com/?v=abc1", None),
+                ("https://example.com/?v=1abc", None),
+                ("https://example.com/?vabc=1", None),
+                ("https://example.com/?x=abc-1", None),
+                ("https://example.com/ABC", None),
+                ("ab", None),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn common_url_shapes_find_the_id() {
+        let db = Db::with_rows(vec![video("yt", YT_ID, None, YT_DOMAIN)]).await;
+
+        db.assert_cases(
+            Some("www.youtube.com"),
+            &[
+                ("https://www.youtube.com/watch?v=abcdefghijk", Some("yt")),
+                ("https://www.youtube.com/shorts/abcdefghijk", Some("yt")),
+                ("https://www.youtube.com/embed/abcdefghijk?feature=share", Some("yt")),
+                ("https://www.youtube.com/watch?v=abcdefghijk&list=PL123&index=2", Some("yt")),
+                ("https://www.youtube.com/watch?list=PL123&v=abcdefghijk", Some("yt")),
+                ("https://www.youtube.com/watch?v=abcdefghijk#t=30", Some("yt")),
+                ("https://www.youtube.com/watch?v=ABCDEFGHIJK", None),
+                ("https://www.youtube.com/watch?v=abcdefghijkl", None),
+                ("https://www.youtube.com/channel/UCabcdefghijk", None),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn display_id_is_searched_too() {
+        let scoped_id = format!("{}abc", Media::SCOPED_CACHE_ID_PREFIX);
+        let db = Db::with_rows(vec![
+            video("num", "9876543", Some("my-video-slug"), EXAMPLE),
+            video("nullslug", "1122334455", None, EXAMPLE),
+            video("scoped", &scoped_id, Some("scoped-slug"), EXAMPLE),
+        ])
+        .await;
+
+        db.assert_cases(
+            EXAMPLE,
+            &[
+                ("https://example.com/video/my-video-slug", Some("num")),
+                ("https://example.com/v/9876543", Some("num")),
+                ("my-video-slug", Some("num")),
+                ("https://example.com/video/my-video", None),
+                ("https://example.com/video/my-video-slug-2", None),
+                ("https://example.com/p/1122334455", Some("nullslug")),
+                ("https://example.com/p/112233445", None),
+                ("https://example.com/video/scoped-slug", None),
+                ("scoped-slug", None),
+                (&scoped_id, Some("scoped")),
             ],
         )
         .await;
@@ -477,6 +701,7 @@ mod tests {
         let db = Db::with_rows(vec![video("yt", YT_ID, Some("display-slug"), YT_DOMAIN), audio]).await;
 
         assert_eq!(db.find(YT_ID, YT_DOMAIN).await.as_deref(), Some("yt"));
+        assert_eq!(db.find("display-slug", YT_DOMAIN).await.as_deref(), Some("yt"));
         assert_eq!(db.find("abcdefghij", YT_DOMAIN).await, None);
         assert_eq!(
             db.find_with(YT_ID, YT_DOMAIN, MediaType::Audio, None, None, None).await.as_deref(),
@@ -486,14 +711,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn domain_must_equal_the_normalized_source_host() {
-        let db = Db::with_rows(vec![video("domain", YT_ID, None, YT_DOMAIN), video("nodomain", YT_ID, None, None)]).await;
+    async fn domain_must_equal_or_be_a_parent_of_the_host() {
+        let db = Db::with_rows(vec![
+            video("yt", YT_ID, None, YT_DOMAIN),
+            video("nodomain", YT_ID, None, None),
+            video("legacy", "legacyid123", None, Some("www.legacy.example")),
+        ])
+        .await;
+        let url = "https://host/watch?v=abcdefghijk";
 
-        assert_eq!(db.find(YT_ID, YT_DOMAIN).await.as_deref(), Some("domain"));
-        assert_eq!(db.find(YT_ID, Some("www.youtube.com")).await.as_deref(), Some("domain"));
-        assert_eq!(db.find(YT_ID, Some("m.youtube.com")).await, None);
-        assert_eq!(db.find(YT_ID, Some("youtu.be")).await, None);
-        assert_eq!(db.find(YT_ID, None).await.as_deref(), Some("nodomain"));
+        for host in [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "a.b.youtube.com",
+            "YouTube.com",
+            "WWW.YOUTUBE.COM",
+        ] {
+            assert_eq!(db.find(url, Some(host)).await.as_deref(), Some("yt"), "{host}");
+        }
+        for host in [
+            "notyoutube.com",
+            "youtubeXcom",
+            "youtube.com.evil",
+            "youtube.co",
+            "youtu.be",
+            "127.0.0.1",
+        ] {
+            assert_eq!(db.find(url, Some(host)).await, None, "{host}");
+        }
+        assert_eq!(db.find(url, None).await.as_deref(), Some("nodomain"));
+
+        let legacy_url = "https://host/v/legacyid123";
+        assert_eq!(db.find(legacy_url, Some("www.legacy.example")).await.as_deref(), Some("legacy"));
+        assert_eq!(db.find(legacy_url, Some("legacy.example")).await, None);
+        assert_eq!(db.find(legacy_url, None).await, None);
     }
 
     #[tokio::test]
@@ -504,18 +756,18 @@ mod tests {
         let mut ru = video("ru", "bbbbbbbbbbb", None, YT_DOMAIN);
         ru.audio_language = Some("ru".to_owned());
         let db = Db::with_rows(vec![video("plain", "aaaaaaaaaaa", None, YT_DOMAIN), cropped, ru]).await;
-        let plain_id = "aaaaaaaaaaa";
-        let audio_id = "bbbbbbbbbbb";
-        let find = |id, lang, start, end| db.find_with(id, YT_DOMAIN, MediaType::Video, lang, start, end);
+        let url_a = "https://youtube.com/watch?v=aaaaaaaaaaa";
+        let url_b = "https://youtube.com/watch?v=bbbbbbbbbbb";
+        let find = |url, lang, start, end| db.find_with(url, YT_DOMAIN, MediaType::Video, lang, start, end);
 
-        assert_eq!(find(plain_id, None, None, None).await.as_deref(), Some("plain"));
-        assert_eq!(find(plain_id, None, Some(1), Some(2)).await.as_deref(), Some("cropped"));
-        assert_eq!(find(plain_id, None, Some(1), None).await, None);
-        assert_eq!(find(plain_id, None, Some(2), Some(3)).await, None);
-        assert_eq!(find(plain_id, Some("ru"), None, None).await, None);
-        assert_eq!(find(audio_id, None, None, None).await, None);
-        assert_eq!(find(audio_id, Some("ru"), None, None).await.as_deref(), Some("ru"));
-        assert_eq!(find(audio_id, Some("en"), None, None).await, None);
-        assert_eq!(find(audio_id, Some("ru"), Some(1), Some(2)).await, None);
+        assert_eq!(find(url_a, None, None, None).await.as_deref(), Some("plain"));
+        assert_eq!(find(url_a, None, Some(1), Some(2)).await.as_deref(), Some("cropped"));
+        assert_eq!(find(url_a, None, Some(1), None).await, None);
+        assert_eq!(find(url_a, None, Some(2), Some(3)).await, None);
+        assert_eq!(find(url_a, Some("ru"), None, None).await, None);
+        assert_eq!(find(url_b, None, None, None).await.as_deref(), Some("ru"));
+        assert_eq!(find(url_b, Some("ru"), None, None).await.as_deref(), Some("ru"));
+        assert_eq!(find(url_b, Some("en"), None, None).await, None);
+        assert_eq!(find(url_b, Some("ru"), Some(1), Some(2)).await, None);
     }
 }

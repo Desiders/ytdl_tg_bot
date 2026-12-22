@@ -4,7 +4,6 @@ use bytes::Bytes;
 use futures_util::Stream;
 use proto::downloader::{CatalogFormatEntry, MediaFormatEntry};
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -16,10 +15,8 @@ use tempfile::TempDir;
 use tokio::time::Instant;
 use url::Url;
 
-use crate::{
-    utils::{AspectKind, UrlCleaner},
-    value_objects::MediaType,
-};
+use crate::utils::{AspectKind, UrlCleaner};
+use crate::value_objects::MediaType;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ShortMedia {
@@ -119,20 +116,15 @@ pub struct Media {
 }
 
 impl Media {
-    pub fn cache_id(&self) -> &str {
-        self.scoped_cache_id.as_deref().unwrap_or(&self.id)
-    }
+    pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
 
-    pub fn scope_cache_id(&mut self, request_url: &Url, max_file_size: u64) {
-        let mut digest = Sha256::new();
-        digest.update(request_url.as_str());
-        digest.update([0]);
-        digest.update(self.webpage_url.as_str());
-        digest.update([0]);
-        digest.update(self.id.as_bytes());
-        digest.update(self.playlist_index.to_be_bytes());
-        digest.update(max_file_size.to_be_bytes());
-        self.scoped_cache_id = Some(format!("source:{:x}", digest.finalize()));
+    pub fn cache_id(&self, media_format_id: Option<i64>) -> &str {
+        if media_format_id.is_none() {
+            if let Some(id) = &self.scoped_cache_id {
+                return id;
+            }
+        }
+        &self.id
     }
 
     pub fn photo_url<T>(&self, formats: &[(MediaFormat, T)]) -> Option<&Url> {

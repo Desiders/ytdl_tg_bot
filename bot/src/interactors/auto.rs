@@ -180,7 +180,7 @@ where
                         .add_downloaded_media
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
-                            id: media.cache_id().to_owned(),
+                            id: media.cache_id(None).to_owned(),
                             display_id: media.display_id,
                             description: media.description.clone(),
                             media_format_id: None,
@@ -537,6 +537,7 @@ pub(crate) async fn classify(
         allow_mixed_album,
         url,
         playlist_range: range,
+        cache_search: url.as_str(),
         domain: url.domain(),
         audio_language,
         sections,

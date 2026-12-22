@@ -232,6 +232,7 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
+                    cache_search: url.as_str(),
                     domain: url.domain(),
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
@@ -244,12 +245,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached {
-            file_id,
-            description,
-            webpage_url,
-            ..
-        }) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -257,7 +253,7 @@ where
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
-                    webpage_url: Some(&webpage_url),
+                    webpage_url: Some(&url),
                     link_label,
                     description: description.as_deref(),
                 })
@@ -280,6 +276,7 @@ where
         }
         Ok(Playlist { mut cached, .. }) if !cached.is_empty() => {
             let media = cached.remove(0);
+            let file_id = media.file_id;
 
             if let Err(err) = interactor
                 .edit_media_by_id
@@ -287,7 +284,7 @@ where
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
-                    id: &media.file_id,
+                    id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
                     description: media.description.as_deref(),
@@ -433,7 +430,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.cache_id().to_owned(),
+                    id: media.cache_id(format.id).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: format.id,
@@ -533,6 +530,7 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
+                    cache_search: url.as_str(),
                     domain: url.domain(),
                     audio_language: &audio_language,
                     sections: sections.as_ref(),
@@ -545,12 +543,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached {
-            file_id,
-            description,
-            webpage_url,
-            ..
-        }) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -558,7 +551,7 @@ where
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
-                    webpage_url: Some(&webpage_url),
+                    webpage_url: Some(&url),
                     link_label,
                     description: description.as_deref(),
                 })
@@ -581,6 +574,7 @@ where
         }
         Ok(Playlist { mut cached, .. }) if !cached.is_empty() => {
             let media = cached.remove(0);
+            let file_id = media.file_id;
 
             if let Err(err) = interactor
                 .edit_media_by_id
@@ -588,7 +582,7 @@ where
                     outcome: input.outcome,
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
-                    id: &media.file_id,
+                    id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
                     description: media.description.as_deref(),
@@ -729,7 +723,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.cache_id().to_owned(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,
@@ -805,6 +799,7 @@ where
                     allow_mixed_album: false,
                     url: &url,
                     playlist_range: &playlist_range,
+                    cache_search: url.as_str(),
                     domain: url.domain(),
                     audio_language: &Language::default(),
                     sections: None,
@@ -817,12 +812,7 @@ where
         }
     };
     match result {
-        Ok(SingleCached {
-            file_id,
-            description,
-            webpage_url,
-            ..
-        }) => {
+        Ok(SingleCached { file_id, description, .. }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -830,7 +820,7 @@ where
                     media_options: input.media_options,
                     inline_message_id: input.inline_message_id,
                     id: &file_id,
-                    webpage_url: Some(&webpage_url),
+                    webpage_url: Some(&url),
                     link_label,
                     description: description.as_deref(),
                 })
@@ -959,7 +949,7 @@ where
                 .add_downloaded_media
                 .execute(downloaded_media::AddMediaInput {
                     file_id,
-                    id: media.cache_id().to_owned(),
+                    id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
                     description: media.description.clone(),
                     media_format_id: None,

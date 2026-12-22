@@ -13,7 +13,7 @@ pub trait DownloadedMediaReader: Send + Sync {
     #[allow(clippy::too_many_arguments)]
     async fn get(
         &self,
-        id: &str,
+        search: &str,
         domain: Option<&str>,
         audio_language: Option<&str>,
         media_type: MediaType,
