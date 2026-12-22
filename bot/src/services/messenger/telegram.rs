@@ -336,7 +336,9 @@ impl MessengerPort for TelegramMessenger {
                     .map(|target| EphemeralMessageParameters::new().receiver_user_id(target.receiver_user_id)),
             )
             .reply_parameters_option(reply_parameters(request.ephemeral, request.reply_to_message_id));
-        let message = with_retries(self, request.outcome, method, 0, None).await?;
+        let message = with_retries(self, request.outcome, method, 0, None)
+            .await
+            .map_err(rich_message_error)?;
         if let Some(target) = request.ephemeral {
             let ephemeral_message_id = message
                 .ephemeral_message_id()
@@ -373,7 +375,7 @@ impl MessengerPort for TelegramMessenger {
             }
         };
         match result {
-            Err(err) if !is_message_not_modified(&err) => Err(err.into()),
+            Err(err) if !is_message_not_modified(&err) => Err(rich_message_error(err)),
             _ => Ok(()),
         }
     }
@@ -1006,6 +1008,17 @@ impl From<&RichBlock> for InputRichBlock {
 fn rich_message(blocks: &[RichBlock]) -> InputRichMessage {
     let blocks = blocks.iter().map(InputRichBlock::from).collect::<Vec<_>>();
     InputRichMessage::new().blocks(blocks).skip_entity_detection(true)
+}
+
+fn rich_message_error(error: SessionErrorKind) -> MessengerError {
+    let rejected = matches!(
+        &error,
+        SessionErrorKind::Telegram(TelegramErrorKind::BadRequest { .. } | TelegramErrorKind::Forbidden { .. })
+    );
+    match MessengerError::from(error) {
+        MessengerError::Other(message) if rejected => MessengerError::RichMessageRejected(message),
+        error => error,
+    }
 }
 
 // Pressing the button of the screen already shown edits to identical content, which the Bot API rejects.
@@ -2385,6 +2398,36 @@ mod rate_limit_tests {
         assert_eq!(message.message_id(), 42);
         assert!(message.rich_message().is_some());
         assert!(server.request.await.unwrap().contains("/getUpdates "));
+    }
+
+    #[tokio::test]
+    async fn group_chart_edits_upload_the_png_as_rich_media() {
+        let fixture = Fixture::new().await;
+        let server = reply_once("200 OK", &json!({"ok": true, "result": true}).to_string()).await;
+        let blocks = [RichBlock::Photo(Bytes::from_static(b"synthetic chart bytes"))];
+        test_messenger(server.address, &fixture)
+            .edit_rich_menu(EditRichMenuRequest {
+                outcome: None,
+                target: MenuMessage::EphemeralMessage {
+                    chat_id: -100,
+                    receiver_user_id: 1,
+                    ephemeral_message_id: 42,
+                },
+                blocks: &blocks,
+            })
+            .await
+            .unwrap();
+
+        let request = server.request.await.unwrap();
+        assert!(request.contains("/editEphemeralMessageText "));
+        let field = request.split_once("name=\"rich_message\"\r\n\r\n").unwrap().1;
+        let payload: serde_json::Value = serde_json::from_str(field.split("\r\n").next().unwrap()).unwrap();
+        let block = &payload["blocks"][0];
+        assert_eq!(block["type"], "photo");
+        assert_eq!(block["photo"]["type"], "photo");
+        let attachment = block["photo"]["media"].as_str().unwrap().strip_prefix("attach://").unwrap();
+        assert!(request.contains(&format!("name=\"{attachment}\"; filename=\"trends.png\"")));
+        assert!(request.contains("synthetic chart bytes"));
     }
 
     #[tokio::test]

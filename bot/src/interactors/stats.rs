@@ -5,7 +5,7 @@ use telers::{
     errors::HandlerError,
     utils::text::{html_expandable_blockquote, html_quote},
 };
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     entities::ChatConfig,
@@ -13,12 +13,13 @@ use crate::{
     locale::Locale,
     services::{
         downloaded_media,
-        messenger::{MessengerPort, RichBlock, SendTextRequest, TextFormat},
+        messenger::{MessengerError, MessengerPort, RichBlock, SendRichMenuRequest, SendTextRequest, TextFormat},
         node_router,
         queue::RedisJobQueue,
+        stats_trends::{chart, Trends},
     },
     utils::ErrorFormatter,
-    value_objects::ChatType,
+    value_objects::{menu::TREND_PERIODS, ChatType},
 };
 
 pub struct Stats<Messenger> {
@@ -27,6 +28,7 @@ pub struct Stats<Messenger> {
     media: Arc<downloaded_media::GetStats>,
     nodes: Arc<node_router::GetStats>,
     queue: Arc<RedisJobQueue>,
+    trends: Arc<Trends>,
 }
 
 impl<Messenger> Stats<Messenger> {
@@ -37,6 +39,7 @@ impl<Messenger> Stats<Messenger> {
         media: Arc<downloaded_media::GetStats>,
         nodes: Arc<node_router::GetStats>,
         queue: Arc<RedisJobQueue>,
+        trends: Arc<Trends>,
     ) -> Self {
         Self {
             error_formatter,
@@ -44,6 +47,7 @@ impl<Messenger> Stats<Messenger> {
             media,
             nodes,
             queue,
+            trends,
         }
     }
 
@@ -61,8 +65,14 @@ impl<Messenger> Stats<Messenger> {
         }
     }
 
-    pub async fn rich_blocks(&self, locale: &str) -> Vec<RichBlock> {
-        match self.body(locale, str::to_owned).await {
+    pub async fn rich_blocks(&self, language: Locale, days: Option<u8>) -> Vec<RichBlock> {
+        let locale = language.as_str();
+        let render_chart = async {
+            let data = self.trends.load(days).await?;
+            tokio::task::spawn_blocking(move || chart::render(&data, language)).await?
+        };
+        let (body, chart) = tokio::join!(self.body(locale, str::to_owned), render_chart);
+        let mut blocks = match body {
             Ok(body) => vec![
                 RichBlock::Heading(t!("stats.title", locale = locale).into_owned()),
                 RichBlock::Paragraph(body),
@@ -71,7 +81,15 @@ impl<Messenger> Stats<Messenger> {
                 RichBlock::Paragraph(t!("stats.get_error", locale = locale).into_owned()),
                 RichBlock::ExpandableBlockquote(details),
             ],
+        };
+        match chart {
+            Ok(chart) => blocks.push(RichBlock::Photo(chart)),
+            Err(err) => {
+                error!(%err, "Build trends chart failed");
+                blocks.push(RichBlock::Paragraph(t!("stats.trends_unavailable", locale = locale).into_owned()));
+            }
         }
+        blocks
     }
 
     async fn body(&self, locale: &str, format_text: impl Fn(&str) -> String) -> Result<String, String> {
@@ -181,6 +199,7 @@ impl<Messenger> Stats<Messenger> {
 
 pub struct StatsInput<'a> {
     pub chat_id: i64,
+    pub is_group: bool,
     pub reply_to_message_id: Option<i64>,
     pub chat_cfg: Option<&'a ChatConfig>,
 }
@@ -193,8 +212,30 @@ where
     type Err = HandlerError;
 
     async fn execute(self, input: StatsInput<'_>) -> Result<Self::Output, Self::Err> {
-        let locale = input.chat_cfg.map_or(Locale::En, ChatConfig::locale).as_str();
-        let text = self.text(locale).await;
+        let locale = input.chat_cfg.map_or(Locale::En, ChatConfig::locale);
+        if input.is_group {
+            let blocks = self.rich_blocks(locale, Some(TREND_PERIODS[0])).await;
+            match self
+                .messenger
+                .send_rich_menu(SendRichMenuRequest {
+                    outcome: None,
+                    chat_id: input.chat_id,
+                    ephemeral: None,
+                    reply_to_message_id: input.reply_to_message_id,
+                    blocks: &blocks,
+                })
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(MessengerError::RichMessageRejected(err)) => warn!(%err, "Send group statistics chart rejected"),
+                Err(err) => {
+                    error!(err = %self.error_formatter.format(&err), "Send group statistics chart failed");
+                    return Ok(());
+                }
+            }
+        }
+
+        let text = self.text(locale.as_str()).await;
 
         if let Err(err) = self
             .messenger
