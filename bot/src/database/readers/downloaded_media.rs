@@ -157,7 +157,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             .await?)
     }
 
-    async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>> {
+    async fn get_stats(&self) -> Result<DownloadedMediaStats, ErrorKind<Infallible>> {
         use downloaded_media::{
             Column::{CreatedAt, FileId},
             Entity,
@@ -186,14 +186,11 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
         let count_last_day = count_by_period(self.conn, Some(now - Duration::days(1))).await?;
         let count_last_week = count_by_period(self.conn, Some(now - Duration::days(7))).await?;
         let count_last_month = count_by_period(self.conn, Some(now - Duration::days(30))).await?;
-        let top_domains = self.top_domains(None, None, top_domains_limit).await?;
-
         Ok(DownloadedMediaStats {
             last_day: count_last_day,
             last_week: count_last_week,
             last_month: count_last_month,
             total: count_total,
-            top_domains,
         })
     }
 
@@ -233,7 +230,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
     async fn top_domains(
         &self,
         since: Option<OffsetDateTime>,
-        before: Option<OffsetDateTime>,
+        before: OffsetDateTime,
         limit: u64,
     ) -> Result<Vec<DownloadedMediaByDomainCount>, ErrorKind<Infallible>> {
         use downloaded_media::{
@@ -246,15 +243,13 @@ impl<Conn: ConnectionTrait> DownloadedMediaReader for SeaOrmDownloadedMediaReade
             .column(Domain)
             .expr_as(Expr::col(Domain).count(), "count")
             .filter(Domain.is_not_null())
+            .filter(CreatedAt.lt(before))
             .group_by(Domain)
             .order_by_desc(Expr::col("count"))
             .order_by_asc(Domain)
             .limit(Some(limit));
         if let Some(since) = since {
             query = query.filter(CreatedAt.gte(since));
-        }
-        if let Some(before) = before {
-            query = query.filter(CreatedAt.lt(before));
         }
         let rows = query.into_tuple::<(String, i64)>().all(self.conn).await?;
         Ok(rows
@@ -409,7 +404,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(start - Duration::days(1), 1), (start, 2), (yesterday, 2)],
         );
-        let domains = reader.top_domains(Some(start_utc), Some(today_utc), 5).await.unwrap();
+        let domains = reader.top_domains(Some(start_utc), today_utc, 20).await.unwrap();
         let ranking: Vec<_> = domains.iter().map(|row| (row.domain.as_str(), row.count)).collect();
         assert_eq!(ranking, [(EXAMPLE.unwrap(), 2), ("photos.example.test", 1)]);
     }

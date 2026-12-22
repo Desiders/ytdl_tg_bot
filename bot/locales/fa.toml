@@ -99,8 +99,6 @@ body = """
 %{nodes}- صف:
   - در انتظار: %{queue_waiting}
   - در انتظار تأیید: %{queue_pending}
-- پرکاربردترین دامنه‌ها:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "خصوصی"
@@ -111,7 +109,6 @@ chat_type_unknown = "نامشخص"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — در دسترس نیست (بار سرور مشخص نیست)"
 queue_unavailable = "در دسترس نیست"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "دریافت آمار ممکن نشد"
 
 trends_period = "%{days} روز"

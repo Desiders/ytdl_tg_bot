@@ -317,17 +317,15 @@ impl GetStats {
     }
 }
 
-pub struct GetStatsInput {
-    pub top_domains_limit: u64,
-}
+pub struct GetStatsInput;
 
 impl Interactor<GetStatsInput> for &GetStats {
     type Output = (DownloadedMediaStats, ChatStats);
     type Err = ErrorKind<Infallible>;
 
     #[instrument(skip_all)]
-    async fn execute(self, GetStatsInput { top_domains_limit }: GetStatsInput) -> Result<Self::Output, Self::Err> {
-        let media_stats = self.tx_manager.downloaded_media_reader().get_stats(top_domains_limit).await?;
+    async fn execute(self, _: GetStatsInput) -> Result<Self::Output, Self::Err> {
+        let media_stats = self.tx_manager.downloaded_media_reader().get_stats().await?;
         info!(?media_stats, "Got media stats");
 
         let chat_stats = self.tx_manager.chat_reader().get_stats().await?;

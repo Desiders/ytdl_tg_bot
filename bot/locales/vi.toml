@@ -99,8 +99,6 @@ body = """
 %{nodes}- Hàng đợi:
   - Đang chờ: %{queue_waiting}
   - Chưa xác nhận: %{queue_pending}
-- Tên miền phổ biến nhất:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Trò chuyện riêng"
@@ -111,7 +109,6 @@ chat_type_unknown = "Không rõ"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — không khả dụng (chưa rõ mức tải)"
 queue_unavailable = "Không khả dụng"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Không thể lấy thống kê"
 
 trends_period = "%{days} ngày"

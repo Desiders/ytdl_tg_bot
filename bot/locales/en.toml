@@ -99,8 +99,6 @@ body = """
 %{nodes}- Queue:
   - Waiting: %{queue_waiting}
   - Awaiting confirmation: %{queue_pending}
-- Most popular domains:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Private"
@@ -111,7 +109,6 @@ chat_type_unknown = "Unknown"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — unavailable (load unknown)"
 queue_unavailable = "Unavailable"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Failed to fetch statistics"
 
 trends_period = "%{days} days"

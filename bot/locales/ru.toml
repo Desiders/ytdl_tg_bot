@@ -99,8 +99,6 @@ body = """
 %{nodes}- Очередь:
   - Ждут запуска: %{queue_waiting}
   - Ожидают подтверждения: %{queue_pending}
-- Самые популярные домены:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Личные чаты"
@@ -111,7 +109,6 @@ chat_type_unknown = "Неизвестно"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — недоступен (нагрузка неизвестна)"
 queue_unavailable = "Недоступна"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Не удалось получить статистику"
 
 trends_period = "%{days} дней"

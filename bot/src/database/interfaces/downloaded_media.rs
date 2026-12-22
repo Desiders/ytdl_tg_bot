@@ -28,14 +28,14 @@ pub trait DownloadedMediaReader: Send + Sync {
         domains: &[String],
     ) -> Result<Vec<DownloadedMedia>, ErrorKind<Infallible>>;
     async fn get_domains(&self) -> Result<Vec<String>, ErrorKind<Infallible>>;
-    async fn get_stats(&self, top_domains_limit: u64) -> Result<DownloadedMediaStats, ErrorKind<Infallible>>;
+    async fn get_stats(&self) -> Result<DownloadedMediaStats, ErrorKind<Infallible>>;
 
     /// Counts cached media entries by type per completed UTC day, starting at `start` when provided.
     async fn count_by_day(&self, start: Option<Date>, today: Date) -> Result<BTreeMap<Date, MediaCountsByType>, ErrorKind<Infallible>>;
     async fn top_domains(
         &self,
         since: Option<OffsetDateTime>,
-        before: Option<OffsetDateTime>,
+        before: OffsetDateTime,
         limit: u64,
     ) -> Result<Vec<DownloadedMediaByDomainCount>, ErrorKind<Infallible>>;
 }

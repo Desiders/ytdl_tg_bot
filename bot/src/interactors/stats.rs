@@ -93,7 +93,7 @@ impl<Messenger> Stats<Messenger> {
     }
 
     async fn body(&self, locale: &str, format_text: impl Fn(&str) -> String) -> Result<String, String> {
-        let media_stats = self.media.execute(downloaded_media::GetStatsInput { top_domains_limit: 5 }).await;
+        let media_stats = self.media.execute(downloaded_media::GetStatsInput).await;
         let nodes_stats = self.nodes.execute(node_router::GetStatsInput {}).await.unwrap_or_default();
         let queue_stats = match self.queue.stats().await {
             Ok(stats) => Some(stats),
@@ -157,21 +157,6 @@ impl<Messenger> Stats<Messenger> {
                     );
                 }
 
-                let mut top_domains = String::new();
-                for (index, top_domain) in media_stats.top_domains.iter().enumerate() {
-                    let _ = writeln!(
-                        top_domains,
-                        "{}",
-                        t!(
-                            "stats.top_domain_line",
-                            locale = locale,
-                            index = index + 1,
-                            domain = format_text(&top_domain.domain),
-                            count = top_domain.count,
-                        )
-                    );
-                }
-
                 Ok(t!(
                     "stats.body",
                     locale = locale,
@@ -184,7 +169,6 @@ impl<Messenger> Stats<Messenger> {
                     nodes = nodes,
                     queue_waiting = queue_waiting,
                     queue_pending = queue_pending,
-                    top_domains = top_domains,
                 )
                 .into_owned())
             }

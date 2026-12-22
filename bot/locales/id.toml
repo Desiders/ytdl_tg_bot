@@ -99,8 +99,6 @@ body = """
 %{nodes}- Antrean:
   - Menunggu: %{queue_waiting}
   - Belum dikonfirmasi: %{queue_pending}
-- Domain terpopuler:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Chat pribadi"
@@ -111,7 +109,6 @@ chat_type_unknown = "Tidak diketahui"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — tidak tersedia (beban tidak diketahui)"
 queue_unavailable = "Tidak tersedia"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Gagal mengambil statistik"
 
 trends_period = "%{days} hari"

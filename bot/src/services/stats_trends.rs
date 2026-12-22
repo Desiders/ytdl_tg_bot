@@ -13,7 +13,7 @@ pub mod chart;
 
 const AVERAGE_DAYS: u8 = 7;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
-const TOP_DOMAINS_LIMIT: u64 = 5;
+const TOP_DOMAINS_LIMIT: u64 = 20;
 type TrendsError = Box<dyn Error + Send + Sync>;
 
 pub struct TrendsData {
@@ -68,7 +68,7 @@ impl Trends {
                 media_reader.count_by_day(start, today),
                 media_reader.top_domains(
                     period_start.map(|day| day.midnight().assume_utc()),
-                    Some(today.midnight().assume_utc()),
+                    today.midnight().assume_utc(),
                     TOP_DOMAINS_LIMIT,
                 ),
             )

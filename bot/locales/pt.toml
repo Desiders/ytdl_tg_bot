@@ -99,8 +99,6 @@ body = """
 %{nodes}- Fila:
   - Em espera: %{queue_waiting}
   - Pendentes de confirmação: %{queue_pending}
-- Domínios mais populares:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "Conversas privadas"
@@ -111,7 +109,6 @@ chat_type_unknown = "Desconhecido"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — indisponível (carga desconhecida)"
 queue_unavailable = "Indisponível"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "Não foi possível obter as estatísticas"
 
 trends_period = "%{days} dias"

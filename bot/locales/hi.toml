@@ -99,8 +99,6 @@ body = """
 %{nodes}- डाउनलोड कतार:
   - इंतज़ार में: %{queue_waiting}
   - पुष्टि बाकी: %{queue_pending}
-- सबसे लोकप्रिय डोमेन:
-%{top_domains}\
 """
 chat_type_line = "  - %{chat_type}: %{count}"
 chat_type_private = "निजी चैट"
@@ -111,7 +109,6 @@ chat_type_unknown = "अज्ञात"
 node_line = "%{name} (%{active}/%{max})"
 node_unavailable = "%{name} — उपलब्ध नहीं (लोड की जानकारी नहीं है)"
 queue_unavailable = "उपलब्ध नहीं"
-top_domain_line = "%{index}. %{domain} (%{count})"
 get_error = "आँकड़े नहीं मिल सके"
 
 trends_period = "%{days} दिन"

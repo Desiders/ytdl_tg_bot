@@ -524,7 +524,9 @@ async fn private_statistics_place_the_buttons_below_the_chart() {
 #[tokio::test]
 async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
     const GROUP_ID: i64 = -2;
+    const DOMAIN: &str = "media.example.test";
     let fixture = Fixture::new(&[]).await;
+    fixture.add_downloaded_video("stats-video", Some(DOMAIN)).await;
     let Saved { config, exclude_domains } = fixture.chat().await;
     for (screen, period) in [(Screen::Stats, 30), (Screen::TrendPeriod { days: Some(60) }, 60)] {
         fixture
@@ -551,6 +553,7 @@ async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
         let events = std::mem::take(&mut *fixture.events.lock().unwrap());
         assert_eq!(&events[..2], ["answer None", "ephemeral edit -2:1:2"]);
         assert!(events[2].starts_with("edit rich Statistics"));
+        assert!(!events[2].contains(DOMAIN));
         let (_, buttons) = events[2].split_once("\n[chart slideshow: 3 photos]\n").unwrap();
         assert!(buttons.contains(&format!("✓ {period} days")));
         let refresh = t!("menu.btn_refresh", locale = "en");
@@ -569,12 +572,14 @@ async fn group_statistics_show_the_chart_in_the_menu_and_public_reply() {
     let events = std::mem::take(&mut *fixture.events.lock().unwrap());
     assert_eq!(events.len(), 1);
     assert!(events[0].starts_with("send rich Statistics"));
+    assert!(!events[0].contains(DOMAIN));
     assert!(events[0].ends_with("\n[chart slideshow: 3 photos]"));
 
     *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::RichMessageRejected("Synthetic media rejection".into()));
     public_stats().await.unwrap();
     let events = std::mem::take(&mut *fixture.events.lock().unwrap());
     assert!(events[1].starts_with("notice -2 <b>Statistics</b>"));
+    assert!(!events[1].contains(DOMAIN));
     assert_eq!(events[2], "reply 7");
 
     *fixture.menu_send_error.lock().unwrap() = Some(MessengerError::new("Synthetic transport error"));

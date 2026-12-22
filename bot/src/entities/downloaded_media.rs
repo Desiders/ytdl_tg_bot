@@ -59,7 +59,6 @@ pub struct DownloadedMediaStats {
     pub last_week: DownloadedMediaCount,
     pub last_month: DownloadedMediaCount,
     pub total: DownloadedMediaCount,
-    pub top_domains: Vec<DownloadedMediaByDomainCount>,
 }
 
 impl From<Model> for DownloadedMedia {
