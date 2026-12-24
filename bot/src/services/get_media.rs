@@ -17,8 +17,8 @@ use crate::{
     config::YtToolkitConfig,
     database::TxManager,
     entities::{
-        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaFormat, MediaInPlaylist,
-        Playlist, Range, RawMediaWithFormat, Sections,
+        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaDescription, MediaFormat,
+        MediaInPlaylist, Playlist, Range, RawMediaWithFormat, Sections,
     },
     errors::ErrorKind,
     interactors::Interactor,
@@ -88,7 +88,7 @@ pub enum GetMediaByURLKind {
     SingleCached {
         file_id: String,
         title: Option<String>,
-        description: Option<String>,
+        description: Option<MediaDescription>,
         source_id: String,
     },
     Playlist {
@@ -286,7 +286,7 @@ async fn get_media_by_url(
             id: selected.source_id.clone(),
             scoped_cache_id: None,
             display_id: None,
-            description: selected.description.clone(),
+            description: selected.description.clone().map(MediaDescription::Description),
             webpage_url: selected.source_url.clone(),
             direct_url: None,
             title: selected.title.clone(),
@@ -567,7 +567,11 @@ async fn get_media_by_url(
                     media_type,
                     file_id,
                     title: title.or(media.title),
-                    description: description.or(media.description),
+                    description: if media.description.as_ref().is_some_and(MediaDescription::is_post_text) {
+                        media.description
+                    } else {
+                        description.or(media.description)
+                    },
                     playlist_index: media.playlist_index,
                     webpage_url: Some(media.webpage_url.clone()),
                 });
@@ -643,7 +647,7 @@ async fn register_video_formats(
             audio_language: audio_language.language.clone().unwrap_or_default(),
             max_file_size: i64::try_from(max_file_size).unwrap_or(i64::MAX),
             title: media.title.clone(),
-            description: media.description.clone(),
+            description: media.description.as_ref().map(|description| description.as_str().to_owned()),
             uploader: media.uploader.clone(),
             formats: candidates,
         })
@@ -703,7 +707,9 @@ fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Res
                 id: entry.id,
                 scoped_cache_id,
                 display_id: entry.display_id,
-                description: entry.description,
+                description: entry
+                    .description
+                    .map(|text| MediaDescription::from_source(text, entry.description_is_post_text)),
                 webpage_url: Url::parse(&entry.webpage_url)?,
                 direct_url,
                 title: entry.title,

@@ -44,6 +44,27 @@ pub fn caption_title(title: Option<&str>, body: Option<&str>, limit: usize) -> (
     (html, units)
 }
 
+pub fn is_tiktok(url: &Url) -> bool {
+    url.domain()
+        .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
+}
+
+pub fn media_quote_title<'a>(title: Option<&'a str>, description: Option<&str>, url: Option<&Url>) -> Option<&'a str> {
+    let title = title.filter(|title| !title.trim().is_empty())?;
+    if url.is_some_and(is_tiktok)
+        && description.is_some_and(|text| {
+            // yt-dlp copies desc into the title, truncating it to 69 characters plus "...".
+            title.trim() == text.trim()
+                || title
+                    .strip_suffix("...")
+                    .is_some_and(|prefix| prefix.chars().count() == 69 && text.starts_with(prefix) && text.chars().count() > 72)
+        })
+    {
+        return None;
+    }
+    Some(title)
+}
+
 pub fn prefixed(base: Option<&str>, body: &str) -> String {
     match base {
         Some(base) => format!("{base}\n\n{body}"),

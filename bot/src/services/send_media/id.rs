@@ -1,6 +1,6 @@
 use super::upload::{SendPhotoUrl, SendPhotoUrlInput};
 use crate::{
-    entities::{MediaInPlaylist, MediaOptions},
+    entities::{MediaDescription, MediaInPlaylist, MediaOptions},
     interactors::Interactor,
     services::messenger::{
         DeleteMessageRequest, EditMediaByIdRequest, EditTarget, MessengerError, MessengerPort, SendMediaByIdRequest, SendMediaGroupRequest,
@@ -24,7 +24,7 @@ pub struct SendMediaInput<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub caption: Option<&'a str>,
 }
 
@@ -48,7 +48,7 @@ pub struct EditMediaInput<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
 }
 
 pub struct SendVideo<Messenger> {
@@ -435,7 +435,7 @@ where
                     webpage_url: item.webpage_url.as_ref(),
                     link_label: input.link_label,
                     media_title: item.title.as_deref(),
-                    description: item.description.as_deref(),
+                    description: item.description.as_ref(),
                     caption: input.caption,
                 };
                 let messenger = Arc::clone(&self.messenger);

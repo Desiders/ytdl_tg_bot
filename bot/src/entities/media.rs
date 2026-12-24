@@ -103,7 +103,7 @@ pub struct Media {
     pub id: String,
     pub scoped_cache_id: Option<String>,
     pub display_id: Option<String>,
-    pub description: Option<String>,
+    pub description: Option<MediaDescription>,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
@@ -113,6 +113,38 @@ pub struct Media {
     pub playlist_index: i16,
     pub thumbnail: Option<Url>,
     pub thumbnails: Vec<Thumbnail>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MediaDescription {
+    Description(String),
+    PostText(String),
+}
+
+impl MediaDescription {
+    pub fn from_source(text: String, is_post_text: bool) -> Self {
+        if is_post_text {
+            Self::PostText(text)
+        } else {
+            Self::Description(text)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Description(text) | Self::PostText(text) => text,
+        }
+    }
+
+    pub const fn is_post_text(&self) -> bool {
+        matches!(self, Self::PostText(_))
+    }
+
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Description(text) | Self::PostText(text) => text,
+        }
+    }
 }
 
 impl Media {
@@ -307,7 +339,7 @@ pub struct MediaInPlaylist {
     /// Telegram file ID, or an HTTP URL for a photo sent directly in a media group.
     pub file_id: String,
     pub title: Option<String>,
-    pub description: Option<String>,
+    pub description: Option<MediaDescription>,
     pub playlist_index: i16,
     pub webpage_url: Option<Url>,
 }
@@ -378,7 +410,7 @@ impl From<MediaWithFormat> for Media {
             id,
             scoped_cache_id: None,
             display_id,
-            description,
+            description: description.map(MediaDescription::Description),
             webpage_url,
             direct_url: None,
             title,

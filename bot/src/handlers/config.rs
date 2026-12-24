@@ -43,6 +43,7 @@ where
             setting,
             access: message_access_input(&message),
             message_id: message.message_id(),
+            message_thread_id: message.message_thread_id(),
             reply_to_message_id: message.reply_to_message().map(Message::message_id),
             chat_cfg,
         })

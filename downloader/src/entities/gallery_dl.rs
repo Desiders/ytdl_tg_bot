@@ -32,6 +32,7 @@ impl From<RawPhotoInfo> for MediaWithFormat {
     fn from(raw_info: RawPhotoInfo) -> Self {
         MediaWithFormat {
             description: None,
+            description_is_post_text: false,
             id: raw_info.id,
             display_id: raw_info.display_id,
             webpage_url: raw_info.webpage_url,
@@ -94,7 +95,7 @@ impl GalleryDlEntry {
 
     pub fn extract_text(&self) -> Option<String> {
         let metadata = self.metadata.as_ref()?;
-        ["content", "description", "caption", "text"]
+        ["content", "description", "caption", "text", "desc"]
             .iter()
             .find_map(|key| metadata.get(*key).and_then(Value::as_str).filter(|value| !value.trim().is_empty()))
             .map(ToOwned::to_owned)

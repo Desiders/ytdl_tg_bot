@@ -1,8 +1,7 @@
 use sea_orm_migration::{
     async_trait::async_trait,
-    prelude::{ColumnDef, DbErr, DeriveIden, DeriveMigrationName, Expr, MigrationTrait, Query, SchemaManager, Table, sea_orm},
-    schema::{boolean_null, text_null},
-    sea_query::ExprTrait as _,
+    prelude::{ColumnDef, DbErr, DeriveIden, DeriveMigrationName, MigrationTrait, SchemaManager, Table, sea_orm},
+    schema::{boolean, boolean_null, text_null},
 };
 
 #[derive(DeriveMigrationName)]
@@ -16,7 +15,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(ChatConfigs::Table)
                     .add_column(boolean_null(ChatConfigs::MediaTitlesVisible))
-                    .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).null().default(Expr::null()))
+                    .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).default(true))
                     .to_owned(),
             )
             .await?;
@@ -25,6 +24,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(DownloadedMedia::Table)
                     .add_column(text_null(DownloadedMedia::Title))
+                    .add_column(boolean(DownloadedMedia::DescriptionIsPostText).default(false))
                     .to_owned(),
             )
             .await
@@ -32,20 +32,11 @@ impl MigrationTrait for Migration {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
-            .execute(
-                Query::update()
-                    .table(ChatConfigs::Table)
-                    .value(ChatConfigs::MediaCaptionsHidden, false)
-                    .and_where(Expr::col(ChatConfigs::MediaCaptionsHidden).is_null())
-                    .to_owned(),
-            )
-            .await?;
-        manager
             .alter_table(
                 Table::alter()
                     .table(ChatConfigs::Table)
                     .drop_column(ChatConfigs::MediaTitlesVisible)
-                    .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).not_null().default(false))
+                    .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).default(false))
                     .to_owned(),
             )
             .await?;
@@ -54,6 +45,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(DownloadedMedia::Table)
                     .drop_column(DownloadedMedia::Title)
+                    .drop_column(DownloadedMedia::DescriptionIsPostText)
                     .to_owned(),
             )
             .await
@@ -71,4 +63,5 @@ enum ChatConfigs {
 enum DownloadedMedia {
     Table,
     Title,
+    DescriptionIsPostText,
 }

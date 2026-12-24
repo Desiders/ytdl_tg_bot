@@ -1239,6 +1239,7 @@ fn map_playlist_response(playlist: Playlist, max_file_size: u64) -> Result<Media
             id: media.id,
             display_id: media.display_id,
             description: media.description,
+            description_is_post_text: media.description_is_post_text,
             webpage_url: media.webpage_url.to_string(),
             direct_url: media.direct_url.map(|url| url.to_string()),
             title: media.title,
@@ -2121,6 +2122,7 @@ else:
             assert_eq!(entry.id, "post");
             assert_eq!(entry.duration, Some(9.0));
             assert_eq!(entry.description.as_deref(), Some("Caption"));
+            assert!(entry.description_is_post_text);
             assert_eq!(entry.formats[0].ext, "mp4");
             let raw: Value = serde_json::from_str(&entry.raw_info_json).unwrap();
             assert_eq!(raw["slideshow_images"], json!([post[1][1], post[2][1]]));
@@ -2130,6 +2132,7 @@ else:
         let entry = &soundtrack.get_ref().entries[0];
         assert_eq!(entry.formats[0].ext, "m4a");
         assert_eq!(entry.direct_url.as_deref(), post[3][1].as_str());
+        assert!(entry.description_is_post_text);
 
         let failed = json!([[-1, {"error":"AbortExtraction","message":"Secondary failure"}]]);
         let error = service(unsupported, &failed)
@@ -2152,7 +2155,7 @@ else:
         let dir = tempfile::tempdir().unwrap();
         let calls = dir.path().join("calls");
         let post = json!([
-            [2, {"tweet_id":12,"count":2}],
+            [2, {"tweet_id":12,"count":2,"content":"Synthetic post body"}],
             [3, "https://cdn.example.test/photo.jpg", {"num":1}],
             [3, "https://cdn.example.test/video.mp4", {"num":2}]
         ]);
@@ -2182,6 +2185,9 @@ else:
                 assert_eq!(entries.len(), expected);
                 assert_eq!(entries[0].formats[0].format_id, proto::PHOTO_FORMAT_ID);
                 if enabled {
+                    assert!(entries
+                        .iter()
+                        .all(|entry| entry.description_is_post_text && entry.description.as_deref() == Some("Synthetic post body")));
                     assert_eq!(entries[1].id, "12_album_2");
                     assert_eq!(entries[1].formats[0].format_id, "direct");
                 }
@@ -2994,6 +3000,7 @@ print(json.dumps(format_info))
             inner: vec![(
                 Media {
                     description: None,
+                    description_is_post_text: false,
                     id: "id".into(),
                     display_id: None,
                     webpage_url: Url::parse("https://www.youtube.com/watch?v=test").unwrap(),
@@ -3024,6 +3031,7 @@ print(json.dumps(format_info))
             inner: vec![(
                 Media {
                     description: None,
+                    description_is_post_text: false,
                     id: "id".into(),
                     display_id: None,
                     webpage_url: Url::parse("https://www.youtube.com/watch?v=test").unwrap(),
@@ -3063,6 +3071,7 @@ print(json.dumps(format_info))
             inner: vec![(
                 Media {
                     description: None,
+                    description_is_post_text: false,
                     id: "id".into(),
                     display_id: None,
                     webpage_url: Url::parse("https://media.example.test/test").unwrap(),

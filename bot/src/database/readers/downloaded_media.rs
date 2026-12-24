@@ -268,7 +268,7 @@ mod tests {
             models::downloaded_media::{Column, Entity},
             repos::downloaded_media::SeaOrmDownloadedMediaRepo,
         },
-        entities::{DownloadedMedia, Media},
+        entities::{DownloadedMedia, Media, MediaDescription},
         value_objects::MediaType,
     };
 
@@ -522,7 +522,7 @@ mod tests {
         assert!(cached.description.is_none());
         cached.file_id = "replacement".to_owned();
         cached.title = Some("Synthetic <title> & назва".to_owned());
-        cached.description = Some("Synthetic <description> & опис".to_owned());
+        cached.description = Some(MediaDescription::PostText("Synthetic <description> & опис".to_owned()));
         SeaOrmDownloadedMediaRepo::new(&db.conn).insert_or_replace(cached).await.unwrap();
         let cached = reader
             .get("synthetic-id", EXAMPLE, Some("en"), MediaType::Video, Some(0), Some(10), None)
@@ -531,7 +531,10 @@ mod tests {
             .unwrap();
         assert_eq!(cached.file_id, "replacement");
         assert_eq!(cached.title.as_deref(), Some("Synthetic <title> & назва"));
-        assert_eq!(cached.description.as_deref(), Some("Synthetic <description> & опис"));
+        let Some(MediaDescription::PostText(text)) = cached.description else {
+            panic!("Expected native post text after replacing the cached file");
+        };
+        assert_eq!(text, "Synthetic <description> & опис");
     }
 
     #[tokio::test]

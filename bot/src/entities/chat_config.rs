@@ -4,19 +4,27 @@ use crate::{
     value_objects::video_preferences::{VideoCodec, VideoContainer, VideoPreferences},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 
 pub const DEFAULT_MEDIA_CAPTIONS_HIDDEN: bool = true;
 pub const DEFAULT_MEDIA_TITLES_VISIBLE: bool = true;
+
+const fn default_media_captions_hidden() -> bool {
+    DEFAULT_MEDIA_CAPTIONS_HIDDEN
+}
+
+fn deserialize_media_captions_hidden<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(deserializer).map(|value| value.unwrap_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatConfig {
     pub tg_id: i64,
     pub cmd_random_enabled: bool,
     pub link_is_visible: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_captions_hidden: Option<bool>,
+    #[serde(default = "default_media_captions_hidden", deserialize_with = "deserialize_media_captions_hidden")]
+    pub media_captions_hidden: bool,
     #[serde(default)]
     pub media_titles_visible: Option<bool>,
     pub language: String,
@@ -34,7 +42,7 @@ impl ChatConfig {
             tg_id,
             cmd_random_enabled,
             link_is_visible: false,
-            media_captions_hidden: None,
+            media_captions_hidden: DEFAULT_MEDIA_CAPTIONS_HIDDEN,
             media_titles_visible: None,
             language,
             video_preferences: VideoPreferences::default(),
@@ -46,8 +54,8 @@ impl ChatConfig {
         Locale::from(self.language.as_str())
     }
 
-    pub fn hides_media_captions(&self) -> bool {
-        self.media_captions_hidden.unwrap_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN)
+    pub const fn hides_media_captions(&self) -> bool {
+        self.media_captions_hidden
     }
 
     pub fn shows_media_titles(&self) -> bool {

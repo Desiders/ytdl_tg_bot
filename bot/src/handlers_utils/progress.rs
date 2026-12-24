@@ -91,6 +91,7 @@ pub async fn new(
         .send_text(SendTextRequest {
             outcome,
             chat_id,
+            message_thread_id: None,
             text,
             reply_to_message_id,
             ephemeral: None,

@@ -79,6 +79,7 @@ where
             .send_text(SendTextRequest {
                 outcome: None,
                 chat_id: input.chat_id,
+                message_thread_id: None,
                 text: &text,
                 reply_to_message_id: input.reply_to_message_id,
                 ephemeral: None,

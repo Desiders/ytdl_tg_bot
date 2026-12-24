@@ -225,7 +225,7 @@ where
                         link_label,
                         caption: input.base_text,
                         media_title: title.as_deref(),
-                        description: description.as_deref(),
+                        description: description.as_ref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -329,7 +329,7 @@ where
                             media_id: &media.id,
                             caption: input.base_text,
                             media_title: media.title.as_deref(),
-                            description: media.description.as_deref(),
+                            description: media.description.as_ref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),
                         }),

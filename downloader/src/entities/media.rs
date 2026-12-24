@@ -85,6 +85,7 @@ pub struct Media {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
+    pub description_is_post_text: bool,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
@@ -182,6 +183,8 @@ pub struct MediaWithFormat {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
+    #[serde(skip)]
+    pub description_is_post_text: bool,
     pub webpage_url: Url,
     #[serde(default)]
     pub direct_url: Option<Url>,
@@ -227,6 +230,7 @@ impl MediaWithFormat {
     pub fn direct(id: String, webpage_url: &Url, direct_url: Url, ext: &str) -> Self {
         Self {
             description: None,
+            description_is_post_text: false,
             id,
             display_id: None,
             webpage_url: webpage_url.clone(),
@@ -335,6 +339,7 @@ impl From<MediaWithFormat> for Media {
             id,
             display_id,
             description,
+            description_is_post_text,
             webpage_url,
             direct_url,
             title,
@@ -353,6 +358,7 @@ impl From<MediaWithFormat> for Media {
             id,
             display_id,
             description,
+            description_is_post_text,
             webpage_url,
             direct_url,
             title,
@@ -410,6 +416,7 @@ mod tests {
     fn media(live_status: Option<&str>, is_live: bool) -> Media {
         Media {
             description: None,
+            description_is_post_text: false,
             id: "id".into(),
             display_id: None,
             webpage_url: Url::parse("https://www.youtube.com/watch?v=test").unwrap(),

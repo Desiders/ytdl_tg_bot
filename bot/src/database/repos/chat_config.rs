@@ -12,7 +12,7 @@ use crate::{
         models::{chat_config_exclude_domains, chat_configs},
     },
     entities::{
-        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_CAPTIONS_HIDDEN, DEFAULT_MEDIA_TITLES_VISIBLE},
+        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_TITLES_VISIBLE},
         ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate,
     },
     errors::ErrorKind,
@@ -91,7 +91,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             tg_id: Set(tg_id),
             cmd_random_enabled: cmd_random_enabled.map_or(NotSet, Set),
             link_is_visible: link_is_visible.map_or(NotSet, Set),
-            media_captions_hidden: media_captions_hidden.map_or(NotSet, |hidden| Set(Some(hidden))),
+            media_captions_hidden: media_captions_hidden.map_or(NotSet, Set),
             media_titles_visible: media_titles_visible.map_or(NotSet, |visible| Set(Some(visible))),
             language: language.map_or(NotSet, Set),
             video_max_height: video_max_height.map_or(NotSet, |height| Set(height.map(i64::from))),
@@ -109,15 +109,18 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             Entity,
         };
 
-        let (column, default) = match setting {
-            MediaVisibilitySetting::Link => (LinkIsVisible, false),
-            MediaVisibilitySetting::Titles => (MediaTitlesVisible, DEFAULT_MEDIA_TITLES_VISIBLE),
-            MediaVisibilitySetting::Captions => (MediaCaptionsHidden, DEFAULT_MEDIA_CAPTIONS_HIDDEN),
+        let column = match setting {
+            MediaVisibilitySetting::Link => LinkIsVisible,
+            MediaVisibilitySetting::Titles => MediaTitlesVisible,
+            MediaVisibilitySetting::Captions => MediaCaptionsHidden,
         };
-        let current = Func::coalesce([Expr::col(column), Expr::val(default)]);
+        let current = match setting {
+            MediaVisibilitySetting::Titles => Expr::from(Func::coalesce([Expr::col(column), Expr::val(DEFAULT_MEDIA_TITLES_VISIBLE)])),
+            _ => Expr::col(column),
+        };
         let mut rows = Entity::update_many()
             .filter(TgId.eq(tg_id))
-            .col_expr(column, Expr::from(current).not())
+            .col_expr(column, current.not())
             .col_expr(UpdatedAt, Expr::current_timestamp())
             .exec_with_returning(self.conn)
             .await?;

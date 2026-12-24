@@ -1,5 +1,5 @@
 use crate::{
-    entities::{AudioForUpload, MediaForUpload, MediaOptions},
+    entities::{AudioForUpload, MediaDescription, MediaForUpload, MediaOptions},
     interactors::Interactor,
     services::{
         download::media::{DownloadPhoto, DownloadPhotoInput},
@@ -47,7 +47,7 @@ pub struct SendVideoInput<'a> {
     pub height: Option<i64>,
     pub duration: Option<i64>,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -128,7 +128,7 @@ pub struct SendAudioInput<'a> {
     pub media_id: &'a str,
     pub caption: Option<&'a str>,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -140,7 +140,7 @@ pub struct SendPhotoInput<'a> {
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -151,7 +151,7 @@ pub struct SendPhotoUrlInput<'a> {
     pub target: UploadTarget,
     pub photo_url: &'a Url,
     pub media_title: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }

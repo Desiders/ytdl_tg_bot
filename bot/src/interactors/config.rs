@@ -47,6 +47,7 @@ pub struct ChangeMediaVisibilityInput<'a> {
     pub setting: MediaVisibilitySetting,
     pub access: MenuAccessInput<'a>,
     pub message_id: i64,
+    pub message_thread_id: Option<i64>,
     pub reply_to_message_id: Option<i64>,
     pub chat_cfg: &'a ChatConfig,
 }
@@ -121,6 +122,7 @@ impl<Messenger: MessengerPort> ChangeMediaVisibility<Messenger> {
         let request = SendTextRequest {
             outcome: None,
             chat_id,
+            message_thread_id: input.message_thread_id,
             text,
             reply_to_message_id: if is_group { ordinary_command_id } else { input.reply_to_message_id },
             ephemeral: None,

@@ -20,6 +20,7 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub title: Option<String>,
     pub description: Option<String>,
+    pub description_is_post_text: bool,
     pub media_format_id: Option<i64>,
 }
 

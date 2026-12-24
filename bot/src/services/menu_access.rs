@@ -122,6 +122,7 @@ where
                 .send_text(SendTextRequest {
                     outcome: None,
                     chat_id: user_id,
+                    message_thread_id: None,
                     text,
                     reply_to_message_id: None,
                     ephemeral: None,

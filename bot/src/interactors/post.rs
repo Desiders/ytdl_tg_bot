@@ -11,7 +11,7 @@ use tracing::{debug, error, instrument};
 use url::Url;
 
 use crate::{
-    entities::{DownloadJob, JobTarget, MediaInPlaylist, MediaOptions},
+    entities::{DownloadJob, JobTarget, MediaDescription, MediaInPlaylist, MediaOptions},
     handlers_utils::progress,
     interactors::{auto::is_slideshow, Interactor},
     services::{
@@ -19,7 +19,7 @@ use crate::{
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, TextFormat},
         node_router::{get_media_info, NodeRouter},
     },
-    utils::{caption_title, truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
+    utils::{caption_title, is_tiktok, media_quote_title, truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
@@ -93,35 +93,23 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         allow_album: bool,
         media_options: MediaOptions,
     ) -> Option<String> {
-        // These media already carry the post caption.
-        if is_slideshow(media)
-            || input
-                .url
-                .domain()
-                .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
-        {
+        // Slideshow metadata and TikTok descriptions already supply the post body.
+        if (is_slideshow(media) || is_tiktok(input.url)) && has_description(media) {
             return None;
         }
         let video_id = if allow_album { single_video_id(media) } else { None };
-        if media_options.hide_caption && video_id.is_none() {
-            return None;
-        }
         let response = self.fetch_metadata(&input, video_id).await?;
         if video_id.is_some() {
             if let Some(album) = response.post_album {
                 add_album_photos(media, album, input.url);
             }
         }
-        if media_options.hide_caption {
-            None
+        let title = if media_options.shows_title() {
+            first_media_title(media, input.url, response.posts.first().map(|post| post.text.as_str()))
         } else {
-            let title = if media_options.shows_title() {
-                first_media_title(media)
-            } else {
-                None
-            };
-            post_text(&response.posts, &input, true, title)
-        }
+            None
+        };
+        post_text(&response.posts, &input, true, title)
     }
 
     async fn fetch_metadata(&self, input: &MetadataInput<'_>, video_id: Option<&str>) -> Option<MediaInfoResponse> {
@@ -177,6 +165,7 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 .send_text(SendTextRequest {
                     outcome,
                     chat_id: *chat_id,
+                    message_thread_id: None,
                     reply_to_message_id: Some(*message_id),
                     text,
                     ephemeral: None,
@@ -236,15 +225,39 @@ fn single_video_id(media: &GetMediaByURLKind) -> Option<&str> {
     }
 }
 
-fn first_media_title(media: &GetMediaByURLKind) -> Option<&str> {
+fn has_description(media: &GetMediaByURLKind) -> bool {
+    let has_text = |description: Option<&MediaDescription>| description.is_some_and(|description| !description.as_str().trim().is_empty());
     match media {
-        SingleCached { title, .. } => title.as_deref(),
+        SingleCached { description, .. } => has_text(description.as_ref()),
+        Playlist { cached, uncached, .. } => {
+            cached.iter().any(|item| has_text(item.description.as_ref()))
+                || uncached.iter().any(|(item, _)| has_text(item.description.as_ref()))
+        }
+        GetMediaByURLKind::Empty => false,
+    }
+}
+
+fn first_media_title<'a>(media: &'a GetMediaByURLKind, url: &Url, post_body: Option<&str>) -> Option<&'a str> {
+    match media {
+        SingleCached { title, description, .. } => media_quote_title(
+            title.as_deref(),
+            description.as_ref().map(MediaDescription::as_str).or(post_body),
+            Some(url),
+        ),
         Playlist { cached, uncached, .. } => cached
             .iter()
-            .map(|item| (item.playlist_index, item.title.as_deref()))
-            .chain(uncached.iter().map(|(item, _)| (item.playlist_index, item.title.as_deref())))
+            .filter_map(|item| {
+                let description = item.description.as_ref().map(MediaDescription::as_str).or(post_body);
+                let title = media_quote_title(item.title.as_deref(), description, item.webpage_url.as_ref().or(Some(url)))?;
+                Some((item.playlist_index, title))
+            })
+            .chain(uncached.iter().filter_map(|(item, _)| {
+                let description = item.description.as_ref().map(MediaDescription::as_str).or(post_body);
+                let title = media_quote_title(item.title.as_deref(), description, Some(&item.webpage_url))?;
+                Some((item.playlist_index, title))
+            }))
             .min_by_key(|(index, _)| *index)
-            .and_then(|(_, title)| title),
+            .map(|(_, title)| title),
         GetMediaByURLKind::Empty => None,
     }
 }
@@ -285,8 +298,6 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
             description,
             source_id,
         } => {
-            photos[0].title.clone_from(title);
-            photos[0].description.clone_from(description);
             photos.push(MediaInPlaylist {
                 media_type: MediaType::Video,
                 source_id: Some(std::mem::take(source_id)),
@@ -303,19 +314,15 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
             };
         }
         Playlist { cached, uncached, skipped } if skipped.is_empty() => {
-            let (title, description) = match (cached.as_mut_slice(), uncached.as_mut_slice()) {
+            match (cached.as_mut_slice(), uncached.as_mut_slice()) {
                 ([video], []) if video.media_type == MediaType::Video => {
                     video.playlist_index = video_position;
-                    (&video.title, &video.description)
                 }
                 ([], [(video, formats)]) if video.photo_url(formats).is_none() => {
                     video.playlist_index = video_position;
-                    (&video.title, &video.description)
                 }
                 _ => return,
-            };
-            photos[0].title.clone_from(title);
-            photos[0].description.clone_from(description);
+            }
             cached.extend(photos);
         }
         _ => {}

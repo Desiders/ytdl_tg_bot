@@ -228,7 +228,7 @@ where
                         link_label,
                         caption: None,
                         media_title: title.as_deref(),
-                        description: description.as_deref(),
+                        description: description.as_ref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -271,7 +271,7 @@ where
                                 photo_url,
                                 link_label: target.link_label(input.link_is_visible, &link),
                                 media_title: media.title.as_deref(),
-                                description: media.description.as_deref(),
+                                description: media.description.as_ref(),
                                 webpage_url: &media.webpage_url,
                                 media_options: input.media_options,
                                 outcome: input.outcome,
@@ -385,7 +385,7 @@ where
                             height: format.height,
                             duration,
                             media_title: media.title.as_deref(),
-                            description: media.description.as_deref(),
+                            description: media.description.as_ref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),
                         })),
@@ -697,7 +697,7 @@ where
                         link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
                         media_title: title.as_deref(),
-                        description: description.as_deref(),
+                        description: description.as_ref(),
                     })
                     .await
                     .map(|message| sent_message = Some(message))
@@ -727,7 +727,7 @@ where
                                 photo_url,
                                 link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                                 media_title: media.title.as_deref(),
-                                description: media.description.as_deref(),
+                                description: media.description.as_ref(),
                                 webpage_url: &media.webpage_url,
                                 media_options: ctx.media_options,
                                 outcome: ctx.outcome,
@@ -782,7 +782,7 @@ where
                             height: format.height,
                             duration,
                             media_title: media.title.as_deref(),
-                            description: media.description.as_deref(),
+                            description: media.description.as_ref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
                         })

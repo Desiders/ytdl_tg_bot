@@ -39,6 +39,11 @@ or port-forward the cluster database with `just k8s-port-forward-db "${NAMESPACE
 | `cargo run --locked -p migration -- reset` | Roll back all applied migrations |
 | `cargo run --locked -p migration -- status` | Check migration status |
 
+To roll back the media title and caption-default migration, stop the bot, run
+`down` with the migrator from the release that added it, then start the previous
+bot version. The rollback removes the title columns and restores the previous
+default for new profiles. Stored caption preferences are kept.
+
 ## Regenerate Entities
 
 After applying migrations, follow [Regenerate Database Models](../README.md#regenerate-database-models).

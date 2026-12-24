@@ -122,6 +122,9 @@ impl MessengerPort for RecordingMessenger {
         Ok(())
     }
     async fn send_text(&self, request: SendTextRequest<'_>) -> Result<SentMessage, MessengerError> {
+        if let Some(thread) = request.message_thread_id {
+            self.record(format!("thread {thread}"));
+        }
         if let Some(ephemeral) = request.ephemeral {
             self.record(format!(
                 "ephemeral notice {}:{}:{:?} {}",
@@ -858,7 +861,7 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
     use telers::{
         event::EventReturn,
         filters::CommandObject,
-        types::{ChatGroup, ChatPrivate, Message, MessageText, User},
+        types::{ChatGroup, ChatPrivate, ChatSupergroup, Message, MessageText, User},
         Extension,
     };
 
@@ -890,35 +893,35 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
             "/change_title_visibility",
             "Media titles are now <b>hidden</b>.",
             Some(false),
-            None,
+            true,
             true,
         ),
         (
             "/change_caption_visibility",
             "Media captions are now <b>visible</b>.",
             Some(false),
-            Some(false),
+            false,
             true,
         ),
         (
             "/change_link_visibility",
             "Source links are now <b>hidden</b> in captions.",
             Some(false),
-            Some(false),
+            false,
             false,
         ),
         (
             "/change_title_visibility",
             "Media titles are now <b>visible</b>.",
             Some(true),
-            Some(false),
+            false,
             false,
         ),
         (
             "/change_caption_visibility",
             "Media captions are now <b>hidden</b>.",
             Some(true),
-            Some(true),
+            true,
             false,
         ),
     ] {
@@ -937,14 +940,20 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
     }
 
     const GROUP_ID: i64 = -2;
+    const TOPIC_ID: i64 = 6;
     let (_, group, _) = chat::SaveChat::new(fixture.tx_manager.clone())
         .execute(chat::SaveChatInput {
-            chat: Chat::new(GROUP_ID, None, ChatType::Group),
+            chat: Chat::new(GROUP_ID, None, ChatType::Supergroup),
             chat_config: ChatConfig::new(GROUP_ID, false, "en".into()),
         })
         .await
         .unwrap();
-    let group_command = |text| MessageText::new(8, 1, ChatGroup::new(GROUP_ID), text).from(user.clone());
+    let group_command = |text| {
+        MessageText::new(8, 1, ChatSupergroup::new(GROUP_ID).is_forum(true), text)
+            .from(user.clone())
+            .is_topic_message(true)
+            .message_thread_id(TOPIC_ID)
+    };
     for (command, send_error, text, subsequent_events) in [
         (
             "/change_title_visibility",
@@ -957,6 +966,7 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
             Some(MessengerError::AdministratorRequired("Synthetic permission failure".into())),
             "Media captions are now <b>visible</b>.",
             vec![
+                format!("thread {TOPIC_ID}"),
                 format!("notice {GROUP_ID} Media captions are now <b>visible</b>."),
                 "reply 8".into(),
             ],
@@ -971,8 +981,9 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
         *fixture.menu_send_error.lock().unwrap() = send_error;
         send_command(group_command(command), config.clone()).await;
         let events = std::mem::take(&mut *fixture.events.lock().unwrap());
-        assert_eq!(events[0], format!("ephemeral notice {GROUP_ID}:{CHAT_ID}:None {text}"));
-        assert_eq!(events[1..], subsequent_events);
+        assert_eq!(events[0], format!("thread {TOPIC_ID}"));
+        assert_eq!(events[1], format!("ephemeral notice {GROUP_ID}:{CHAT_ID}:None {text}"));
+        assert_eq!(events[2..], subsequent_events);
     }
 
     send_command(
@@ -1086,7 +1097,6 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         callback_id: Some(CALLBACK_ID),
     };
     let mut personal = fixture.chat().await.config;
-    assert!(personal.media_captions_hidden.is_none());
     assert!(personal.hides_media_captions());
     assert!(personal.media_titles_visible.is_none());
     let update_chat_cfg = Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone()));
@@ -1135,11 +1145,10 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         personal = fixture.chat().await.config;
     }
     assert_eq!(personal.media_titles_visible, Some(false));
-    assert_eq!(personal.media_captions_hidden, Some(false));
     assert!(!MediaOptions::default().with_caption_preferences(Some(&personal)).hide_caption);
     let group_config = fixture.chat_by_id(GROUP_ID).await.config;
     assert!(group_config.media_titles_visible.is_none());
-    assert!(group_config.media_captions_hidden.is_none());
+    assert!(group_config.hides_media_captions());
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));
     assert!(settings.contains(OPEN_VIDEO_PREFERENCES));

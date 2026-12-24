@@ -156,11 +156,18 @@ mod tests {
         assert!(!saved.media_options.hide_caption);
         assert!(!saved.chat_cfg.hides_media_captions());
 
+        let mut null_preference = payload.clone();
+        null_preference["chat_cfg"]["media_captions_hidden"] = serde_json::Value::Null;
+        let decoded: DownloadJob = serde_json::from_value(null_preference).unwrap();
+        assert!(decoded.chat_cfg.hides_media_captions());
+
+        payload["chat_cfg"].as_object_mut().unwrap().remove("media_captions_hidden");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
         assert_eq!(decoded.job_id, job.job_id);
         assert!(decoded.selected_media.is_none());
         assert_eq!(decoded.media_options, MediaOptions::default());
         assert!(decoded.media_options.hide_caption);
+        assert!(decoded.chat_cfg.hides_media_captions());
         assert!(decoded.media_options.shows_title());
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());

@@ -52,8 +52,8 @@ use crate::{
     config::Config,
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
     entities::{
-        language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaForUpload, MediaFormat, MediaInPlaylist, MediaOptions, Params,
-        Range,
+        language::Language, ChatConfig, DownloadJob, JobTarget, Media, MediaDescription, MediaForUpload, MediaFormat, MediaInPlaylist,
+        MediaOptions, Params, Range,
     },
     services::{
         download::media,
@@ -244,7 +244,7 @@ impl RecordingMessenger {
         target: &EditTarget<'_>,
         remote_id: &str,
         caption: Option<&str>,
-        description: Option<&str>,
+        description: Option<&MediaDescription>,
     ) -> Result<(), MessengerError> {
         if self.0.reject_media_edit {
             self.0.event("media edit rejected");
@@ -255,7 +255,7 @@ impl RecordingMessenger {
                 let mut event = format!("{kind} chat:{chat_id}:{message_id} id={remote_id} caption={caption:?}");
                 if let Some(description) = description {
                     event.push_str(" description=");
-                    event.push_str(description);
+                    event.push_str(description.as_str());
                 }
                 self.0.media_edits.lock().unwrap().push(event);
                 self.0.event("final command edit");
@@ -273,7 +273,7 @@ impl RecordingMessenger {
         kind: &str,
         target: UploadTarget,
         caption: Option<&str>,
-        description: Option<&str>,
+        description: Option<&MediaDescription>,
     ) -> Result<UploadedMedia, MessengerError> {
         self.0.upload_targets.lock().unwrap().push(target);
         let remote_id = if kind == "photo" && matches!(target, UploadTarget::Staging { .. }) {
@@ -1576,9 +1576,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
 
         if delay.is_zero() {
             assert_eq!(message.message_id, 42);
-            let expected = if media_options.hide_caption {
-                None
-            } else if media_options.shows_title() {
+            let expected = if media_options.shows_title() {
                 Some("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>")
             } else {
                 Some("<blockquote expandable>Synthetic caption</blockquote>")
@@ -1941,6 +1939,86 @@ async fn generic_manifest_ids_are_scoped_to_the_requested_page() {
 }
 
 #[tokio::test]
+async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
+    let text = "Synthetic source text <&>";
+    for is_post_text in [false, true] {
+        let (_postgres, mut fixture) = Fixture::with_database().await;
+        let source_id = "synthetic-captioned-source";
+        fixture.url = Url::parse(&format!("https://example.test/{source_id}")).unwrap();
+        *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
+            entries: vec![MediaEntry {
+                id: source_id.into(),
+                webpage_url: fixture.url.to_string(),
+                playlist_index: 1,
+                description: Some(text.into()),
+                description_is_post_text: is_post_text,
+                raw_info_json: serde_json::json!({"id": source_id}).to_string(),
+                formats: vec![MediaFormatEntry {
+                    format_id: "stream".into(),
+                    ext: "mp4".into(),
+                    raw_format_json: serde_json::json!({}).to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let get_video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
+        let range = Range::default();
+        let language = Language::default();
+        let lookup = async |fixture: &Fixture| {
+            get_video
+                .execute(get_media::GetMediaByURLInput {
+                    outcome: &fixture.outcome,
+                    url: &fixture.url,
+                    playlist_range: &range,
+                    cache_search: fixture.url.as_str(),
+                    domain: fixture.url.domain(),
+                    audio_language: &language,
+                    sections: None,
+                    overwrite_cache: false,
+                    skip_slideshow: false,
+                    allow_mixed_album: false,
+                    selected_media: None,
+                    video_preferences: VideoPreferences::default(),
+                })
+                .await
+                .unwrap()
+        };
+        let first = ChatConfig::new(1, false, "en".into());
+        fixture.media_options = MediaOptions::default().with_caption_preferences(Some(&first));
+        assert!(fixture.media_options.hide_caption);
+        assert!(fixture
+            .command_media(MediaType::Video, lookup(&fixture).await, None)
+            .await
+            .is_some());
+
+        *fixture.state.video_info.lock().unwrap() = None;
+        let cached = lookup(&fixture).await;
+        let GetMediaByURLKind::SingleCached {
+            description: Some(description),
+            ..
+        } = &cached
+        else {
+            panic!("Expected source text from the cached video");
+        };
+        assert_eq!(description.as_str(), text);
+        assert_eq!(description.is_post_text(), is_post_text);
+
+        let second = ChatConfig {
+            media_captions_hidden: false,
+            ..ChatConfig::new(2, false, "en".into())
+        };
+        fixture.media_options = MediaOptions::default().with_caption_preferences(Some(&second));
+        assert!(!fixture.media_options.hide_caption);
+        assert!(fixture.command_media(MediaType::Video, cached, None).await.is_some());
+        assert_eq!(fixture.state.download_requests.lock().unwrap().len(), 1);
+        let edits = fixture.state.media_edits.lock().unwrap();
+        assert_eq!(edits.iter().filter(|edit| edit.ends_with(text)).count(), 2);
+    }
+}
+
+#[tokio::test]
 async fn preferred_video_reuses_only_the_chosen_rendition() {
     let (_postgres, mut fixture) = Fixture::with_database().await;
     let preferences = VideoPreferences {
@@ -2196,7 +2274,7 @@ async fn photo_upload_falls_back_only_after_a_confirmed_url_rejection() {
                 target,
                 photo_url: &url,
                 media_title: None,
-                description: Some("Synthetic caption"),
+                description: Some(&MediaDescription::Description("Synthetic caption".into())),
                 webpage_url: &fixture.url,
                 link_label: None,
             })

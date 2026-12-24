@@ -11,7 +11,7 @@ pub struct Model {
     pub cmd_random_enabled: bool,
     pub updated_at: TimeDateTimeWithTimeZone,
     pub link_is_visible: bool,
-    pub media_captions_hidden: Option<bool>,
+    pub media_captions_hidden: bool,
     pub media_titles_visible: Option<bool>,
     pub language: String,
     pub video_max_height: Option<i64>,

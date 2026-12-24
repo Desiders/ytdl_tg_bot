@@ -1,7 +1,7 @@
 use crate::{
     config::RandomCmdConfig,
     database::TxManager,
-    entities::{language::Language, ChatStats, Domains, DownloadedMedia, DownloadedMediaStats, Sections},
+    entities::{language::Language, ChatStats, Domains, DownloadedMedia, DownloadedMediaStats, MediaDescription, Sections},
     errors::ErrorKind,
     interactors::Interactor,
     value_objects::MediaType,
@@ -18,7 +18,7 @@ pub struct AddMediaInput {
     pub id: String,
     pub display_id: Option<String>,
     pub title: Option<String>,
-    pub description: Option<String>,
+    pub description: Option<MediaDescription>,
     pub media_format_id: Option<i64>,
     pub domain: Option<String>,
     pub audio_language: Language,

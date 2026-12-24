@@ -8,7 +8,7 @@ use std::convert::Infallible;
 
 use crate::{
     database::{interfaces::downloaded_media::DownloadedMediaRepo, models::downloaded_media},
-    entities::DownloadedMedia,
+    entities::{DownloadedMedia, MediaDescription},
     errors::ErrorKind,
 };
 
@@ -48,7 +48,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id: Set(id),
             display_id: Set(display_id),
             title: Set(title),
-            description: Set(description),
+            description_is_post_text: Set(description.as_ref().is_some_and(MediaDescription::is_post_text)),
+            description: Set(description.map(MediaDescription::into_text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
@@ -86,8 +87,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         use downloaded_media::{
             ActiveModel,
             Column::{
-                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaFormatId, MediaType,
-                Title,
+                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DescriptionIsPostText, DisplayId, Domain, FileId, Id,
+                MediaFormatId, MediaType, Title,
             },
             Entity,
         };
@@ -106,7 +107,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id: Set(id),
             display_id: Set(display_id),
             title: Set(title),
-            description: Set(description),
+            description_is_post_text: Set(description.as_ref().is_some_and(MediaDescription::is_post_text)),
+            description: Set(description.map(MediaDescription::into_text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
@@ -120,7 +122,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             .on_conflict(
                 conflict
                     .target_and_where(format_condition)
-                    .update_columns([FileId, DisplayId, CreatedAt, Title, Description])
+                    .update_columns([FileId, DisplayId, CreatedAt, Title, Description, DescriptionIsPostText])
                     .to_owned(),
             )
             .exec_without_returning(self.conn)

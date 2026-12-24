@@ -261,7 +261,7 @@ where
                     webpage_url: Some(&url),
                     link_label,
                     media_title: title.as_deref(),
-                    description: description.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -294,7 +294,7 @@ where
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -414,7 +414,7 @@ where
                     webpage_url: Some(&media.webpage_url),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -569,7 +569,7 @@ where
                     webpage_url: Some(&url),
                     link_label,
                     media_title: title.as_deref(),
-                    description: description.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -602,7 +602,7 @@ where
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -720,7 +720,7 @@ where
                     webpage_url: Some(&media.webpage_url),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -848,7 +848,7 @@ where
                     webpage_url: Some(&url),
                     link_label,
                     media_title: title.as_deref(),
-                    description: description.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -879,7 +879,7 @@ where
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -956,7 +956,7 @@ where
                     webpage_url: Some(&media.webpage_url),
                     link_label,
                     media_title: media.title.as_deref(),
-                    description: media.description.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
