@@ -251,6 +251,7 @@ pub struct UploadVideoRequest<'a> {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration: Option<i64>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
@@ -266,6 +267,7 @@ pub struct UploadAudioRequest<'a> {
     pub performer: Option<&'a str>,
     pub caption: Option<&'a str>,
     pub duration: Option<i64>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
@@ -277,6 +279,7 @@ pub struct UploadPhotoRequest<'a> {
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
@@ -287,6 +290,7 @@ pub struct UploadPhotoUrlRequest<'a> {
     pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub photo_url: &'a Url,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
@@ -301,6 +305,7 @@ pub struct SendMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
 }
 
@@ -312,6 +317,7 @@ pub struct EditMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
 }
 

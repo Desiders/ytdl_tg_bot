@@ -32,7 +32,7 @@ where
             media_type: MediaType::Photo,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
+            media_options: media_options.with_caption_preferences(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,

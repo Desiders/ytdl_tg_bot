@@ -11,7 +11,9 @@ use tracing::{error, warn};
 
 use crate::{
     config::Config,
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
+    entities::{
+        chat_config::DEFAULT_MEDIA_TITLES_VISIBLE, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate,
+    },
     interactors::{config::MAX_EXCLUDE_DOMAINS, stats, Interactor},
     locale::Locale,
     services::{
@@ -29,6 +31,7 @@ use crate::{
         format::OPEN_VIDEO_PREFERENCES,
         menu::{
             DeleteDomain, DomainKey, MediaVisibility, MenuState, OpenScreen, Screen, SetCaptionVisibility, SetLanguage, SetLinkVisibility,
+            SetTitleVisibility,
         },
     },
 };
@@ -208,6 +211,7 @@ where
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
             link_is_visible: input.chat_cfg.link_is_visible,
             media_captions_visible: !input.chat_cfg.media_captions_hidden,
+            media_titles_visible: input.chat_cfg.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE),
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
             src_url: &self.cfg.bot.src_url,
@@ -528,6 +532,7 @@ where
         let (dto, error_key) = match input.setting {
             MediaVisibility::Link(visible) => (dto.with_link_is_visible(visible), "link_visibility.error"),
             MediaVisibility::Captions(visible) => (dto.with_media_captions_hidden(!visible), "menu.caption_visibility_error"),
+            MediaVisibility::Titles(visible) => (dto.with_media_titles_visible(visible), "menu.title_visibility_error"),
         };
         let (chat_cfg, notice) = match self.update_chat_cfg.execute(chat::UpdateChatConfigInput { dto }).await {
             Ok(chat_cfg) => (chat_cfg, None),
@@ -852,6 +857,7 @@ struct Page<'a> {
     is_group: bool,
     link_is_visible: bool,
     media_captions_visible: bool,
+    media_titles_visible: bool,
     domains: &'a [String],
     max_file_size_in_mb: u64,
     src_url: &'a str,
@@ -926,6 +932,12 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                     text: with_tick(&label("menu.btn_caption_visibility"), page.media_captions_visible),
                     action: callback(&SetCaptionVisibility {
                         visible: !page.media_captions_visible,
+                    }),
+                },
+                Button {
+                    text: with_tick(&label("menu.btn_title_visibility"), page.media_titles_visible),
+                    action: callback(&SetTitleVisibility {
+                        visible: !page.media_titles_visible,
                     }),
                 },
                 Button {
@@ -1072,6 +1084,7 @@ mod tests {
             is_group: false,
             link_is_visible: true,
             media_captions_visible: true,
+            media_titles_visible: true,
             domains,
             max_file_size_in_mb: 50,
             src_url: "https://example.com/source",
@@ -1151,11 +1164,19 @@ mod tests {
     }
 
     #[test]
-    fn link_toggle_shows_the_state_and_sets_the_opposite() {
-        let view = render(Screen::Settings, &page(&[]));
+    fn media_toggles_show_the_state_and_set_the_opposite() {
+        let mut page = page(&[]);
+        let view = render(Screen::Settings, &page);
 
         assert_eq!(view.keyboard.rows[0][0].text, "🔗 Link in captions [✅]");
         assert_eq!(callbacks(&view)[0], "set_link_visibility:0");
+        assert_eq!(view.keyboard.rows[2][0].text, "🏷️ Media titles [✅]");
+        assert_eq!(callbacks(&view)[2], "set_title_visibility:0");
+
+        page.media_titles_visible = false;
+        let view = render(Screen::Settings, &page);
+        assert_eq!(view.keyboard.rows[2][0].text, "🏷️ Media titles [❌]");
+        assert_eq!(callbacks(&view)[2], "set_title_visibility:1");
     }
 
     #[test]

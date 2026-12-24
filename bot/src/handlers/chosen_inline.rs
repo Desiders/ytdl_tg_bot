@@ -42,7 +42,7 @@ where
             media_options: media_options
                 .map(|options| options.0)
                 .unwrap_or_default()
-                .with_caption_preference(own_chat_cfg.as_ref()),
+                .with_caption_preferences(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -83,7 +83,7 @@ where
             media_options: media_options
                 .map(|options| options.0)
                 .unwrap_or_default()
-                .with_caption_preference(own_chat_cfg.as_ref()),
+                .with_caption_preferences(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),
@@ -124,7 +124,7 @@ where
             media_options: media_options
                 .map(|options| options.0)
                 .unwrap_or_default()
-                .with_caption_preference(own_chat_cfg.as_ref()),
+                .with_caption_preferences(own_chat_cfg.as_ref()),
             params: &params,
             chat_cfg: &chat_cfg,
             link_is_visible: own_chat_cfg.as_ref().is_some_and(|chat_cfg| chat_cfg.link_is_visible),

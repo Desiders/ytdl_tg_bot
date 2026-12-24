@@ -215,8 +215,8 @@ impl GalleryDlEntry {
             .map(|ext| ext.to_ascii_lowercase())
     }
 
-    fn extract_title(&self) -> Option<String> {
-        self.extract_string(&["title", "description", "content", "caption"])
+    pub fn extract_title(&self) -> Option<String> {
+        self.extract_string(&["title"]).filter(|title| !title.trim().is_empty())
     }
 
     fn extract_filesize(&self) -> Option<u64> {

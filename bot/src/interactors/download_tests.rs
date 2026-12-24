@@ -883,6 +883,7 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
     let options = MediaOptions {
         has_spoiler: true,
         start_timestamp: Some(12),
+        media_titles_visible: Some(false),
         ..MediaOptions::default()
     };
     fixture.media_options = options;
@@ -895,6 +896,7 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
 
     let cached = || GetMediaByURLKind::SingleCached {
         file_id: "synthetic-file-id".into(),
+        title: None,
         description: None,
         source_id: "synthetic-source".into(),
     };
@@ -922,6 +924,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
                 .map(|index| MediaInPlaylist {
                     source_id: None,
                     media_type,
+                    title: None,
                     description: None,
                     file_id: "synthetic-file-id".into(),
                     playlist_index: index + 1,
@@ -935,6 +938,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
             cached.push(MediaInPlaylist {
                 source_id: None,
                 media_type,
+                title: None,
                 description: None,
                 file_id: "cached-file-id".into(),
                 playlist_index: 2,
@@ -946,6 +950,7 @@ async fn single_media_replaces_progress_while_albums_send_new_messages() {
                 1,
                 GetMediaByURLKind::SingleCached {
                     file_id: "synthetic-file-id".into(),
+                    title: None,
                     description: None,
                     source_id: "synthetic-source".into(),
                 },
@@ -1006,6 +1011,7 @@ async fn failed_media_edit_keeps_progress_and_reports_the_error() {
         for metadata in [
             GetMediaByURLKind::SingleCached {
                 file_id: "synthetic-file-id".into(),
+                title: None,
                 description: None,
                 source_id: "synthetic-source".into(),
             },
@@ -1061,6 +1067,7 @@ async fn audio_replaces_supplied_progress_and_keeps_recognition_text() {
     for metadata in [
         GetMediaByURLKind::SingleCached {
             file_id: "synthetic-file-id".into(),
+            title: None,
             description: None,
             source_id: "synthetic-source".into(),
         },
@@ -1485,10 +1492,11 @@ async fn quiet_playlists_also_finish_each_upload_before_next_download() {
 async fn post_album_is_prepared_before_the_video_is_sent() {
     use proto::downloader::PostAlbum;
 
-    for (cached, delay) in [
-        (false, Duration::ZERO),
-        (true, Duration::ZERO),
-        (false, Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 3)),
+    for (cached, media_titles_visible, delay) in [
+        (false, None, Duration::ZERO),
+        (true, Some(true), Duration::ZERO),
+        (true, Some(false), Duration::ZERO),
+        (false, None, Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 3)),
     ] {
         let fixture = Fixture::new(State {
             post_replies: Mutex::new(VecDeque::from([Ok(MediaInfoResponse {
@@ -1507,14 +1515,21 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
         })
         .await;
         let display = post::Display::new(fixture.router.clone(), fixture.messenger.clone(), fixture.formatter.clone());
+        let title = "Synthetic <title>";
         let mut media = if cached {
             GetMediaByURLKind::SingleCached {
                 file_id: "synthetic-cached-video".into(),
                 source_id: "0".into(),
+                title: Some(title.into()),
                 description: None,
             }
         } else {
-            playlist(1)
+            let mut media = playlist(1);
+            let GetMediaByURLKind::Playlist { uncached, .. } = &mut media else {
+                unreachable!()
+            };
+            uncached[0].0.title = Some(title.into());
+            media
         };
         let caption = tokio::time::timeout(
             Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 1),
@@ -1527,7 +1542,10 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
                 },
                 &mut media,
                 true,
-                false,
+                MediaOptions {
+                    media_titles_visible,
+                    ..MediaOptions::default()
+                },
             ),
         )
         .await
@@ -1550,7 +1568,12 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
 
         if delay.is_zero() {
             assert_eq!(message.message_id, 42);
-            assert!(caption.unwrap().contains("Synthetic caption"));
+            let expected = if media_titles_visible == Some(false) {
+                "<blockquote expandable>Synthetic caption</blockquote>"
+            } else {
+                "<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>"
+            };
+            assert_eq!(caption.as_deref(), Some(expected));
             assert_eq!(
                 *fixture.state.post_albums.lock().unwrap(),
                 [vec![
@@ -1589,7 +1612,7 @@ async fn apply_post_caption(
             },
             &mut playlist(1),
             false,
-            false,
+            job.media_options,
         )
         .await
     else {
@@ -1606,6 +1629,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         let footer = "<a href=\"https://example.test/playlist\">Link</a>";
         let short_text = "Synthetic &lt;caption&gt; &amp; text";
         let short_rendered = format!("<blockquote expandable>{short_text}</blockquote>\n{footer}");
+        let short_caption = format!("<blockquote expandable><b>Source title</b>\n{short_text}</blockquote>\n{footer}");
         let long = "Long caption 😀<&> ".repeat(110);
         let very_long = "Long post 😀<&> ".repeat(500);
         let assert_truncated = |event: &str, prefix: &str, limit: usize| {
@@ -1679,7 +1703,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::ChatMessage { chat_id: 1, message_id: message.message_id }).await);
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit chat:1:1 caption=true: {short_rendered}")
+            &format!("post edit chat:1:1 caption=true: {short_caption}")
         );
 
         let edits = fixture.state.edits.lock().unwrap().len();
@@ -1707,7 +1731,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
         assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::InlineMessage { inline_message_id: "synthetic-inline" }).await);
         assert_eq!(
             fixture.state.events.lock().unwrap().last().unwrap(),
-            &format!("post edit inline:synthetic-inline caption=true: {short_rendered}")
+            &format!("post edit inline:synthetic-inline caption=true: {short_caption}")
         );
         assert!(apply_post_caption(&display, &fixture.outcome, &job, EditTarget::InlineMessage { inline_message_id: "synthetic-inline" }).await);
         assert_truncated(
@@ -1769,7 +1793,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             hidden,
             concat!(
                 "<blockquote expandable><b>Synthetic Context Author (@synthetic_context)</b>\nSynthetic &lt;context&gt; &amp; text</blockquote>\n\n",
-                "<blockquote expandable><b>Synthetic Author</b>\nSynthetic &lt;caption&gt; &amp; text</blockquote>"
+                "<blockquote expandable><b>Synthetic Author</b>\n<b>Source title</b>\nSynthetic &lt;caption&gt; &amp; text</blockquote>"
             )
         );
 
@@ -1842,6 +1866,7 @@ async fn generic_manifest_ids_are_scoped_to_the_requested_page() {
             file_id: "old-unscoped-file".into(),
             id: media_id.into(),
             display_id: Some(media_id.into()),
+            title: None,
             description: None,
             media_format_id: None,
             domain: first.host_str().map(ToOwned::to_owned),
@@ -1923,6 +1948,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             domain: fixture.url.host_str().map(ToOwned::to_owned),
             media_format_id: None,
             display_id: None,
+            title: Some("Cached source title".into()),
             description: None,
             audio_language: Language::default(),
             sections: None,
@@ -1934,6 +1960,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
     *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
         entries: vec![MediaEntry {
             id: source_id.into(),
+            title: Some("Original source title".into()),
             webpage_url: fixture.url.to_string(),
             playlist_index: 1,
             raw_info_json: serde_json::json!({"id": source_id}).to_string(),
@@ -1994,14 +2021,17 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
         assert_eq!(info["vcodec"], "avc1");
         assert!(request.exact_format.is_none());
     }
+    fixture.state.video_info.lock().unwrap().as_mut().unwrap().entries[0].title = Some("Changed source title".into());
     let GetMediaByURLKind::Playlist { cached, uncached, .. } = get_video.execute(input(preferences)).await.unwrap() else {
         panic!("Expected the cached rendition for the selected format");
     };
     assert!(uncached.is_empty());
     assert_eq!(cached[0].file_id, "synthetic-file-id");
+    assert_eq!(cached[0].title.as_deref(), Some("Original source title"));
     assert!(matches!(
         get_video.execute(input(VideoPreferences::default())).await.unwrap(),
-        GetMediaByURLKind::SingleCached { file_id, .. } if file_id == "automatic-file"
+        GetMediaByURLKind::SingleCached { file_id, title, .. }
+            if file_id == "automatic-file" && title.as_deref() == Some("Cached source title")
     ));
     *fixture.state.expected_video_height.lock().unwrap() = None;
     let short_url = Url::parse("https://youtu.be/abcdefghijk").unwrap();
@@ -2045,6 +2075,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             file_id: "other-file-id".into(),
             id: selected.source_id.clone(),
             display_id: None,
+            title: None,
             description: None,
             media_format_id: Some(22),
             domain: other_source.host_str().map(ToOwned::to_owned),
@@ -2153,6 +2184,7 @@ async fn photo_upload_falls_back_only_after_a_confirmed_url_rejection() {
                 media_options,
                 target,
                 photo_url: &url,
+                media_title: None,
                 description: Some("Synthetic caption"),
                 webpage_url: &fixture.url,
                 link_label: None,
@@ -2200,6 +2232,7 @@ async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_grou
                 media_type: MediaType::Video,
                 source_id: None,
                 file_id: "synthetic-video-id".into(),
+                title: None,
                 description: None,
                 playlist_index: 1,
                 webpage_url: Some(fixture.url.clone()),
@@ -2208,6 +2241,7 @@ async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_grou
                 media_type: MediaType::Photo,
                 source_id: None,
                 file_id: photo_url.into(),
+                title: None,
                 description: None,
                 playlist_index: 2,
                 webpage_url: Some(fixture.url.clone()),
@@ -2292,6 +2326,7 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
             domain: fixture.url.host_str().map(ToOwned::to_owned),
             media_format_id: None,
             display_id: None,
+            title: None,
             description: None,
             audio_language: Language::default(),
             sections: None,

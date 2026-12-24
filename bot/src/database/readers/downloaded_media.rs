@@ -349,6 +349,7 @@ mod tests {
 
     fn video(file_id: &str, id: &str, display_id: Option<&str>, domain: Option<&str>) -> DownloadedMedia {
         DownloadedMedia {
+            title: None,
             description: None,
             media_format_id: None,
             file_id: file_id.to_owned(),
@@ -476,7 +477,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn descriptions_are_nullable_and_replaced_with_cached_media() {
+    async fn source_text_is_nullable_and_replaced_with_cached_media() {
         let db = Db::new().await;
         let media_cache_migration = Migrator::migrations()
             .iter()
@@ -517,8 +518,10 @@ mod tests {
             .unwrap();
         assert_eq!(cached.file_id, "original");
         assert!(cached.media_format_id.is_none());
+        assert!(cached.title.is_none());
         assert!(cached.description.is_none());
         cached.file_id = "replacement".to_owned();
+        cached.title = Some("Synthetic <title> & назва".to_owned());
         cached.description = Some("Synthetic <description> & опис".to_owned());
         SeaOrmDownloadedMediaRepo::new(&db.conn).insert_or_replace(cached).await.unwrap();
         let cached = reader
@@ -527,6 +530,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cached.file_id, "replacement");
+        assert_eq!(cached.title.as_deref(), Some("Synthetic <title> & назва"));
         assert_eq!(cached.description.as_deref(), Some("Synthetic <description> & опис"));
     }
 

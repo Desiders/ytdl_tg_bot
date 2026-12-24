@@ -2,7 +2,7 @@ use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
-    utils::{media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
+    utils::{caption_title, media_link, sanitize_send_filename, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
@@ -440,6 +440,7 @@ impl MessengerPort for TelegramMessenger {
             width,
             height,
             duration,
+            media_title,
             description,
             webpage_url,
             link_label,
@@ -450,7 +451,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let video = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, media_title, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaVideo::new(video)
                 .has_spoiler_option(media_options.has_spoiler.then_some(true))
@@ -505,6 +506,7 @@ impl MessengerPort for TelegramMessenger {
             performer,
             caption,
             duration,
+            media_title,
             description,
             webpage_url,
             link_label,
@@ -512,7 +514,7 @@ impl MessengerPort for TelegramMessenger {
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let audio = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
         let thumbnail = thumb_stream.map(|stream| InputFile::stream_with_name(stream.into_inner(), "thumbnail.jpg"));
-        let caption = upload_caption(target, media_options, caption, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, caption, media_title, description, link_label, webpage_url);
         let message = if let UploadTarget::Edit { chat_id, message_id } = target {
             let media = InputMediaAudio::new(audio)
                 .title_option(title)
@@ -557,13 +559,14 @@ impl MessengerPort for TelegramMessenger {
                     ..
                 },
             name,
+            media_title,
             description,
             webpage_url,
             link_label,
         } = request;
         let send_name = sanitize_send_filename(path.as_ref(), name);
         let photo = InputFile::stream_with_name(upload_stream(stream, outcome.clone()), &send_name);
-        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, media_title, description, link_label, webpage_url);
         let message = self
             .send_photo(outcome, media_options.has_spoiler, target, photo, caption, deadline)
             .await?;
@@ -577,11 +580,12 @@ impl MessengerPort for TelegramMessenger {
             media_options,
             target,
             photo_url,
+            media_title,
             description,
             webpage_url,
             link_label,
         } = request;
-        let caption = upload_caption(target, media_options, None, description, link_label, webpage_url);
+        let caption = upload_caption(target, media_options, None, media_title, description, link_label, webpage_url);
         let message = self
             .send_photo(
                 outcome,
@@ -611,6 +615,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -641,6 +646,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -671,6 +677,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -694,6 +701,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -718,6 +726,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -742,6 +751,7 @@ impl MessengerPort for TelegramMessenger {
                 .caption_option(caption_with_link(
                     request.media_options,
                     request.caption,
+                    request.media_title,
                     request.description,
                     request.link_label,
                     request.webpage_url,
@@ -768,6 +778,7 @@ impl MessengerPort for TelegramMessenger {
                 webpage_url: item.webpage_url.as_ref(),
                 link_label: request.link_label,
                 caption: request.caption,
+                media_title: item.title.as_deref(),
                 description: item.description.as_deref(),
             };
             return match item.media_type {
@@ -792,6 +803,7 @@ impl MessengerPort for TelegramMessenger {
                         caption_with_link(
                             request.media_options,
                             request.caption,
+                            item.title.as_deref(),
                             item.description.as_deref(),
                             request.link_label,
                             item.webpage_url.as_ref(),
@@ -1082,40 +1094,42 @@ fn upload_caption(
     target: UploadTarget,
     media_options: MediaOptions,
     caption: Option<&str>,
+    media_title: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
     webpage_url: &Url,
 ) -> Option<String> {
     match target {
         UploadTarget::Staging { .. } => link_label.map(|label| media_link(webpage_url, label)),
-        _ => caption_with_link(media_options, caption, description, link_label, Some(webpage_url)),
+        _ => caption_with_link(media_options, caption, media_title, description, link_label, Some(webpage_url)),
     }
 }
 
-/// A custom caption, or the expandable source description, followed by the source link when visible.
+/// A custom caption or a quote containing the source title and description, with an optional link.
 fn caption_with_link(
     media_options: MediaOptions,
     caption: Option<&str>,
+    media_title: Option<&str>,
     description: Option<&str>,
     link_label: Option<&str>,
     webpage_url: Option<&Url>,
 ) -> Option<String> {
     let link = webpage_url.zip(link_label).map(|(url, label)| media_link(url, label));
-    if media_options.hide_caption {
-        return link;
-    }
+    let caption = caption.filter(|_| !media_options.hide_caption);
     let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
-        let description = description?.trim();
-        if description.is_empty() {
-            return None;
-        }
+        let title = media_title.filter(|_| media_options.shows_title());
+        let description = description
+            .map(str::trim)
+            .filter(|text| !media_options.hide_caption && !text.is_empty());
         // One line break and two invisible characters precede the visible link.
         let footer_units = webpage_url.zip(link_label).map_or(0, |(_, label)| 3 + label.encode_utf16().count());
-        Some(html_expandable_blockquote(description::render(
-            description,
-            CAPTION_UNITS - footer_units,
-        )))
+        let limit = CAPTION_UNITS.saturating_sub(footer_units);
+        let (mut body, title_units) = caption_title(title, description, limit);
+        if let Some(description) = description {
+            body.push_str(&description::render(description, limit - title_units));
+        }
+        (!body.is_empty()).then(|| html_expandable_blockquote(body))
     });
     match (caption, link) {
         (Some(caption), Some(link)) => Some(format!("{caption}{separator}{link}")),
@@ -1542,6 +1556,7 @@ mod rate_limit_tests {
                 "file-1".into()
             },
             webpage_url: Some(Url::parse("https://example.test/post").unwrap()),
+            title: Some("Synthetic <title>".into()),
             description: Some("Synthetic <caption>".into()),
         });
         let sent = messenger
@@ -1576,7 +1591,7 @@ mod rate_limit_tests {
         assert!(media[0]["caption"]
             .as_str()
             .unwrap()
-            .contains("<blockquote expandable>Synthetic &lt;caption&gt;</blockquote>"));
+            .contains("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic &lt;caption&gt;</blockquote>"));
         assert_eq!(media[1]["type"], "photo");
         assert_eq!(media[1]["media"], photo_url);
         assert!(media[1]["caption"].is_null());
@@ -1604,6 +1619,7 @@ mod rate_limit_tests {
                     playlist_index: 1,
                     file_id: "synthetic-photo".into(),
                     webpage_url: None,
+                    title: None,
                     description: Some("  Synthetic <photo> & description  ".into()),
                 }],
                 link_label: None,
@@ -1638,6 +1654,7 @@ mod rate_limit_tests {
                         playlist_index: 1,
                         file_id: "synthetic-first-photo".into(),
                         webpage_url: Some(url.clone()),
+                        title: Some("<A>".into()),
                         description: Some("😀".repeat(512)),
                     },
                     MediaInPlaylist {
@@ -1646,6 +1663,7 @@ mod rate_limit_tests {
                         playlist_index: 2,
                         file_id: "synthetic-second-photo".into(),
                         webpage_url: None,
+                        title: None,
                         description: Some(" \n\t ".into()),
                     },
                 ],
@@ -1663,8 +1681,8 @@ mod rate_limit_tests {
         assert_eq!(
             media[0]["caption"],
             format!(
-                "<blockquote expandable>{}…</blockquote>\n{}",
-                "😀".repeat(507),
+                "<blockquote expandable><b>&lt;A&gt;</b>\n{}…</blockquote>\n{}",
+                "😀".repeat(505),
                 media_link(&url, "Ссылка"),
             )
         );
@@ -1719,6 +1737,7 @@ mod rate_limit_tests {
                 width: Some(640),
                 height: Some(360),
                 duration: Some(8),
+                media_title: Some("Source & title"),
                 description: Some("**Description**"),
                 webpage_url: &url,
                 link_label: None,
@@ -1733,7 +1752,7 @@ mod rate_limit_tests {
         assert!(request.contains(r#""has_spoiler":true"#));
         assert!(request.contains("synthetic media") && request.contains("synthetic thumbnail"));
         assert_eq!(request.matches("attach://").count(), 2);
-        assert!(request.contains("<blockquote expandable><b>Description</b></blockquote>"));
+        assert!(request.contains(r#"<blockquote expandable><b>Source &amp; title</b>\n<b>Description</b></blockquote>"#));
         assert!(!request.contains(url.as_str()));
     }
 
@@ -1750,6 +1769,7 @@ mod rate_limit_tests {
                     media_options: MediaOptions {
                         has_spoiler: enabled,
                         start_timestamp: enabled.then_some(125),
+                        media_titles_visible: Some(enabled),
                         ..MediaOptions::default()
                     },
                     chat_id: 1,
@@ -1758,6 +1778,7 @@ mod rate_limit_tests {
                     webpage_url: None,
                     link_label: None,
                     caption: None,
+                    media_title: Some("Cached & title"),
                     description: None,
                 })
                 .await
@@ -1765,7 +1786,43 @@ mod rate_limit_tests {
             let request = server.request.await.unwrap();
             assert_eq!(request.contains("name=\"start_timestamp\"\r\n\r\n125"), enabled);
             assert_eq!(request.contains("name=\"has_spoiler\"\r\n\r\ntrue"), enabled);
+            assert_eq!(
+                request.contains("<blockquote expandable><b>Cached &amp; title</b></blockquote>"),
+                enabled
+            );
         }
+    }
+
+    #[test]
+    fn caption_and_title_visibility_are_independent() {
+        let url = Url::parse("https://example.test/media").unwrap();
+        let link = media_link(&url, "Link");
+        for (titles_visible, captions_visible, quote) in [
+            (None, true, Some("<b>A &lt;title&gt;</b>\n<b>Details</b>")),
+            (Some(false), true, Some("<b>Details</b>")),
+            (Some(true), false, Some("<b>A &lt;title&gt;</b>")),
+            (Some(false), false, None),
+        ] {
+            let caption = caption_with_link(
+                MediaOptions {
+                    hide_caption: !captions_visible,
+                    media_titles_visible: titles_visible,
+                    ..MediaOptions::default()
+                },
+                None,
+                Some(" A <title> "),
+                Some("**Details**"),
+                Some("Link"),
+                Some(&url),
+            );
+            let expected = quote.map_or_else(|| link.clone(), |quote| format!("{}\n{link}", html_expandable_blockquote(quote)));
+            assert_eq!(caption.as_deref(), Some(expected.as_str()));
+        }
+
+        assert_eq!(
+            caption_with_link(MediaOptions::default(), None, Some("Same text"), Some("Same text"), None, None).as_deref(),
+            Some("<blockquote expandable>Same text</blockquote>")
+        );
     }
 
     #[tokio::test]
@@ -1779,7 +1836,7 @@ mod rate_limit_tests {
             "**Unclosed and [broken](https://example.test  "
         );
         let description_html = concat!(
-            "<blockquote expandable><b>Source</b> <i>details</i>\n",
+            "<blockquote expandable><b>Source &amp; title</b>\n<b>Source</b> <i>details</i>\n",
             "<b><a href=\"https://docs.example.test/?a=1&amp;b=2\">Documentation</a></b>\n\n",
             "Unsafe link &amp; &lt;iframe src=\"unsafe\"&gt;\n",
             "**Unclosed and [broken](https://example.test</blockquote>"
@@ -1816,6 +1873,7 @@ mod rate_limit_tests {
                         webpage_url: Some(&url),
                         link_label,
                         caption,
+                        media_title: Some("Source & title"),
                         description: Some(description),
                     };
                     let messenger = test_messenger(server.address, &fixture);
@@ -2849,6 +2907,7 @@ mod rate_limit_tests {
                 width: None,
                 height: None,
                 duration: None,
+                media_title: None,
                 description: None,
                 webpage_url: &url,
                 link_label: None,

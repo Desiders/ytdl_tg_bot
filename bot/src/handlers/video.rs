@@ -32,7 +32,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
+            media_options: media_options.with_caption_preferences(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -67,7 +67,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
+            media_options: media_options.with_caption_preferences(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -102,7 +102,7 @@ where
             media_type: MediaType::Video,
             chat_id: message.chat().id(),
             message_id: message.message_id(),
-            media_options: media_options.with_caption_preference(own_chat_cfg.as_ref()),
+            media_options: media_options.with_caption_preferences(own_chat_cfg.as_ref()),
             url: &url,
             params: &params,
             chat_cfg: &chat_cfg,
@@ -131,7 +131,7 @@ where
 {
     interactor
         .execute(video::RandomInput {
-            media_options: MediaOptions::default().with_caption_preference(own_chat_cfg.as_ref()),
+            media_options: MediaOptions::default().with_caption_preferences(own_chat_cfg.as_ref()),
             message_id: message.message_id(),
             chat_id: message.chat().id(),
             params: &params,

@@ -206,7 +206,12 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached { file_id, description, .. }) => {
+            Ok(SingleCached {
+                file_id,
+                title,
+                description,
+                ..
+            }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -219,6 +224,7 @@ where
                         webpage_url: Some(input.url),
                         link_label,
                         caption: input.base_text,
+                        media_title: title.as_deref(),
                         description: description.as_deref(),
                     })
                     .await
@@ -322,6 +328,7 @@ where
                             audio,
                             media_id: &media.id,
                             caption: input.base_text,
+                            media_title: media.title.as_deref(),
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),
@@ -358,6 +365,7 @@ where
                             file_id: uploaded.remote_id.to_string(),
                             id: media.cache_id(media_format_id).to_owned(),
                             display_id: media.display_id,
+                            title: media.title.clone(),
                             description: media.description.clone(),
                             media_format_id,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -376,6 +384,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Audio,
+                        title: media.title,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -531,6 +540,7 @@ where
                             .map(|(index, media)| MediaInPlaylist {
                                 source_id: None,
                                 media_type: MediaType::Audio,
+                                title: media.title,
                                 description: media.description,
                                 file_id: media.file_id,
                                 playlist_index: index.try_into().unwrap(),

@@ -368,6 +368,7 @@ impl Fixture {
                 file_id: format!("file-{id}"),
                 id: id.into(),
                 display_id: None,
+                title: None,
                 description: None,
                 media_format_id: None,
                 domain: domain.map(ToOwned::to_owned),
@@ -915,6 +916,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         .unwrap();
     let group = fixture.chat_by_id(GROUP_ID).await;
     assert!(!group.config.link_is_visible);
+    assert!(group.config.media_titles_visible.is_none());
     let fsm = Fsm::new(MemoryStorage::new(), StorageKey::new(1, GROUP_ID, CHAT_ID, None, None));
     let message = MenuMessage::EphemeralMessage {
         chat_id: GROUP_ID,
@@ -926,6 +928,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         callback_id: Some(CALLBACK_ID),
     };
     let mut personal = fixture.chat().await.config;
+    assert!(personal.media_titles_visible.is_none());
     let update_chat_cfg = Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone()));
 
     SetMenuLanguage::new(
@@ -947,23 +950,29 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     .unwrap();
     personal = fixture.chat().await.config;
 
-    SetMenuMediaVisibility::new(
+    let set_visibility = SetMenuMediaVisibility::new(
         fixture.formatter.clone(),
         update_chat_cfg,
         fixture.open_menu.clone(),
         fixture.access.clone(),
-    )
-    .execute(SetMenuMediaVisibilityInput {
-        access: access_input(GROUP_ID, Some(CALLBACK_ID)),
-        target: target(),
-        setting: MediaVisibility::Link(false),
-        chat_cfg: &personal,
-        exclude_domains: &group.exclude_domains,
-        fsm: &fsm,
-    })
-    .await
-    .unwrap();
-    personal = fixture.chat().await.config;
+    );
+    for setting in [MediaVisibility::Titles(false), MediaVisibility::Link(false)] {
+        set_visibility
+            .execute(SetMenuMediaVisibilityInput {
+                access: access_input(GROUP_ID, Some(CALLBACK_ID)),
+                target: target(),
+                setting,
+                chat_cfg: &personal,
+                exclude_domains: &group.exclude_domains,
+                fsm: &fsm,
+            })
+            .await
+            .unwrap();
+        personal = fixture.chat().await.config;
+    }
+    assert_eq!(personal.media_titles_visible, Some(false));
+    assert!(!personal.media_captions_hidden);
+    assert!(fixture.chat_by_id(GROUP_ID).await.config.media_titles_visible.is_none());
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));
     assert!(settings.contains(OPEN_VIDEO_PREFERENCES));

@@ -154,7 +154,12 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached { file_id, description, .. }) => {
+            Ok(SingleCached {
+                file_id,
+                title,
+                description,
+                ..
+            }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -167,6 +172,7 @@ where
                         webpage_url: Some(input.url),
                         link_label,
                         caption: None,
+                        media_title: title.as_deref(),
                         description: description.as_deref(),
                     })
                     .await
@@ -226,6 +232,7 @@ where
                             target,
                             photo_url,
                             link_label: target.link_label(input.link_is_visible, &link),
+                            media_title: media.title.as_deref(),
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             media_options: input.media_options,
@@ -252,6 +259,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Photo,
+                        title: media.title,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -357,6 +365,7 @@ pub(super) async fn upload<Messenger: MessengerPort>(
             file_id: uploaded.remote_id.to_string(),
             id: media.cache_id(None).to_owned(),
             display_id: media.display_id.clone(),
+            title: media.title.clone(),
             description: media.description.clone(),
             media_format_id: None,
             domain: media.webpage_url.host_str().map(ToOwned::to_owned),

@@ -87,6 +87,7 @@ pub struct SkippedMedia {
 pub enum GetMediaByURLKind {
     SingleCached {
         file_id: String,
+        title: Option<String>,
         description: Option<String>,
         source_id: String,
     },
@@ -298,7 +299,12 @@ async fn get_media_by_url(
         };
         media.clean_webpage_url(url_cleaner);
         if !overwrite_cache {
-            if let Some(DownloadedMedia { file_id, description, .. }) = reader
+            if let Some(DownloadedMedia {
+                file_id,
+                title,
+                description,
+                ..
+            }) = reader
                 .get(
                     &media.id,
                     media.webpage_url.host_str(),
@@ -316,6 +322,7 @@ async fn get_media_by_url(
                         source_id: None,
                         media_type,
                         file_id,
+                        title: title.or(media.title),
                         description: description.or(media.description),
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
@@ -409,6 +416,7 @@ async fn get_media_by_url(
             info!("Got cached media");
             return Ok(GetMediaByURLKind::SingleCached {
                 file_id: media.file_id,
+                title: media.title,
                 description: media.description,
                 source_id: media.id,
             });
@@ -533,7 +541,12 @@ async fn get_media_by_url(
         let domain = media.webpage_url.host_str();
         let media_format_id = formats.first().and_then(|(format, _)| format.id);
         if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
-            if let Some(DownloadedMedia { file_id, description, .. }) = reader
+            if let Some(DownloadedMedia {
+                file_id,
+                title,
+                description,
+                ..
+            }) = reader
                 .get(
                     media.cache_id(media_format_id),
                     domain,
@@ -553,6 +566,7 @@ async fn get_media_by_url(
                     source_id: Some(media.id),
                     media_type,
                     file_id,
+                    title: title.or(media.title),
                     description: description.or(media.description),
                     playlist_index: media.playlist_index,
                     webpage_url: Some(media.webpage_url.clone()),

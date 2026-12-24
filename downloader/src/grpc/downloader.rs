@@ -1419,9 +1419,9 @@ fn snapsave_playlist(
             None if multiple => format!("{base}_{}", offset + 1),
             None => base.clone(),
         };
-        let mut media = if item.photo {
+        let media = if item.photo {
             RawPhotoInfo {
-                id: id.clone(),
+                id,
                 display_id: None,
                 webpage_url: url.clone(),
                 ext: photo_ext(&item.url),
@@ -1436,12 +1436,11 @@ fn snapsave_playlist(
             .into()
         } else {
             let ext = if matches!(kind, MediaKind::Audio) { AUDIO_EXT } else { "mp4" };
-            let mut media = MediaWithFormat::direct(id.clone(), url, item.url, ext);
+            let mut media = MediaWithFormat::direct(id, url, item.url, ext);
             media.thumbnail = item.thumbnail;
             media.playlist_index = Some(index);
             media
         };
-        media.title = Some(id);
         entries.push(media);
     }
     Playlist::try_from(entries).map_err(|err| Status::internal(format!("Media info error: {err}")))
@@ -2359,6 +2358,7 @@ print(json.dumps({"id":"synthetic", "webpage_url":sys.argv[-1], "ext":"mp4", "fo
         let album = extract(data.clone(), MediaKind::Video, true);
         assert_eq!(album.len(), 10);
         assert_eq!(album[1].0.id, "post_album_2");
+        assert!(album.iter().all(|(media, _)| media.title.is_none()));
         assert_eq!(album[1].0.id, extract(data.clone(), MediaKind::Video, false)[0].0.id);
         assert_eq!(album[0].0.id, extract(data.clone(), MediaKind::Photo, false)[0].0.id);
         assert_eq!(extract(data.clone(), MediaKind::Audio, true).len(), 1);

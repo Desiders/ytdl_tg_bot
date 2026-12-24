@@ -31,6 +31,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            title,
             description,
             media_format_id,
             media_type,
@@ -46,6 +47,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
+            title: Set(title),
             description: Set(description),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
@@ -71,6 +73,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            title,
             description,
             media_format_id,
             media_type,
@@ -84,6 +87,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             ActiveModel,
             Column::{
                 AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaFormatId, MediaType,
+                Title,
             },
             Entity,
         };
@@ -101,6 +105,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
+            title: Set(title),
             description: Set(description),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
@@ -115,7 +120,7 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             .on_conflict(
                 conflict
                     .target_and_where(format_condition)
-                    .update_columns([FileId, DisplayId, CreatedAt, Description])
+                    .update_columns([FileId, DisplayId, CreatedAt, Title, Description])
                     .to_owned(),
             )
             .exec_without_returning(self.conn)

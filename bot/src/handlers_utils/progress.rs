@@ -650,6 +650,7 @@ mod tests {
             source_id: None,
             media_type: MediaType::Video,
             file_id: String::new(),
+            title: None,
             description: None,
             playlist_index,
             webpage_url: Some(url.clone()),

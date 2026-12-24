@@ -541,6 +541,7 @@ fn mixed_album(url: &Url, post: &GalleryDlPost) -> Option<Vec<MediaWithFormat>> 
             }
             let mut video = MediaWithFormat::direct(name, url, entry.file_url.clone(), &ext);
             video.playlist_index = Some(index);
+            video.title = entry.extract_title();
             video
         } else {
             return None;
@@ -871,11 +872,12 @@ mod tests {
     fn mixed_album_requires_one_complete_ordered_post() {
         use serde_json::json;
         let url = Url::parse("https://example.test/entry").unwrap();
-        let post = json!([2, {"post_id":"entry", "count":2, "description":"Caption"}]);
+        let post = json!([2, {"post_id":"entry", "count":2, "description":"Caption", "title":"Native title"}]);
         let video = json!([3,"https://cdn.example.test/video.mp4",{"num":1,"id":"clip"}]);
         let photo = json!([3,"https://cdn.example.test/photo.jpg",{"num":2,"id":"photo"}]);
         let extract = |events| super::single_post(&url, events).and_then(|post| super::mixed_album(&url, &post));
         let items = extract(json!([post, video, photo])).unwrap();
+        assert!(items.iter().all(|item| item.title.as_deref() == Some("Native title")));
         assert_eq!(items[0].id, "entry_album_1");
         assert!(items[0].direct_fetch);
         assert_eq!(items[1].format_id, proto::PHOTO_FORMAT_ID);

@@ -9,7 +9,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    entities::{ChatConfig, Params},
+    entities::{chat_config::DEFAULT_MEDIA_TITLES_VISIBLE, ChatConfig, Params},
     value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
 };
 
@@ -20,12 +20,19 @@ pub struct MediaOptions {
     pub start_timestamp: Option<i64>,
     #[serde(default)]
     pub hide_caption: bool,
+    #[serde(default)]
+    pub media_titles_visible: Option<bool>,
 }
 
 impl MediaOptions {
-    pub fn with_caption_preference(mut self, chat_cfg: Option<&ChatConfig>) -> Self {
+    pub fn with_caption_preferences(mut self, chat_cfg: Option<&ChatConfig>) -> Self {
         self.hide_caption = chat_cfg.is_some_and(|cfg| cfg.media_captions_hidden);
+        self.media_titles_visible = chat_cfg.and_then(|cfg| cfg.media_titles_visible);
         self
+    }
+
+    pub fn shows_title(self) -> bool {
+        self.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE)
     }
 }
 
@@ -127,10 +134,12 @@ mod tests {
         payload["attempts"] = 2.into();
         payload.as_object_mut().unwrap().remove("selected_media");
         payload.as_object_mut().unwrap().remove("media_options");
+        payload["chat_cfg"].as_object_mut().unwrap().remove("media_titles_visible");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
         assert_eq!(decoded.job_id, job.job_id);
         assert!(decoded.selected_media.is_none());
         assert_eq!(decoded.media_options, MediaOptions::default());
+        assert!(decoded.media_options.shows_title());
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());
     }

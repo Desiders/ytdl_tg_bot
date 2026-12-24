@@ -23,6 +23,7 @@ pub struct SendMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
     pub caption: Option<&'a str>,
 }
@@ -46,6 +47,7 @@ pub struct EditMediaInput<'a> {
     pub id: &'a str,
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
+    pub media_title: Option<&'a str>,
     pub description: Option<&'a str>,
 }
 
@@ -81,6 +83,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_label: input.link_label,
+                    media_title: input.media_title,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -101,6 +104,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: input.caption,
             })
@@ -162,6 +166,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_label: input.link_label,
+                    media_title: input.media_title,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -182,6 +187,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: input.caption,
             })
@@ -220,6 +226,7 @@ where
                     remote_id: input.id,
                     webpage_url: input.webpage_url,
                     link_label: input.link_label,
+                    media_title: input.media_title,
                     description: input.description,
                     caption: input.caption,
                 })
@@ -235,6 +242,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: input.caption,
             })
@@ -271,6 +279,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: None,
             })
@@ -318,6 +327,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: None,
             })
@@ -343,6 +353,7 @@ where
                 remote_id: input.id,
                 webpage_url: input.webpage_url,
                 link_label: input.link_label,
+                media_title: input.media_title,
                 description: input.description,
                 caption: None,
             })
@@ -383,6 +394,7 @@ impl<Messenger> SendPlaylist<Messenger> {
                         chat_id: self.receiver_chat_id,
                     },
                     photo_url: &photo_url,
+                    media_title: None,
                     description: None,
                     webpage_url: item.webpage_url.as_ref().unwrap_or(&photo_url),
                     link_label: None,
@@ -422,6 +434,7 @@ where
                     id: &item.file_id,
                     webpage_url: item.webpage_url.as_ref(),
                     link_label: input.link_label,
+                    media_title: item.title.as_deref(),
                     description: item.description.as_deref(),
                     caption: input.caption,
                 };

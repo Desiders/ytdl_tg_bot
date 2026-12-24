@@ -209,7 +209,12 @@ where
         };
         let mut sent_message = None;
         match result {
-            Ok(SingleCached { file_id, description, .. }) => {
+            Ok(SingleCached {
+                file_id,
+                title,
+                description,
+                ..
+            }) => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -222,6 +227,7 @@ where
                         webpage_url: Some(input.url),
                         link_label,
                         caption: None,
+                        media_title: title.as_deref(),
                         description: description.as_deref(),
                     })
                     .await
@@ -264,6 +270,7 @@ where
                                 target,
                                 photo_url,
                                 link_label: target.link_label(input.link_is_visible, &link),
+                                media_title: media.title.as_deref(),
                                 description: media.description.as_deref(),
                                 webpage_url: &media.webpage_url,
                                 media_options: input.media_options,
@@ -280,6 +287,7 @@ where
                                 downloaded_playlist.push(MediaInPlaylist {
                                     source_id: None,
                                     media_type: MediaType::Photo,
+                                    title: media.title,
                                     description: media.description,
                                     file_id: uploaded.remote_id.into(),
                                     playlist_index: media.playlist_index,
@@ -376,6 +384,7 @@ where
                             width: format.width,
                             height: format.height,
                             duration,
+                            media_title: media.title.as_deref(),
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),
@@ -412,6 +421,7 @@ where
                                 file_id: uploaded.remote_id.to_string(),
                                 id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
+                                title: media.title.clone(),
                                 description: media.description.clone(),
                                 media_format_id: format.id,
                                 domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -431,6 +441,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Video,
+                        title: media.title,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -667,7 +678,12 @@ where
     pub async fn fulfill(&self, result: GetMediaByURLKind, ctx: &FulfillCtx<'_>) -> Option<SentMessage> {
         let mut sent_message = None;
         match result {
-            SingleCached { file_id, description, .. } => {
+            SingleCached {
+                file_id,
+                title,
+                description,
+                ..
+            } => {
                 if let Err(err) = self
                     .send_media_by_id
                     .execute(send_media::id::SendMediaInput {
@@ -680,6 +696,7 @@ where
                         webpage_url: Some(ctx.url),
                         link_label: ctx.link_is_visible.then_some(ctx.link_label),
                         caption: None,
+                        media_title: title.as_deref(),
                         description: description.as_deref(),
                     })
                     .await
@@ -709,6 +726,7 @@ where
                                 target,
                                 photo_url,
                                 link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
+                                media_title: media.title.as_deref(),
                                 description: media.description.as_deref(),
                                 webpage_url: &media.webpage_url,
                                 media_options: ctx.media_options,
@@ -725,6 +743,7 @@ where
                                 downloaded_playlist.push(MediaInPlaylist {
                                     source_id: None,
                                     media_type: MediaType::Photo,
+                                    title: media.title,
                                     description: media.description,
                                     file_id: uploaded.remote_id.into(),
                                     playlist_index: media.playlist_index,
@@ -762,6 +781,7 @@ where
                             width: format.width,
                             height: format.height,
                             duration,
+                            media_title: media.title.as_deref(),
                             description: media.description.as_deref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(ctx.link_is_visible, ctx.link_label),
@@ -785,6 +805,7 @@ where
                                 file_id: uploaded.remote_id.to_string(),
                                 id: media.cache_id(format.id).to_owned(),
                                 display_id: media.display_id,
+                                title: media.title.clone(),
                                 description: media.description.clone(),
                                 media_format_id: format.id,
                                 domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -804,6 +825,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Video,
+                        title: media.title,
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -902,6 +924,7 @@ where
                             .map(|(index, media)| MediaInPlaylist {
                                 source_id: None,
                                 media_type: MediaType::Video,
+                                title: media.title,
                                 description: media.description,
                                 file_id: media.file_id,
                                 playlist_index: index.try_into().unwrap(),
