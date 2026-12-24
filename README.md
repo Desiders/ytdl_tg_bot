@@ -97,9 +97,10 @@ Send a link to a photo post with music, with or without `/vd`, to get an MP4
 slideshow when the photos and soundtrack are available.
 Use `/pd` for the photos or `/ad` for the soundtrack.
 
-Source titles and descriptions share one expandable quote. Titles are on by default and can
-be turned off under **Settings → Media titles**. Automatic downloads also add available post
-text and context, with one expandable quote per post. Use `overwrite=true` to refresh a cached
+Titles are on and media captions are off by default. Change either preference under
+**Settings**. A title appears in an expandable quote on its own or above the description
+when captions are enabled. Automatic media captions can also include native post text
+and context, with one expandable quote per post. Use `overwrite=true` to refresh a cached
 file without a title or description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item.

@@ -7,6 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+pub const DEFAULT_MEDIA_CAPTIONS_HIDDEN: bool = true;
 pub const DEFAULT_MEDIA_TITLES_VISIBLE: bool = true;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,8 +15,8 @@ pub struct ChatConfig {
     pub tg_id: i64,
     pub cmd_random_enabled: bool,
     pub link_is_visible: bool,
-    #[serde(default)]
-    pub media_captions_hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_captions_hidden: Option<bool>,
     #[serde(default)]
     pub media_titles_visible: Option<bool>,
     pub language: String,
@@ -33,7 +34,7 @@ impl ChatConfig {
             tg_id,
             cmd_random_enabled,
             link_is_visible: false,
-            media_captions_hidden: false,
+            media_captions_hidden: None,
             media_titles_visible: None,
             language,
             video_preferences: VideoPreferences::default(),
@@ -43,6 +44,10 @@ impl ChatConfig {
 
     pub fn locale(&self) -> Locale {
         Locale::from(self.language.as_str())
+    }
+
+    pub fn hides_media_captions(&self) -> bool {
+        self.media_captions_hidden.unwrap_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN)
     }
 }
 

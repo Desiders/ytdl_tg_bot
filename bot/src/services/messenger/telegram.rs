@@ -1591,7 +1591,7 @@ mod rate_limit_tests {
         assert!(media[0]["caption"]
             .as_str()
             .unwrap()
-            .contains("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic &lt;caption&gt;</blockquote>"));
+            .starts_with("<blockquote expandable><b>Synthetic &lt;title&gt;</b></blockquote>"));
         assert_eq!(media[1]["type"], "photo");
         assert_eq!(media[1]["media"], photo_url);
         assert!(media[1]["caption"].is_null());
@@ -1609,7 +1609,10 @@ mod rate_limit_tests {
         let sent = messenger
             .send_media_group(SendMediaGroupRequest {
                 outcome: &ExecutionOutcome::default(),
-                media_options: MediaOptions::default(),
+                media_options: MediaOptions {
+                    hide_caption: false,
+                    ..MediaOptions::default()
+                },
                 shared_caption: false,
                 chat_id: 1,
                 reply_to_message_id: None,
@@ -1643,7 +1646,10 @@ mod rate_limit_tests {
         let sent = messenger
             .send_media_group(SendMediaGroupRequest {
                 outcome: &ExecutionOutcome::default(),
-                media_options: MediaOptions::default(),
+                media_options: MediaOptions {
+                    hide_caption: false,
+                    ..MediaOptions::default()
+                },
                 shared_caption: false,
                 chat_id: 1,
                 reply_to_message_id: None,
@@ -1720,6 +1726,7 @@ mod rate_limit_tests {
                 media_options: MediaOptions {
                     has_spoiler: true,
                     start_timestamp: Some(4),
+                    hide_caption: false,
                     ..MediaOptions::default()
                 },
                 target: UploadTarget::Edit {
@@ -1779,7 +1786,7 @@ mod rate_limit_tests {
                     link_label: None,
                     caption: None,
                     media_title: Some("Cached & title"),
-                    description: None,
+                    description: Some("Cached description"),
                 })
                 .await
                 .unwrap();
@@ -1790,6 +1797,7 @@ mod rate_limit_tests {
                 request.contains("<blockquote expandable><b>Cached &amp; title</b></blockquote>"),
                 enabled
             );
+            assert!(!request.contains("Cached description"));
         }
     }
 
@@ -1819,9 +1827,17 @@ mod rate_limit_tests {
             assert_eq!(caption.as_deref(), Some(expected.as_str()));
         }
 
+        let captions_on = MediaOptions {
+            hide_caption: false,
+            ..MediaOptions::default()
+        };
         assert_eq!(
-            caption_with_link(MediaOptions::default(), None, Some("Same text"), Some("Same text"), None, None).as_deref(),
+            caption_with_link(captions_on, None, Some("Same text"), Some("Same text"), None, None).as_deref(),
             Some("<blockquote expandable>Same text</blockquote>")
+        );
+        assert_eq!(
+            caption_with_link(captions_on, None, Some("Only title"), None, None, None).as_deref(),
+            Some("<blockquote expandable><b>Only title</b></blockquote>")
         );
     }
 
@@ -1866,6 +1882,7 @@ mod rate_limit_tests {
                         media_options: MediaOptions {
                             has_spoiler: true,
                             start_timestamp: Some(12),
+                            hide_caption: false,
                             ..MediaOptions::default()
                         },
                         target,

@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
-    entities::{language::Language, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains},
+    entities::{language::Language, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, MediaOptions},
     locale::Locale,
     services::{
         chat, downloaded_media,
@@ -928,6 +928,8 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         callback_id: Some(CALLBACK_ID),
     };
     let mut personal = fixture.chat().await.config;
+    assert!(personal.media_captions_hidden.is_none());
+    assert!(personal.hides_media_captions());
     assert!(personal.media_titles_visible.is_none());
     let update_chat_cfg = Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone()));
 
@@ -956,7 +958,11 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         fixture.open_menu.clone(),
         fixture.access.clone(),
     );
-    for setting in [MediaVisibility::Titles(false), MediaVisibility::Link(false)] {
+    for setting in [
+        MediaVisibility::Captions(true),
+        MediaVisibility::Titles(false),
+        MediaVisibility::Link(false),
+    ] {
         set_visibility
             .execute(SetMenuMediaVisibilityInput {
                 access: access_input(GROUP_ID, Some(CALLBACK_ID)),
@@ -971,8 +977,11 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         personal = fixture.chat().await.config;
     }
     assert_eq!(personal.media_titles_visible, Some(false));
-    assert!(!personal.media_captions_hidden);
-    assert!(fixture.chat_by_id(GROUP_ID).await.config.media_titles_visible.is_none());
+    assert_eq!(personal.media_captions_hidden, Some(false));
+    assert!(!MediaOptions::default().with_caption_preferences(Some(&personal)).hide_caption);
+    let group_config = fixture.chat_by_id(GROUP_ID).await.config;
+    assert!(group_config.media_titles_visible.is_none());
+    assert!(group_config.media_captions_hidden.is_none());
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));
     assert!(settings.contains(OPEN_VIDEO_PREFERENCES));
@@ -1231,7 +1240,7 @@ async fn menu_delivery_for_private_start_does_not_send_a_group_notice() {
 #[allow(clippy::too_many_lines)]
 async fn rich_format_selects_and_confirms_one_current_choice() {
     use crate::{
-        entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, MediaOptions, Params},
+        entities::{CachedMedia, CachedMediaFormat, JobTarget, MediaFormat, Params},
         interactors::format::{Open, OpenInput, Select, SelectInput, FORMAT_FSM_DESTINY},
         value_objects::{
             format::{Action, Choice, SelectFormat, View},

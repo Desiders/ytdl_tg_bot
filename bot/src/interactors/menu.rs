@@ -210,7 +210,7 @@ where
             locale,
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
             link_is_visible: input.chat_cfg.link_is_visible,
-            media_captions_visible: !input.chat_cfg.media_captions_hidden,
+            media_captions_visible: !input.chat_cfg.hides_media_captions(),
             media_titles_visible: input.chat_cfg.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE),
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
@@ -1083,7 +1083,7 @@ mod tests {
             locale: Locale::En,
             is_group: false,
             link_is_visible: true,
-            media_captions_visible: true,
+            media_captions_visible: false,
             media_titles_visible: true,
             domains,
             max_file_size_in_mb: 50,
@@ -1170,11 +1170,16 @@ mod tests {
 
         assert_eq!(view.keyboard.rows[0][0].text, "🔗 Link in captions [✅]");
         assert_eq!(callbacks(&view)[0], "set_link_visibility:0");
+        assert_eq!(view.keyboard.rows[1][0].text, "📝 Media captions [❌]");
+        assert_eq!(callbacks(&view)[1], "set_caption_visibility:1");
         assert_eq!(view.keyboard.rows[2][0].text, "🏷️ Media titles [✅]");
         assert_eq!(callbacks(&view)[2], "set_title_visibility:0");
 
+        page.media_captions_visible = true;
         page.media_titles_visible = false;
         let view = render(Screen::Settings, &page);
+        assert_eq!(view.keyboard.rows[1][0].text, "📝 Media captions [✅]");
+        assert_eq!(callbacks(&view)[1], "set_caption_visibility:0");
         assert_eq!(view.keyboard.rows[2][0].text, "🏷️ Media titles [❌]");
         assert_eq!(callbacks(&view)[2], "set_title_visibility:1");
     }

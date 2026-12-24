@@ -88,7 +88,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             tg_id: Set(tg_id),
             cmd_random_enabled: cmd_random_enabled.map_or(NotSet, Set),
             link_is_visible: link_is_visible.map_or(NotSet, Set),
-            media_captions_hidden: media_captions_hidden.map_or(NotSet, Set),
+            media_captions_hidden: media_captions_hidden.map_or(NotSet, |hidden| Set(Some(hidden))),
             media_titles_visible: media_titles_visible.map_or(NotSet, |visible| Set(Some(visible))),
             language: language.map_or(NotSet, Set),
             video_max_height: video_max_height.map_or(NotSet, |height| Set(height.map(i64::from))),

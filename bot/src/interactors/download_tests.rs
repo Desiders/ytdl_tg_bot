@@ -1492,11 +1492,22 @@ async fn quiet_playlists_also_finish_each_upload_before_next_download() {
 async fn post_album_is_prepared_before_the_video_is_sent() {
     use proto::downloader::PostAlbum;
 
-    for (cached, media_titles_visible, delay) in [
-        (false, None, Duration::ZERO),
-        (true, Some(true), Duration::ZERO),
-        (true, Some(false), Duration::ZERO),
-        (false, None, Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 3)),
+    let captions_on = MediaOptions {
+        hide_caption: false,
+        ..MediaOptions::default()
+    };
+    for (cached, media_options, delay) in [
+        (false, captions_on, Duration::ZERO),
+        (true, MediaOptions::default(), Duration::ZERO),
+        (
+            true,
+            MediaOptions {
+                media_titles_visible: Some(false),
+                ..captions_on
+            },
+            Duration::ZERO,
+        ),
+        (false, captions_on, Duration::from_secs(proto::POST_INFO_TIMEOUT_SECS + 3)),
     ] {
         let fixture = Fixture::new(State {
             post_replies: Mutex::new(VecDeque::from([Ok(MediaInfoResponse {
@@ -1542,10 +1553,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
                 },
                 &mut media,
                 true,
-                MediaOptions {
-                    media_titles_visible,
-                    ..MediaOptions::default()
-                },
+                media_options,
             ),
         )
         .await
@@ -1568,12 +1576,14 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
 
         if delay.is_zero() {
             assert_eq!(message.message_id, 42);
-            let expected = if media_titles_visible == Some(false) {
-                "<blockquote expandable>Synthetic caption</blockquote>"
+            let expected = if media_options.hide_caption {
+                None
+            } else if media_options.shows_title() {
+                Some("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>")
             } else {
-                "<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>"
+                Some("<blockquote expandable>Synthetic caption</blockquote>")
             };
-            assert_eq!(caption.as_deref(), Some(expected));
+            assert_eq!(caption.as_deref(), expected);
             assert_eq!(
                 *fixture.state.post_albums.lock().unwrap(),
                 [vec![
@@ -1697,6 +1707,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             JobTarget::Command { chat_id: 1, message_id: 9 },
         )
         .with_auto(false);
+        job.media_options.hide_caption = false;
 
         let message = fixture.command(false, 1).await.unwrap();
         assert_eq!(message.message_id, 1);
