@@ -57,7 +57,9 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | `/rv`, `/ra` | Random video or audio from the configured domains |
 | `/shazam`, `/sh` | Recognize a song from a voice, audio, video or video note, using a reply or media caption, then download it |
 | `/add_ed`, `/rm_ed` | Exclude or re-include a domain for the current chat; administrators only in groups |
-| `/change_link_visibility` | Show or hide the source link in captions (private chats) |
+| `/change_link_visibility` | Show or hide the source link in captions |
+| `/change_title_visibility` | Show or hide media titles |
+| `/change_caption_visibility` | Show or hide media captions |
 | `/stats` | Cache, node, queue and chat statistics |
 | `/lang [code]` | Open the language menu or select a language by code (`en`, `ru`, `uk`, `ar`, `es`, `fa`, `hi`, `id`, `pt`, `vi`) |
 | `/start` | Open the button menu for settings, language, excluded domains, help and stats |
@@ -70,6 +72,9 @@ when permissions allow.
 If the bot lacks administrator rights, it replies in the group explaining that they
 are required to open the menu.
 Language, video format, media titles, media captions, and source link visibility are personal settings.
+You can type the visibility commands in groups. The bot tries a private confirmation and
+deletes the command when Telegram permits it. If Telegram requires administrator rights
+for the private confirmation, the bot replies publicly to the command.
 Managing the group's excluded domains also requires current administrator permissions, checked
 again when a domain is submitted. Button notifications are visible only to the person who clicked.
 If the menu context expires, the bot tries to send the result in a private chat.

@@ -16,7 +16,9 @@ Di grup, jika kamu hanya mengirim tautan, bot mengunduh file tanpa menampilkan p
 Di chat pribadi, cukup kirim rekamannya.
 - <code>/add_ed</code> — nonaktifkan unduhan otomatis dari domain tertentu
 - <code>/rm_ed</code> — aktifkan kembali unduhan otomatis dari domain tertentu
-- <code>/change_link_visibility</code> — tampilkan atau sembunyikan tautan di keterangan media (khusus chat pribadi)
+- <code>/change_link_visibility</code> — tampilkan atau sembunyikan tautan di keterangan media
+- <code>/change_title_visibility</code> — tampilkan atau sembunyikan judul media
+- <code>/change_caption_visibility</code> — tampilkan atau sembunyikan keterangan media
 - <code>/stats</code> — lihat statistik penggunaan
 - <code>/lang</code> — ubah bahasa antarmuka\
 """
@@ -65,7 +67,14 @@ Untuk <code>/rv</code> dan <code>/ra</code>:
 changed_to_visible = "Tautan di keterangan kini <b>ditampilkan</b>"
 changed_to_hidden = "Tautan di keterangan kini <b>disembunyikan</b>"
 error = "Gagal mengubah pengaturan tautan."
-private_only = "Gunakan perintah ini di chat pribadi dengan bot."
+
+[title_visibility]
+changed_to_visible = "Judul media kini <b>ditampilkan</b>."
+changed_to_hidden = "Judul media kini <b>disembunyikan</b>."
+
+[caption_visibility]
+changed_to_visible = "Keterangan media kini <b>ditampilkan</b>."
+changed_to_hidden = "Keterangan media kini <b>disembunyikan</b>."
 
 [exclude_domain]
 already_in_list = "Domain ini sudah ada di daftar pengecualian"
@@ -185,6 +194,8 @@ ra = "Audio acak"
 add_ed = "Nonaktifkan unduhan otomatis dari suatu domain"
 rm_ed = "Aktifkan kembali unduhan otomatis dari suatu domain"
 change_link_visibility = "Tampilkan atau sembunyikan tautan"
+change_title_visibility = "Tampilkan atau sembunyikan judul media"
+change_caption_visibility = "Tampilkan atau sembunyikan keterangan media"
 shazam = "Kenali lagu"
 stats = "Statistik"
 lang = "Ubah bahasa"

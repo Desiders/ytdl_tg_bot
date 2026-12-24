@@ -16,7 +16,9 @@ commands = """
 في المحادثة الخاصة، يكفي إرسال التسجيل.
 - <code>/add_ed</code> — أوقف التنزيل التلقائي من نطاق معيّن
 - <code>/rm_ed</code> — أعِد تفعيل التنزيل التلقائي من نطاق معيّن
-- <code>/change_link_visibility</code> — أظهر الرابط في وصف الوسائط أو أخفِه (في المحادثة الخاصة فقط)
+- <code>/change_link_visibility</code> — أظهر الرابط في وصف الوسائط أو أخفِه
+- <code>/change_title_visibility</code> — إظهار عناوين الوسائط أو إخفاؤها
+- <code>/change_caption_visibility</code> — إظهار أوصاف الوسائط أو إخفاؤها
 - <code>/stats</code> — اعرض إحصاءات الاستخدام
 - <code>/lang</code> — غيّر لغة الواجهة\
 """
@@ -65,7 +67,14 @@ arguments = """
 changed_to_visible = "أصبح الرابط <b>ظاهرًا</b> في الوصف"
 changed_to_hidden = "أصبح الرابط <b>مخفيًا</b> في الوصف"
 error = "تعذّر تغيير إعداد ظهور الرابط"
-private_only = "استخدم هذا الأمر في محادثة خاصة مع البوت."
+
+[title_visibility]
+changed_to_visible = "أصبحت عناوين الوسائط <b>ظاهرة</b>."
+changed_to_hidden = "أصبحت عناوين الوسائط <b>مخفية</b>."
+
+[caption_visibility]
+changed_to_visible = "أصبحت أوصاف الوسائط <b>ظاهرة</b>."
+changed_to_hidden = "أصبحت أوصاف الوسائط <b>مخفية</b>."
 
 [exclude_domain]
 already_in_list = "هذا النطاق موجود بالفعل في قائمة الاستثناءات"
@@ -185,6 +194,8 @@ ra = "ملف صوتي عشوائي"
 add_ed = "إيقاف التنزيل التلقائي من نطاق معيّن"
 rm_ed = "إعادة تفعيل التنزيل التلقائي من نطاق معيّن"
 change_link_visibility = "إظهار الرابط في الوصف أو إخفاؤه"
+change_title_visibility = "إظهار عناوين الوسائط أو إخفاؤها"
+change_caption_visibility = "إظهار أوصاف الوسائط أو إخفاؤها"
 shazam = "التعرّف على أغنية"
 stats = "الإحصاءات"
 lang = "تغيير اللغة"

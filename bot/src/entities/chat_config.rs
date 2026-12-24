@@ -49,6 +49,17 @@ impl ChatConfig {
     pub fn hides_media_captions(&self) -> bool {
         self.media_captions_hidden.unwrap_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN)
     }
+
+    pub fn shows_media_titles(&self) -> bool {
+        self.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum MediaVisibilitySetting {
+    Link,
+    Titles,
+    Captions,
 }
 
 #[derive(Debug, Clone)]

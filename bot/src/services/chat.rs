@@ -1,6 +1,8 @@
 use crate::{
-    database::TxManager,
-    entities::{Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
+    database::{interfaces::tx_manager::ActiveTxManager, TxManager},
+    entities::{
+        chat_config::MediaVisibilitySetting, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate,
+    },
     errors::ErrorKind,
     interactors::Interactor,
     value_objects::ChatType,
@@ -170,6 +172,13 @@ impl UpdateChatConfig {
     pub const fn new(tx_manager: Arc<Box<dyn TxManager>>) -> Self {
         Self { tx_manager }
     }
+
+    #[instrument(skip_all)]
+    pub async fn toggle_media_visibility(&self, tg_id: i64, setting: MediaVisibilitySetting) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        let tx = self.tx_manager.begin().await?;
+        let updated = tx.chat_config_repo().toggle_media_visibility(tg_id, setting).await;
+        finish_chat_config_update(tx, updated).await
+    }
 }
 
 impl Interactor<UpdateChatConfigInput> for &UpdateChatConfig {
@@ -179,18 +188,23 @@ impl Interactor<UpdateChatConfigInput> for &UpdateChatConfig {
     #[instrument(skip_all)]
     async fn execute(self, UpdateChatConfigInput { dto }: UpdateChatConfigInput) -> Result<Self::Output, Self::Err> {
         let tx = self.tx_manager.begin().await?;
-
         let updated = tx.chat_config_repo().update(dto).await;
-        let config = match updated {
-            Ok(val) => val,
-            Err(err) => {
-                let _ = tx.rollback().await;
-                return Err(err);
-            }
-        };
-        debug!("Chat config updated");
-
-        tx.commit().await?;
-        Ok(config)
+        finish_chat_config_update(tx, updated).await
     }
+}
+
+async fn finish_chat_config_update(
+    tx: Box<dyn ActiveTxManager>,
+    updated: Result<ChatConfig, ErrorKind<Infallible>>,
+) -> Result<ChatConfig, ErrorKind<Infallible>> {
+    let config = match updated {
+        Ok(config) => config,
+        Err(err) => {
+            let _ = tx.rollback().await;
+            return Err(err);
+        }
+    };
+    tx.commit().await?;
+    debug!("Chat config updated");
+    Ok(config)
 }

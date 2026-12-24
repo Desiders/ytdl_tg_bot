@@ -16,7 +16,9 @@ Trong nhóm, nếu bạn chỉ gửi liên kết, bot sẽ tải tệp mà khôn
 Khi trò chuyện riêng với bot, bạn chỉ cần gửi bản ghi.
 - <code>/add_ed</code> — tắt tính năng tự động tải từ một tên miền
 - <code>/rm_ed</code> — bật lại tính năng tự động tải từ một tên miền
-- <code>/change_link_visibility</code> — hiện hoặc ẩn liên kết trong chú thích (chỉ trong cuộc trò chuyện riêng)
+- <code>/change_link_visibility</code> — hiện hoặc ẩn liên kết trong chú thích
+- <code>/change_title_visibility</code> — hiện hoặc ẩn tiêu đề tệp
+- <code>/change_caption_visibility</code> — hiện hoặc ẩn chú thích tệp
 - <code>/stats</code> — xem thống kê sử dụng
 - <code>/lang</code> — đổi ngôn ngữ giao diện\
 """
@@ -65,7 +67,14 @@ Dùng với <code>/rv</code> và <code>/ra</code>:
 changed_to_visible = "Đã <b>hiện</b> liên kết trong chú thích."
 changed_to_hidden = "Đã <b>ẩn</b> liên kết trong chú thích."
 error = "Không thể thay đổi cách hiển thị liên kết"
-private_only = "Hãy dùng lệnh này khi trò chuyện riêng với bot."
+
+[title_visibility]
+changed_to_visible = "Đã <b>hiện</b> tiêu đề tệp."
+changed_to_hidden = "Đã <b>ẩn</b> tiêu đề tệp."
+
+[caption_visibility]
+changed_to_visible = "Đã <b>hiện</b> chú thích tệp."
+changed_to_hidden = "Đã <b>ẩn</b> chú thích tệp."
 
 [exclude_domain]
 already_in_list = "Tên miền này đã có trong danh sách loại trừ"
@@ -185,6 +194,8 @@ ra = "Âm thanh ngẫu nhiên"
 add_ed = "Tắt tự động tải từ một tên miền"
 rm_ed = "Bật lại tự động tải từ một tên miền"
 change_link_visibility = "Hiện hoặc ẩn liên kết"
+change_title_visibility = "Hiện hoặc ẩn tiêu đề tệp"
+change_caption_visibility = "Hiện hoặc ẩn chú thích tệp"
 shazam = "Nhận diện bài hát"
 stats = "Thống kê"
 lang = "Đổi ngôn ngữ"

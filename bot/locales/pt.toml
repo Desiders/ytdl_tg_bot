@@ -16,7 +16,9 @@ Nos grupos, se você enviar só o link, o bot baixa o arquivo sem mostrar o prog
 No privado, basta enviar a gravação.
 - <code>/add_ed</code> — desative os downloads automáticos de um domínio
 - <code>/rm_ed</code> — reative os downloads automáticos de um domínio
-- <code>/change_link_visibility</code> — mostre ou oculte o link de origem na legenda (só no privado)
+- <code>/change_link_visibility</code> — mostre ou oculte o link de origem na legenda
+- <code>/change_title_visibility</code> — mostrar ou ocultar os títulos de mídia
+- <code>/change_caption_visibility</code> — mostrar ou ocultar as legendas de mídia
 - <code>/stats</code> — veja as estatísticas de uso
 - <code>/lang</code> — mude o idioma da interface\
 """
@@ -65,7 +67,14 @@ Para <code>/rv</code> e <code>/ra</code>:
 changed_to_visible = "O link agora está <b>visível</b> na legenda"
 changed_to_hidden = "O link agora está <b>oculto</b> na legenda"
 error = "Não foi possível mudar a visibilidade do link"
-private_only = "Use este comando em uma conversa privada com o bot."
+
+[title_visibility]
+changed_to_visible = "Os títulos de mídia agora estão <b>visíveis</b>."
+changed_to_hidden = "Os títulos de mídia agora estão <b>ocultos</b>."
+
+[caption_visibility]
+changed_to_visible = "As legendas de mídia agora estão <b>visíveis</b>."
+changed_to_hidden = "As legendas de mídia agora estão <b>ocultas</b>."
 
 [exclude_domain]
 already_in_list = "Esse domínio já está na lista de exceções."
@@ -185,6 +194,8 @@ ra = "Áudio aleatório"
 add_ed = "Desativar downloads automáticos de um domínio"
 rm_ed = "Reativar downloads automáticos de um domínio"
 change_link_visibility = "Mostrar ou ocultar o link na legenda"
+change_title_visibility = "Mostrar ou ocultar os títulos de mídia"
+change_caption_visibility = "Mostrar ou ocultar as legendas de mídia"
 shazam = "Identificar uma música"
 stats = "Estatísticas"
 lang = "Mudar idioma"

@@ -16,7 +16,9 @@ commands = """
 В личном чате просто пришли запись.
 - <code>/add_ed</code> — отключить автозагрузку с домена
 - <code>/rm_ed</code> — снова включить автозагрузку с домена
-- <code>/change_link_visibility</code> — показать или скрыть ссылку в подписи (только в личном чате)
+- <code>/change_link_visibility</code> — показать или скрыть ссылку в подписи
+- <code>/change_title_visibility</code> — показать или скрыть заголовки медиа
+- <code>/change_caption_visibility</code> — показать или скрыть подписи к медиа
 - <code>/stats</code> — статистика использования
 - <code>/lang</code> — сменить язык интерфейса\
 """
@@ -65,7 +67,14 @@ arguments = """
 changed_to_visible = "Ссылка в подписи теперь <b>отображается</b>"
 changed_to_hidden = "Ссылка в подписи теперь <b>скрыта</b>"
 error = "Не удалось изменить видимость ссылки"
-private_only = "Эта команда доступна только в личном чате с ботом."
+
+[title_visibility]
+changed_to_visible = "Заголовки медиа теперь <b>отображаются</b>."
+changed_to_hidden = "Заголовки медиа теперь <b>скрыты</b>."
+
+[caption_visibility]
+changed_to_visible = "Подписи к медиа теперь <b>отображаются</b>."
+changed_to_hidden = "Подписи к медиа теперь <b>скрыты</b>."
 
 [exclude_domain]
 already_in_list = "Этот домен уже есть в списке исключений"
@@ -185,6 +194,8 @@ ra = "Случайное аудио"
 add_ed = "Отключить автозагрузку с домена"
 rm_ed = "Включить автозагрузку с домена"
 change_link_visibility = "Показать или скрыть ссылку в подписи"
+change_title_visibility = "Показать или скрыть заголовки медиа"
+change_caption_visibility = "Показать или скрыть подписи к медиа"
 shazam = "Распознать песню"
 stats = "Статистика"
 lang = "Сменить язык"

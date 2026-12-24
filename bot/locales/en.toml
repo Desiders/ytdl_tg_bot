@@ -16,7 +16,9 @@ In groups, sending just a link starts a download without progress updates.
 In a private chat, just send the recording.
 - <code>/add_ed</code> — turn off automatic downloads for a domain
 - <code>/rm_ed</code> — turn automatic downloads back on for a domain
-- <code>/change_link_visibility</code> — show or hide the source link in captions (private chats only)
+- <code>/change_link_visibility</code> — show or hide the source link in captions
+- <code>/change_title_visibility</code> — show or hide media titles
+- <code>/change_caption_visibility</code> — show or hide media captions
 - <code>/stats</code> — usage statistics
 - <code>/lang</code> — change the interface language\
 """
@@ -65,7 +67,14 @@ For <code>/rv</code> and <code>/ra</code>:
 changed_to_visible = "Source links are now <b>visible</b> in captions."
 changed_to_hidden = "Source links are now <b>hidden</b> in captions."
 error = "Couldn't change link visibility."
-private_only = "Use this command in a private chat with the bot."
+
+[title_visibility]
+changed_to_visible = "Media titles are now <b>visible</b>."
+changed_to_hidden = "Media titles are now <b>hidden</b>."
+
+[caption_visibility]
+changed_to_visible = "Media captions are now <b>visible</b>."
+changed_to_hidden = "Media captions are now <b>hidden</b>."
 
 [exclude_domain]
 already_in_list = "This domain is already excluded."
@@ -185,6 +194,8 @@ ra = "Random audio"
 add_ed = "Turn off automatic downloads for a domain"
 rm_ed = "Turn automatic downloads back on for a domain"
 change_link_visibility = "Show or hide the source link in captions"
+change_title_visibility = "Show or hide media titles"
+change_caption_visibility = "Show or hide media captions"
 shazam = "Identify a song"
 stats = "Statistics"
 lang = "Switch language"

@@ -342,7 +342,7 @@ registry! {
             Inject(error_formatter),
             Inject(messenger): Inject<Messenger>,
             Inject(update_chat_cfg)| async move {
-                Ok(config::ChangeLinkVisibility::new(error_formatter, messenger, update_chat_cfg))
+                Ok(config::ChangeMediaVisibility::new(error_formatter, messenger, update_chat_cfg))
             }
         ),
         provide(|

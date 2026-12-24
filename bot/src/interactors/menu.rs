@@ -11,9 +11,7 @@ use tracing::{error, warn};
 
 use crate::{
     config::Config,
-    entities::{
-        chat_config::DEFAULT_MEDIA_TITLES_VISIBLE, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate,
-    },
+    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
     interactors::{config::MAX_EXCLUDE_DOMAINS, stats, Interactor},
     locale::Locale,
     services::{
@@ -211,7 +209,7 @@ where
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
             link_is_visible: input.chat_cfg.link_is_visible,
             media_captions_visible: !input.chat_cfg.hides_media_captions(),
-            media_titles_visible: input.chat_cfg.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE),
+            media_titles_visible: input.chat_cfg.shows_media_titles(),
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
             src_url: &self.cfg.bot.src_url,

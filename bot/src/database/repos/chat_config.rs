@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sea_orm::{
-    sea_query::OnConflict,
+    sea_query::{Expr, ExprTrait as _, Func, OnConflict},
     ActiveValue::{NotSet, Set, Unchanged},
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _,
 };
 use std::convert::Infallible;
 
@@ -11,7 +11,10 @@ use crate::{
         interfaces::chat_config::ChatConfigRepo,
         models::{chat_config_exclude_domains, chat_configs},
     },
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate},
+    entities::{
+        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_CAPTIONS_HIDDEN, DEFAULT_MEDIA_TITLES_VISIBLE},
+        ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate,
+    },
     errors::ErrorKind,
 };
 
@@ -98,6 +101,29 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
         };
 
         Entity::update(model).exec(self.conn).await.map(Into::into).map_err(Into::into)
+    }
+
+    async fn toggle_media_visibility(&self, tg_id: i64, setting: MediaVisibilitySetting) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{
+            Column::{LinkIsVisible, MediaCaptionsHidden, MediaTitlesVisible, TgId, UpdatedAt},
+            Entity,
+        };
+
+        let (column, default) = match setting {
+            MediaVisibilitySetting::Link => (LinkIsVisible, false),
+            MediaVisibilitySetting::Titles => (MediaTitlesVisible, DEFAULT_MEDIA_TITLES_VISIBLE),
+            MediaVisibilitySetting::Captions => (MediaCaptionsHidden, DEFAULT_MEDIA_CAPTIONS_HIDDEN),
+        };
+        let current = Func::coalesce([Expr::col(column), Expr::val(default)]);
+        let mut rows = Entity::update_many()
+            .filter(TgId.eq(tg_id))
+            .col_expr(column, Expr::from(current).not())
+            .col_expr(UpdatedAt, Expr::current_timestamp())
+            .exec_with_returning(self.conn)
+            .await?;
+        rows.pop()
+            .map(Into::into)
+            .ok_or_else(|| DbErr::RecordNotFound("Chat configuration not found".into()).into())
     }
 
     async fn insert_exclude_domain_or_update(

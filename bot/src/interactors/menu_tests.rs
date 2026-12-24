@@ -122,7 +122,13 @@ impl MessengerPort for RecordingMessenger {
         Ok(())
     }
     async fn send_text(&self, request: SendTextRequest<'_>) -> Result<SentMessage, MessengerError> {
-        assert!(request.ephemeral.is_none());
+        if let Some(ephemeral) = request.ephemeral {
+            self.record(format!(
+                "ephemeral notice {}:{}:{:?} {}",
+                request.chat_id, ephemeral.receiver_user_id, ephemeral.reply_to_ephemeral_message_id, request.text,
+            ));
+            return self.1.lock().unwrap().take().map_or(Ok(SentMessage { message_id: 0 }), Err);
+        }
         self.record(format!("notice {} {}", request.chat_id, request.text));
         if let Some(message_id) = request.reply_to_message_id {
             self.record(format!("reply {message_id}"));
@@ -844,6 +850,158 @@ async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
 
     let edit = fixture.events().remove(1);
     assert_eq!(edit, format!("edit {}", fixture.saved_menu(Screen::Settings).await));
+}
+
+#[tokio::test]
+async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
+    use froodi::Inject;
+    use telers::{
+        event::EventReturn,
+        filters::CommandObject,
+        types::{ChatGroup, ChatPrivate, Message, MessageText, User},
+        Extension,
+    };
+
+    use crate::{entities::OwnChatConfig, handlers::config::change_media_visibility, interactors::config::ChangeMediaVisibility};
+
+    let fixture = Fixture::new(&[]).await;
+    let interactor = Arc::new(ChangeMediaVisibility::new(
+        fixture.formatter.clone(),
+        Arc::new(RecordingMessenger(fixture.events.clone(), fixture.menu_send_error.clone())),
+        Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
+    ));
+    let send_command = async |message: MessageText, config: ChatConfig| {
+        let command = CommandObject::extract(&message.text).unwrap();
+        let result = change_media_visibility(
+            Message::Text(message),
+            command,
+            Extension(OwnChatConfig(Some(config))),
+            Inject(interactor.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, EventReturn::Finish);
+    };
+
+    let user = User::new(CHAT_ID, false, "Synthetic user");
+    let config = fixture.chat().await.config;
+    for (command, reply, titles, captions, link) in [
+        (
+            "/change_title_visibility",
+            "Media titles are now <b>hidden</b>.",
+            Some(false),
+            None,
+            true,
+        ),
+        (
+            "/change_caption_visibility",
+            "Media captions are now <b>visible</b>.",
+            Some(false),
+            Some(false),
+            true,
+        ),
+        (
+            "/change_link_visibility",
+            "Source links are now <b>hidden</b> in captions.",
+            Some(false),
+            Some(false),
+            false,
+        ),
+        (
+            "/change_title_visibility",
+            "Media titles are now <b>visible</b>.",
+            Some(true),
+            Some(false),
+            false,
+        ),
+        (
+            "/change_caption_visibility",
+            "Media captions are now <b>hidden</b>.",
+            Some(true),
+            Some(true),
+            false,
+        ),
+    ] {
+        // The same snapshot models multiple commands received before a write becomes visible.
+        send_command(
+            MessageText::new(8, 1, ChatPrivate::new(CHAT_ID), command).from(user.clone()),
+            config.clone(),
+        )
+        .await;
+        let saved = fixture.chat().await.config;
+        assert_eq!(
+            (saved.media_titles_visible, saved.media_captions_hidden, saved.link_is_visible),
+            (titles, captions, link)
+        );
+        assert_eq!(fixture.events.lock().unwrap().pop().unwrap(), format!("notice {CHAT_ID} {reply}"));
+    }
+
+    const GROUP_ID: i64 = -2;
+    let (_, group, _) = chat::SaveChat::new(fixture.tx_manager.clone())
+        .execute(chat::SaveChatInput {
+            chat: Chat::new(GROUP_ID, None, ChatType::Group),
+            chat_config: ChatConfig::new(GROUP_ID, false, "en".into()),
+        })
+        .await
+        .unwrap();
+    let group_command = |text| MessageText::new(8, 1, ChatGroup::new(GROUP_ID), text).from(user.clone());
+    for (command, send_error, text, subsequent_events) in [
+        (
+            "/change_title_visibility",
+            None,
+            "Media titles are now <b>hidden</b>.",
+            vec![format!("delete {GROUP_ID}:8")],
+        ),
+        (
+            "/change_caption_visibility",
+            Some(MessengerError::AdministratorRequired("Synthetic permission failure".into())),
+            "Media captions are now <b>visible</b>.",
+            vec![
+                format!("notice {GROUP_ID} Media captions are now <b>visible</b>."),
+                "reply 8".into(),
+            ],
+        ),
+        (
+            "/change_link_visibility",
+            Some(MessengerError::new("Synthetic transport failure")),
+            "Source links are now <b>visible</b> in captions.",
+            vec![],
+        ),
+    ] {
+        *fixture.menu_send_error.lock().unwrap() = send_error;
+        send_command(group_command(command), config.clone()).await;
+        let events = std::mem::take(&mut *fixture.events.lock().unwrap());
+        assert_eq!(events[0], format!("ephemeral notice {GROUP_ID}:{CHAT_ID}:None {text}"));
+        assert_eq!(events[1..], subsequent_events);
+    }
+
+    send_command(
+        MessageText::new(0, 1, ChatGroup::new(GROUP_ID), "/change_title_visibility")
+            .from(user.clone())
+            .ephemeral_message_id(9)
+            .receiver_user(user.clone()),
+        config.clone(),
+    )
+    .await;
+    assert_eq!(
+        std::mem::take(&mut *fixture.events.lock().unwrap()),
+        [format!(
+            "ephemeral notice {GROUP_ID}:{CHAT_ID}:Some(9) Media titles are now <b>visible</b>."
+        )],
+    );
+
+    send_command(
+        group_command("/change_title_visibility").sender_chat(ChatGroup::new(GROUP_ID)),
+        config,
+    )
+    .await;
+    assert!(fixture.events().is_empty());
+    let personal = fixture.chat().await.config;
+    assert!(personal.shows_media_titles());
+    assert!(!personal.hides_media_captions());
+    assert!(personal.link_is_visible);
+    let saved_group = fixture.chat_by_id(GROUP_ID).await.config;
+    assert_eq!(saved_group.updated_at, group.updated_at);
 }
 
 #[tokio::test]

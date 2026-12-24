@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use std::convert::Infallible;
 
 use crate::{
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
+    entities::{chat_config::MediaVisibilitySetting, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
     errors::ErrorKind,
 };
 
@@ -16,6 +16,7 @@ pub trait ChatConfigReader: Send + Sync {
 pub trait ChatConfigRepo: Send + Sync {
     async fn insert_or_update(&self, config: ChatConfig) -> Result<ChatConfig, ErrorKind<Infallible>>;
     async fn update(&self, dto: ChatConfigUpdate) -> Result<ChatConfig, ErrorKind<Infallible>>;
+    async fn toggle_media_visibility(&self, tg_id: i64, setting: MediaVisibilitySetting) -> Result<ChatConfig, ErrorKind<Infallible>>;
     async fn insert_exclude_domain_or_update(&self, dto: ChatConfigExcludeDomain)
         -> Result<ChatConfigExcludeDomain, ErrorKind<Infallible>>;
     async fn delete_exclude_domain(&self, dto: ChatConfigExcludeDomain) -> Result<bool, ErrorKind<Infallible>>;

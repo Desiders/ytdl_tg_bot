@@ -199,16 +199,9 @@ async fn main() {
                         .filter(text_contains_host_with_reply),
                 )
                 .register(
-                    Handler::new(handlers::config::change_link_visibility::<Messenger>)
-                        .filter(ChatType::one(Private))
+                    Handler::new(handlers::config::change_media_visibility::<Messenger>)
                         .filter(MessageType::one(Text))
-                        .filter(Command::one("change_link_visibility")),
-                )
-                .register(
-                    Handler::new(handlers::config::change_link_visibility_private_only::<Messenger>)
-                        .filter(ChatType::one(Private).invert())
-                        .filter(MessageType::one(Text))
-                        .filter(Command::one("change_link_visibility")),
+                        .filter(Command::many(handlers::config::MEDIA_VISIBILITY_COMMANDS)),
                 )
                 .register(
                     Handler::new(video::download_auto::<Messenger>)
