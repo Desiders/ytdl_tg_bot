@@ -89,7 +89,7 @@ where
             Ok(chat_cfg) => {
                 let visible = match input.setting {
                     MediaVisibilitySetting::Link => chat_cfg.link_is_visible,
-                    MediaVisibilitySetting::Titles => chat_cfg.shows_media_titles(),
+                    MediaVisibilitySetting::Titles => !chat_cfg.hides_media_titles(),
                     MediaVisibilitySetting::Captions => !chat_cfg.hides_media_captions(),
                 };
                 let key = if visible { visible_key } else { hidden_key };

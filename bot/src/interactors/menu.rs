@@ -530,7 +530,7 @@ where
         let (dto, error_key) = match input.setting {
             MediaVisibility::Link(visible) => (dto.with_link_is_visible(visible), "link_visibility.error"),
             MediaVisibility::Captions(visible) => (dto.with_media_captions_hidden(!visible), "menu.caption_visibility_error"),
-            MediaVisibility::Titles(visible) => (dto.with_media_titles_visible(visible), "menu.title_visibility_error"),
+            MediaVisibility::Titles(visible) => (dto.with_media_titles_hidden(!visible), "menu.title_visibility_error"),
         };
         let (chat_cfg, notice) = match self.update_chat_cfg.execute(chat::UpdateChatConfigInput { dto }).await {
             Ok(chat_cfg) => (chat_cfg, None),
@@ -932,9 +932,9 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                     }),
                 },
                 Button {
-                    text: with_tick(&label("menu.btn_title_visibility"), page.media_options.shows_title()),
+                    text: with_tick(&label("menu.btn_title_visibility"), !page.media_options.hide_title),
                     action: callback(&SetTitleVisibility {
-                        visible: !page.media_options.shows_title(),
+                        visible: page.media_options.hide_title,
                     }),
                 },
                 Button {
@@ -1172,7 +1172,7 @@ mod tests {
         assert_eq!(callbacks(&view)[2], "set_title_visibility:0");
 
         page.media_options.hide_caption = false;
-        page.media_options.media_titles_visible = Some(false);
+        page.media_options.hide_title = true;
         let view = render(Screen::Settings, &page);
         assert_eq!(view.keyboard.rows[1][0].text, "📝 Media captions [✅]");
         assert_eq!(callbacks(&view)[1], "set_caption_visibility:0");

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     entities::{
-        chat_config::{DEFAULT_MEDIA_CAPTIONS_HIDDEN, DEFAULT_MEDIA_TITLES_VISIBLE},
+        chat_config::{DEFAULT_MEDIA_CAPTIONS_HIDDEN, DEFAULT_MEDIA_TITLES_HIDDEN},
         ChatConfig, Params,
     },
     value_objects::{video_preferences::VideoPreferences, MediaType, SelectedMedia},
@@ -23,7 +23,7 @@ pub struct MediaOptions {
     pub has_spoiler: bool,
     pub start_timestamp: Option<i64>,
     pub hide_caption: bool,
-    pub media_titles_visible: Option<bool>,
+    pub hide_title: bool,
 }
 
 impl Default for MediaOptions {
@@ -32,7 +32,7 @@ impl Default for MediaOptions {
             has_spoiler: false,
             start_timestamp: None,
             hide_caption: DEFAULT_MEDIA_CAPTIONS_HIDDEN,
-            media_titles_visible: None,
+            hide_title: DEFAULT_MEDIA_TITLES_HIDDEN,
         }
     }
 }
@@ -40,12 +40,8 @@ impl Default for MediaOptions {
 impl MediaOptions {
     pub fn with_caption_preferences(mut self, chat_cfg: Option<&ChatConfig>) -> Self {
         self.hide_caption = chat_cfg.map_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN, ChatConfig::hides_media_captions);
-        self.media_titles_visible = chat_cfg.and_then(|cfg| cfg.media_titles_visible);
+        self.hide_title = chat_cfg.map_or(DEFAULT_MEDIA_TITLES_HIDDEN, ChatConfig::hides_media_titles);
         self
-    }
-
-    pub fn shows_title(self) -> bool {
-        self.media_titles_visible.unwrap_or(DEFAULT_MEDIA_TITLES_VISIBLE)
     }
 }
 
@@ -147,13 +143,14 @@ mod tests {
         payload["attempts"] = 2.into();
         payload.as_object_mut().unwrap().remove("selected_media");
         payload.as_object_mut().unwrap().remove("media_options");
-        payload["chat_cfg"].as_object_mut().unwrap().remove("media_titles_visible");
+        payload["chat_cfg"].as_object_mut().unwrap().remove("media_titles_hidden");
 
         let mut saved_preference = payload.clone();
         saved_preference["media_options"] = serde_json::json!({ "hide_caption": false });
         saved_preference["chat_cfg"]["media_captions_hidden"] = false.into();
         let saved: DownloadJob = serde_json::from_value(saved_preference).unwrap();
         assert!(!saved.media_options.hide_caption);
+        assert!(!saved.media_options.hide_title);
         assert!(!saved.chat_cfg.hides_media_captions());
 
         payload["chat_cfg"].as_object_mut().unwrap().remove("media_captions_hidden");
@@ -163,7 +160,7 @@ mod tests {
         assert_eq!(decoded.media_options, MediaOptions::default());
         assert!(decoded.media_options.hide_caption);
         assert!(!decoded.chat_cfg.hides_media_captions());
-        assert!(decoded.media_options.shows_title());
+        assert!(!decoded.media_options.hide_title);
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());
     }

@@ -12,7 +12,7 @@ use crate::{
         models::{chat_config_exclude_domains, chat_configs},
     },
     entities::{
-        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_TITLES_VISIBLE},
+        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_TITLES_HIDDEN},
         ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate,
     },
     errors::ErrorKind,
@@ -37,7 +37,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             media_captions_hidden,
-            media_titles_visible,
+            media_titles_hidden,
             language,
             video_preferences,
             updated_at,
@@ -54,7 +54,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: Set(cmd_random_enabled),
             link_is_visible: Unchanged(link_is_visible),
             media_captions_hidden: Unchanged(media_captions_hidden),
-            media_titles_visible: Unchanged(media_titles_visible),
+            media_titles_hidden: Unchanged(media_titles_hidden),
             language: Unchanged(language),
             video_max_height: Unchanged(video_preferences.max_height.map(i64::from)),
             video_codec: Unchanged(video_preferences.codec.map(|codec| codec.as_str().to_owned())),
@@ -77,7 +77,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             media_captions_hidden,
-            media_titles_visible,
+            media_titles_hidden,
             language,
             video_max_height,
             video_codec,
@@ -92,7 +92,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: cmd_random_enabled.map_or(NotSet, Set),
             link_is_visible: link_is_visible.map_or(NotSet, Set),
             media_captions_hidden: media_captions_hidden.map_or(NotSet, Set),
-            media_titles_visible: media_titles_visible.map_or(NotSet, |visible| Set(Some(visible))),
+            media_titles_hidden: media_titles_hidden.map_or(NotSet, |hidden| Set(Some(hidden))),
             language: language.map_or(NotSet, Set),
             video_max_height: video_max_height.map_or(NotSet, |height| Set(height.map(i64::from))),
             video_codec: video_codec.map_or(NotSet, |codec| Set(codec.map(|codec| codec.as_str().to_owned()))),
@@ -105,17 +105,17 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
 
     async fn toggle_media_visibility(&self, tg_id: i64, setting: MediaVisibilitySetting) -> Result<ChatConfig, ErrorKind<Infallible>> {
         use chat_configs::{
-            Column::{LinkIsVisible, MediaCaptionsHidden, MediaTitlesVisible, TgId, UpdatedAt},
+            Column::{LinkIsVisible, MediaCaptionsHidden, MediaTitlesHidden, TgId, UpdatedAt},
             Entity,
         };
 
         let column = match setting {
             MediaVisibilitySetting::Link => LinkIsVisible,
-            MediaVisibilitySetting::Titles => MediaTitlesVisible,
+            MediaVisibilitySetting::Titles => MediaTitlesHidden,
             MediaVisibilitySetting::Captions => MediaCaptionsHidden,
         };
         let current = match setting {
-            MediaVisibilitySetting::Titles => Expr::from(Func::coalesce([Expr::col(column), Expr::val(DEFAULT_MEDIA_TITLES_VISIBLE)])),
+            MediaVisibilitySetting::Titles => Expr::from(Func::coalesce([Expr::col(column), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)])),
             _ => Expr::col(column),
         };
         let mut rows = Entity::update_many()

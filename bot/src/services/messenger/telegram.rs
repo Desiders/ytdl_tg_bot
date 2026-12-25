@@ -1145,7 +1145,7 @@ fn caption_with_link(
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let is_post_text = webpage_url.is_some_and(is_tiktok) || description.is_some_and(MediaDescription::is_post_text);
         let source_text = description.map(MediaDescription::as_str);
-        let title = media_quote_title(media_title, source_text, webpage_url).filter(|_| media_options.shows_title());
+        let title = media_quote_title(media_title, source_text, webpage_url).filter(|_| !media_options.hide_title);
         let description = source_text
             .map(str::trim)
             .filter(|text| (is_post_text || !media_options.hide_caption) && !text.is_empty());
@@ -1808,7 +1808,7 @@ mod rate_limit_tests {
                     media_options: MediaOptions {
                         has_spoiler: enabled,
                         start_timestamp: enabled.then_some(125),
-                        media_titles_visible: Some(enabled),
+                        hide_title: !enabled,
                         ..MediaOptions::default()
                     },
                     chat_id: 1,
@@ -1876,16 +1876,16 @@ mod rate_limit_tests {
     fn caption_and_title_visibility_are_independent() {
         let url = Url::parse("https://example.test/media").unwrap();
         let link = media_link(&url, "Link");
-        for (titles_visible, captions_visible, quote) in [
-            (None, true, Some("<b>A &lt;title&gt;</b>\n<b>Details</b>")),
-            (Some(false), true, Some("<b>Details</b>")),
-            (Some(true), false, Some("<b>A &lt;title&gt;</b>")),
-            (Some(false), false, None),
+        for (hide_title, hide_caption, quote) in [
+            (false, false, Some("<b>A &lt;title&gt;</b>\n<b>Details</b>")),
+            (true, false, Some("<b>Details</b>")),
+            (false, true, Some("<b>A &lt;title&gt;</b>")),
+            (true, true, None),
         ] {
             let caption = caption_with_link(
                 MediaOptions {
-                    hide_caption: !captions_visible,
-                    media_titles_visible: titles_visible,
+                    hide_caption,
+                    hide_title,
                     ..MediaOptions::default()
                 },
                 None,

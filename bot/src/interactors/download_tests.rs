@@ -883,7 +883,7 @@ async fn presentation_follows_each_request_through_upload_cache_and_inline_edit(
     let options = MediaOptions {
         has_spoiler: true,
         start_timestamp: Some(12),
-        media_titles_visible: Some(false),
+        hide_title: true,
         ..MediaOptions::default()
     };
     fixture.media_options = options;
@@ -1502,7 +1502,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
         (
             true,
             MediaOptions {
-                media_titles_visible: Some(false),
+                hide_title: true,
                 ..captions_on
             },
             Duration::ZERO,
@@ -1576,10 +1576,10 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
 
         if delay.is_zero() {
             assert_eq!(message.message_id, 42);
-            let expected = if media_options.shows_title() {
-                Some("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>")
-            } else {
+            let expected = if media_options.hide_title {
                 Some("<blockquote expandable>Synthetic caption</blockquote>")
+            } else {
+                Some("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>")
             };
             assert_eq!(caption.as_deref(), expected);
             assert_eq!(

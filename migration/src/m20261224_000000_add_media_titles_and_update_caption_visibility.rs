@@ -14,7 +14,7 @@ impl MigrationTrait for Migration {
             .alter_table(
                 Table::alter()
                     .table(ChatConfigs::Table)
-                    .add_column(boolean_null(ChatConfigs::MediaTitlesVisible))
+                    .add_column(boolean_null(ChatConfigs::MediaTitlesHidden))
                     .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).default(true))
                     .to_owned(),
             )
@@ -35,7 +35,7 @@ impl MigrationTrait for Migration {
             .alter_table(
                 Table::alter()
                     .table(ChatConfigs::Table)
-                    .drop_column(ChatConfigs::MediaTitlesVisible)
+                    .drop_column(ChatConfigs::MediaTitlesHidden)
                     .modify_column(ColumnDef::new(ChatConfigs::MediaCaptionsHidden).default(false))
                     .to_owned(),
             )
@@ -56,7 +56,7 @@ impl MigrationTrait for Migration {
 enum ChatConfigs {
     Table,
     MediaCaptionsHidden,
-    MediaTitlesVisible,
+    MediaTitlesHidden,
 }
 
 #[derive(DeriveIden)]

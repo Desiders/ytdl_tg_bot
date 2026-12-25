@@ -888,39 +888,40 @@ async fn visibility_commands_toggle_saved_personal_settings() {
     let fixture = Fixture::new(&[]).await;
     let user = User::new(CHAT_ID, false, "Synthetic user");
     let config = fixture.chat().await.config;
-    for (command, reply, titles, captions, link) in [
+    assert!(config.media_titles_hidden.is_none());
+    for (command, reply, titles_hidden, captions_hidden, link_visible) in [
         (
             "/change_title_visibility",
             "Media titles are now <b>hidden</b>.",
-            Some(false),
+            Some(true),
             true,
             true,
         ),
         (
             "/change_caption_visibility",
             "Media captions are now <b>visible</b>.",
-            Some(false),
+            Some(true),
             false,
             true,
         ),
         (
             "/change_link_visibility",
             "Source links are now <b>hidden</b> in captions.",
-            Some(false),
+            Some(true),
             false,
             false,
         ),
         (
             "/change_title_visibility",
             "Media titles are now <b>visible</b>.",
-            Some(true),
+            Some(false),
             false,
             false,
         ),
         (
             "/change_caption_visibility",
             "Media captions are now <b>hidden</b>.",
-            Some(true),
+            Some(false),
             true,
             false,
         ),
@@ -934,8 +935,8 @@ async fn visibility_commands_toggle_saved_personal_settings() {
             .await;
         let saved = fixture.chat().await.config;
         assert_eq!(
-            (saved.media_titles_visible, saved.media_captions_hidden, saved.link_is_visible),
-            (titles, captions, link)
+            (saved.media_titles_hidden, saved.media_captions_hidden, saved.link_is_visible),
+            (titles_hidden, captions_hidden, link_visible)
         );
         assert_eq!(fixture.events.lock().unwrap().pop().unwrap(), format!("notice {CHAT_ID} {reply}"));
     }
@@ -1020,7 +1021,7 @@ async fn group_visibility_commands_confirm_in_the_originating_topic() {
         .await;
     assert_eq!(fixture.events(), Vec::<String>::new());
     let personal = fixture.chat().await.config;
-    assert!(personal.shows_media_titles());
+    assert!(!personal.hides_media_titles());
     assert!(!personal.hides_media_captions());
     assert!(!personal.link_is_visible);
     let saved_group = fixture.chat_by_id(GROUP_ID).await.config;
@@ -1097,7 +1098,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         .unwrap();
     let group = fixture.chat_by_id(GROUP_ID).await;
     assert!(!group.config.link_is_visible);
-    assert!(group.config.media_titles_visible.is_none());
+    assert!(group.config.media_titles_hidden.is_none());
     let fsm = Fsm::new(MemoryStorage::new(), StorageKey::new(1, GROUP_ID, CHAT_ID, None, None));
     let message = MenuMessage::EphemeralMessage {
         chat_id: GROUP_ID,
@@ -1110,7 +1111,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     };
     let mut personal = fixture.chat().await.config;
     assert!(personal.hides_media_captions());
-    assert!(personal.media_titles_visible.is_none());
+    assert!(personal.media_titles_hidden.is_none());
     let update_chat_cfg = Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone()));
 
     SetMenuLanguage::new(
@@ -1156,10 +1157,12 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
             .unwrap();
         personal = fixture.chat().await.config;
     }
-    assert_eq!(personal.media_titles_visible, Some(false));
-    assert!(!MediaOptions::default().with_caption_preferences(Some(&personal)).hide_caption);
+    assert_eq!(personal.media_titles_hidden, Some(true));
+    let media_options = MediaOptions::default().with_caption_preferences(Some(&personal));
+    assert!(media_options.hide_title);
+    assert!(!media_options.hide_caption);
     let group_config = fixture.chat_by_id(GROUP_ID).await.config;
-    assert!(group_config.media_titles_visible.is_none());
+    assert!(group_config.media_titles_hidden.is_none());
     assert!(group_config.hides_media_captions());
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));

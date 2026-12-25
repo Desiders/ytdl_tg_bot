@@ -104,10 +104,10 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 add_album_photos(media, album, input.url);
             }
         }
-        let title = if media_options.shows_title() {
-            first_media_title(media, input.url, response.posts.first().map(|post| post.text.as_str()))
-        } else {
+        let title = if media_options.hide_title {
             None
+        } else {
+            first_media_title(media, input.url, response.posts.first().map(|post| post.text.as_str()))
         };
         post_text(&response.posts, &input, true, title)
     }
