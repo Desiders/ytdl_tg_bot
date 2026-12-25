@@ -24,6 +24,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(DownloadedMedia::Table)
                     .add_column(text_null(DownloadedMedia::Title))
+                    .add_column(boolean(DownloadedMedia::TitleIsGenerated).default(false))
                     .add_column(boolean(DownloadedMedia::DescriptionIsPostText).default(false))
                     .to_owned(),
             )
@@ -45,6 +46,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(DownloadedMedia::Table)
                     .drop_column(DownloadedMedia::Title)
+                    .drop_column(DownloadedMedia::TitleIsGenerated)
                     .drop_column(DownloadedMedia::DescriptionIsPostText)
                     .to_owned(),
             )
@@ -63,5 +65,6 @@ enum ChatConfigs {
 enum DownloadedMedia {
     Table,
     Title,
+    TitleIsGenerated,
     DescriptionIsPostText,
 }

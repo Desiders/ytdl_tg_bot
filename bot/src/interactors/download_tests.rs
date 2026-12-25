@@ -1960,6 +1960,7 @@ async fn generic_manifest_ids_are_scoped_to_the_requested_page() {
             id: media_id.into(),
             display_id: Some(media_id.into()),
             title: None,
+            title_is_generated: false,
             description: None,
             media_format_id: None,
             domain: first.host_str().map(ToOwned::to_owned),
@@ -2078,6 +2079,15 @@ async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
             .await
             .is_some());
 
+        let saved = fixture
+            .tx
+            .downloaded_media_reader()
+            .get(source_id, fixture.url.domain(), None, MediaType::Video, None, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.title.as_deref(), Some(title));
+
         *fixture.state.video_info.lock().unwrap() = None;
         let cached = lookup(&fixture).await;
         let GetMediaByURLKind::SingleCached {
@@ -2125,6 +2135,7 @@ async fn preferred_video_reuses_only_the_chosen_rendition() {
             media_format_id: None,
             display_id: None,
             title: Some("Cached source title".into()),
+            title_is_generated: false,
             description: None,
             audio_language: Language::default(),
             sections: None,
@@ -2252,6 +2263,7 @@ async fn selected_audio_downloads_the_chosen_source_once_and_reuses_the_menu_mes
             id: selected.source_id.clone(),
             display_id: None,
             title: None,
+            title_is_generated: false,
             description: None,
             media_format_id: Some(22),
             domain: other_source.host_str().map(ToOwned::to_owned),
@@ -2474,6 +2486,7 @@ async fn mixed_album_uploads_url_photos_only_if_telegram_rejected_the_whole_grou
 #[tokio::test]
 async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
     let (_postgres, fixture) = Fixture::with_database().await;
+    let generated_title = "Video by Synthetic author";
     let entries = (1..=3)
         .map(|index| {
             let photo = index != 2;
@@ -2505,7 +2518,8 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
             domain: fixture.url.host_str().map(ToOwned::to_owned),
             media_format_id: None,
             display_id: None,
-            title: None,
+            title: Some(generated_title.into()),
+            title_is_generated: true,
             description: None,
             audio_language: Language::default(),
             sections: None,
@@ -2516,7 +2530,8 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
     let video = get_media::GetVideoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
     let audio = get_media::GetAudioByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
     let photo = get_media::GetPhotoByURL::new(fixture.router.clone(), fixture.cleaner.clone(), fixture.tx.clone());
-    for expected in [1, 3] {
+    for (expected, title, display_title) in [(1, generated_title, None), (3, "Updated title", Some("Updated title"))] {
+        fixture.state.video_info.lock().unwrap().as_mut().unwrap().entries[2].title = Some(title.into());
         let (kind, result) = auto::classify(
             &fixture.outcome,
             &video,
@@ -2538,6 +2553,8 @@ async fn mixed_album_keeps_order_across_partial_and_full_cache_hits() {
             panic!("Expected album")
         };
         assert_eq!(cached.len(), expected);
+        let cached_photo = cached.iter().find(|item| item.file_id == "cached-photo").unwrap();
+        assert_eq!(cached_photo.title.as_deref(), display_title);
         assert_eq!(fixture.command_media(kind, result, None).await.unwrap().message_id, 42);
     }
     let events = fixture.state.events.lock().unwrap();

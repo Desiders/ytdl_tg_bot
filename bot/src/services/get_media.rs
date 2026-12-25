@@ -17,8 +17,8 @@ use crate::{
     config::YtToolkitConfig,
     database::TxManager,
     entities::{
-        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaDescription, MediaFormat,
-        MediaInPlaylist, Playlist, Range, RawMediaWithFormat, Sections,
+        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, Media, MediaDescription, MediaFormat, MediaInPlaylist,
+        Playlist, Range, RawMediaWithFormat, Sections,
     },
     errors::ErrorKind,
     interactors::Interactor,
@@ -303,12 +303,7 @@ async fn get_media_by_url(
         };
         media.clean_webpage_url(url_cleaner);
         if !overwrite_cache {
-            if let Some(DownloadedMedia {
-                file_id,
-                title,
-                description,
-                ..
-            }) = reader
+            if let Some(cached) = reader
                 .get(
                     &media.id,
                     media.webpage_url.host_str(),
@@ -320,14 +315,18 @@ async fn get_media_by_url(
                 )
                 .await?
             {
-                media.title = title.or(media.title);
-                media.description = description.or(media.description);
+                if let Some(title) = cached.display_title() {
+                    media.title = Some(title.to_owned());
+                } else if cached.title == media.title {
+                    media.title = None;
+                }
+                media.description = cached.description.or(media.description);
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
                         source_id: None,
                         media_type,
-                        file_id,
+                        file_id: cached.file_id,
                         title: media.display_title().map(ToOwned::to_owned),
                         description: media.description,
                         playlist_index: media.playlist_index,
@@ -548,12 +547,7 @@ async fn get_media_by_url(
         let domain = media.webpage_url.host_str();
         let media_format_id = formats.first().and_then(|(format, _)| format.id);
         if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
-            if let Some(DownloadedMedia {
-                file_id,
-                title,
-                description,
-                ..
-            }) = reader
+            if let Some(cached_media) = reader
                 .get(
                     media.cache_id(media_format_id),
                     domain,
@@ -569,15 +563,19 @@ async fn get_media_by_url(
                 )
                 .await?
             {
-                media.title = title.or(media.title);
+                if let Some(title) = cached_media.display_title() {
+                    media.title = Some(title.to_owned());
+                } else if cached_media.title == media.title {
+                    media.title = None;
+                }
                 if !media.description.as_ref().is_some_and(|description| description.is_post_text) {
-                    media.description = description.or(media.description);
+                    media.description = cached_media.description.or(media.description);
                 }
                 let title = media.display_title().map(ToOwned::to_owned);
                 cached.push(MediaInPlaylist {
                     source_id: Some(media.id),
                     media_type,
-                    file_id,
+                    file_id: cached_media.file_id,
                     title,
                     description: media.description,
                     playlist_index: media.playlist_index,

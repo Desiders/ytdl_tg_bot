@@ -386,6 +386,7 @@ impl Fixture {
                 id: id.into(),
                 display_id: None,
                 title: None,
+                title_is_generated: false,
                 description: None,
                 media_format_id: None,
                 domain: domain.map(ToOwned::to_owned),

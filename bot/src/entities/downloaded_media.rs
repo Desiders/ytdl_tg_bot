@@ -12,6 +12,7 @@ pub struct DownloadedMedia {
     pub id: String,
     pub display_id: Option<String>,
     pub title: Option<String>,
+    pub title_is_generated: bool,
     pub description: Option<MediaDescription>,
     pub media_format_id: Option<i64>,
     pub domain: Option<String>,
@@ -24,10 +25,12 @@ pub struct DownloadedMedia {
 
 impl DownloadedMedia {
     pub fn display_title(&self) -> Option<&str> {
+        if self.title_is_generated {
+            return None;
+        }
         display_media_title(
             self.title.as_deref(),
             self.description.as_ref().map(|description| description.text.as_str()),
-            &self.id,
         )
     }
 }
@@ -83,6 +86,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             title,
+            title_is_generated,
             description,
             description_is_post_text,
             media_format_id,
@@ -100,6 +104,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             title,
+            title_is_generated,
             description: description.and_then(|text| MediaDescription::from_source(text, description_is_post_text)),
             media_format_id,
             domain,

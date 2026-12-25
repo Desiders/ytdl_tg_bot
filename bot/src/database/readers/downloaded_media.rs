@@ -350,6 +350,7 @@ mod tests {
     fn video(file_id: &str, id: &str, display_id: Option<&str>, domain: Option<&str>) -> DownloadedMedia {
         DownloadedMedia {
             title: None,
+            title_is_generated: false,
             description: None,
             media_format_id: None,
             file_id: file_id.to_owned(),
@@ -521,7 +522,9 @@ mod tests {
         assert!(cached.title.is_none());
         assert!(cached.description.is_none());
         cached.file_id = "replacement".to_owned();
-        cached.title = Some("Synthetic <title> & назва".to_owned());
+        let title = "Video by Synthetic <author>";
+        cached.title = Some(title.to_owned());
+        cached.title_is_generated = true;
         cached.description = Some(MediaDescription {
             text: "Synthetic <description> & опис".to_owned(),
             is_post_text: true,
@@ -533,7 +536,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(cached.file_id, "replacement");
-        assert_eq!(cached.title.as_deref(), Some("Synthetic <title> & назва"));
+        assert_eq!(cached.title.as_deref(), Some(title));
+        assert!(cached.display_title().is_none());
         let Some(MediaDescription { text, is_post_text: true }) = cached.description else {
             panic!("Expected native post text after replacing the cached file");
         };

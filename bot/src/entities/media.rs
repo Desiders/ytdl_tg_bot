@@ -138,35 +138,43 @@ impl Media {
     pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
 
     pub fn display_title(&self) -> Option<&str> {
-        let description = self.description.as_ref().map(|description| description.text.as_str());
-        let title = display_media_title(self.title.as_deref(), description, &self.id)?;
+        display_media_title(
+            self.title.as_deref(),
+            self.description.as_ref().map(|description| description.text.as_str()),
+        )
+        .filter(|_| !self.title_is_generated())
+    }
+
+    pub fn title_is_generated(&self) -> bool {
+        let Some(title) = self.title.as_deref().map(str::trim) else {
+            return false;
+        };
+        if is_title_placeholder(title, &self.id) {
+            return true;
+        }
         let Some(uploader) = self.uploader.as_deref().map(str::trim).filter(|uploader| !uploader.is_empty()) else {
-            return Some(title);
+            return false;
         };
         if title.strip_prefix("Video by ").or_else(|| title.strip_prefix("Post by ")) == Some(uploader) {
-            return None;
+            return true;
         }
-        if let (Some(description), Some(summary)) = (
-            description,
+        let (Some(description), Some(summary)) = (
+            self.description.as_ref().map(|description| description.text.as_str()),
             title.strip_prefix(uploader).and_then(|title| title.strip_prefix(" - ")),
-        ) {
-            // Some extractors prepend the author and drop links from the post text.
-            let description_without_links = description
-                .split_whitespace()
-                .filter(|word| !word.starts_with("https://") && !word.starts_with("http://"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let summary = summary
-                .rsplit_once(" #")
-                .filter(|(_, index)| index.parse::<i16>() == Ok(self.playlist_index))
-                .map_or(summary, |(text, _)| text);
-            if !summary.split_whitespace().eq(description.split_whitespace())
-                && title_matches_description(summary, &description_without_links)
-            {
-                return None;
-            }
-        }
-        Some(title)
+        ) else {
+            return false;
+        };
+        // Some extractors prepend the author and drop links from the post text.
+        let description_without_links = description
+            .split_whitespace()
+            .filter(|word| !word.starts_with("https://") && !word.starts_with("http://"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let summary = summary
+            .rsplit_once(" #")
+            .filter(|(_, index)| index.parse::<i16>() == Ok(self.playlist_index))
+            .map_or(summary, |(text, _)| text);
+        !summary.split_whitespace().eq(description.split_whitespace()) && title_matches_description(summary, &description_without_links)
     }
 
     pub fn cache_id(&self, media_format_id: Option<i64>) -> &str {
@@ -236,15 +244,10 @@ impl Media {
     }
 }
 
-pub fn display_media_title<'a>(title: Option<&'a str>, description: Option<&str>, source_id: &str) -> Option<&'a str> {
-    let title = title?.trim();
-    if title.is_empty()
-        || is_title_placeholder(title, source_id)
-        || description.is_some_and(|description| title_matches_description(title, description))
-    {
-        return None;
-    }
-    Some(title)
+pub fn display_media_title<'a>(title: Option<&'a str>, description: Option<&str>) -> Option<&'a str> {
+    title
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && !description.is_some_and(|text| title_matches_description(title, text)))
 }
 
 fn is_title_placeholder(title: &str, source_id: &str) -> bool {
