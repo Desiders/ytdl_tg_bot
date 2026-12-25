@@ -109,18 +109,17 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             Entity,
         };
 
-        let column = match setting {
-            MediaVisibilitySetting::Link => LinkIsVisible,
-            MediaVisibilitySetting::Titles => MediaTitlesHidden,
-            MediaVisibilitySetting::Captions => MediaCaptionsHidden,
+        let update = Entity::update_many();
+        let update = match setting {
+            MediaVisibilitySetting::Link => update.col_expr(LinkIsVisible, Expr::col(LinkIsVisible).not()),
+            MediaVisibilitySetting::Titles => {
+                let hidden = Func::coalesce([Expr::col(MediaTitlesHidden), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)]);
+                update.col_expr(MediaTitlesHidden, Expr::from(hidden).not())
+            }
+            MediaVisibilitySetting::Captions => update.col_expr(MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not()),
         };
-        let current = match setting {
-            MediaVisibilitySetting::Titles => Expr::from(Func::coalesce([Expr::col(column), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)])),
-            _ => Expr::col(column),
-        };
-        let mut rows = Entity::update_many()
+        let mut rows = update
             .filter(TgId.eq(tg_id))
-            .col_expr(column, current.not())
             .col_expr(UpdatedAt, Expr::current_timestamp())
             .exec_with_returning(self.conn)
             .await?;
