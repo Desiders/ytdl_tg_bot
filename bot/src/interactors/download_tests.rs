@@ -841,13 +841,13 @@ fn playlist(count: i16) -> GetMediaByURLKind {
                 (
                     Media {
                         description: None,
-                        generated_description: None,
                         id: index.to_string(),
                         scoped_cache_id: None,
                         display_id: None,
                         webpage_url: Url::parse(&format!("https://example.test/watch?v={index}&list=synthetic")).unwrap(),
                         direct_url: Some(Url::parse(&format!("https://example.test/{index}.jpg")).unwrap()),
                         title: Some("Source title".into()),
+                        title_is_generated: false,
                         language: None,
                         uploader: Some("Source uploader".into()),
                         duration: None,
@@ -1698,6 +1698,11 @@ async fn post_lookup_hides_titles_copied_from_generated_descriptions() {
         panic!("Expected uncached media");
     };
     uncached[0].0.title = Some(title.into());
+    let description = "Synthetic source description";
+    uncached[0].0.description = Some(MediaDescription {
+        text: description.into(),
+        is_post_text: false,
+    });
 
     let caption = display
         .prepare_media(
@@ -1721,6 +1726,10 @@ async fn post_lookup_hides_titles_copied_from_generated_descriptions() {
     };
     assert_eq!(uncached[0].0.title.as_deref(), Some(title));
     assert!(uncached[0].0.display_title().is_none());
+    assert_eq!(
+        uncached[0].0.description.as_ref().and_then(MediaDescription::display_text),
+        Some(description)
+    );
     assert!(fixture.state.post_replies.lock().unwrap().is_empty());
 }
 

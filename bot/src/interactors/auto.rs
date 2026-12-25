@@ -190,7 +190,7 @@ where
                             id: media.cache_id(None).to_owned(),
                             display_id: media.display_id.clone(),
                             title: media.title.clone(),
-                            title_is_generated: media.title_is_generated(),
+                            title_is_generated: media.has_generated_title(),
                             description: media.description.clone(),
                             media_format_id: None,
                             domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -872,13 +872,13 @@ mod tests {
     fn entry(ext: &str) -> UncachedMedia {
         let media = Media {
             description: None,
-            generated_description: None,
             id: "0".into(),
             scoped_cache_id: None,
             display_id: None,
             webpage_url: Url::parse("https://example.test/0").unwrap(),
             direct_url: None,
             title: None,
+            title_is_generated: false,
             language: None,
             uploader: None,
             duration: None,

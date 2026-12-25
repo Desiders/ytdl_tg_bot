@@ -572,7 +572,7 @@ mod tests {
                 .unwrap();
             assert_eq!(cached.title.as_deref(), Some(title));
             assert_eq!(cached.display_title(), display_title);
-            assert!(cached.description.is_none());
+            assert!(cached.description.unwrap().display_text().is_none());
         }
     }
 

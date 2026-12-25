@@ -104,11 +104,10 @@ pub struct Media {
     pub scoped_cache_id: Option<String>,
     pub display_id: Option<String>,
     pub description: Option<MediaDescription>,
-    /// Generated source text kept for title comparisons.
-    pub generated_description: Option<String>,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
+    pub title_is_generated: bool,
     pub language: Option<String>,
     pub uploader: Option<String>,
     pub duration: Option<f32>,
@@ -124,11 +123,9 @@ pub struct MediaDescription {
 }
 
 impl MediaDescription {
-    pub fn from_source(text: String, is_post_text: bool) -> Option<Self> {
-        if Self::is_generated_text(&text) {
-            return None;
-        }
-        Some(Self { text, is_post_text })
+    pub fn display_text(&self) -> Option<&str> {
+        let text = self.text.trim();
+        (!text.is_empty() && !Self::is_generated_text(text)).then_some(text)
     }
 
     pub fn is_generated_text(text: &str) -> bool {
@@ -139,34 +136,19 @@ impl MediaDescription {
 impl Media {
     pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
 
-    pub fn with_source_description(mut self, description: Option<String>, is_post_text: bool) -> Self {
-        if description.as_deref().is_some_and(MediaDescription::is_generated_text) {
-            self.generated_description = description;
-        } else {
-            self.description = description.map(|text| MediaDescription { text, is_post_text });
-        }
-        self
-    }
-
     pub fn display_title(&self) -> Option<&str> {
         display_media_title(
             self.title.as_deref(),
             self.description.as_ref().map(|description| description.text.as_str()),
         )
-        .filter(|_| !self.title_is_generated())
+        .filter(|_| !self.has_generated_title())
     }
 
-    pub fn title_is_generated(&self) -> bool {
+    pub fn has_generated_title(&self) -> bool {
         let Some(title) = self.title.as_deref().map(str::trim) else {
             return false;
         };
-        if is_title_placeholder(title, &self.id)
-            || MediaDescription::is_generated_text(title)
-            || self
-                .generated_description
-                .as_deref()
-                .is_some_and(|description| title_matches_description(title, description))
-        {
+        if self.title_is_generated || is_title_placeholder(title, &self.id) || MediaDescription::is_generated_text(title) {
             return true;
         }
         let Some(uploader) = self.uploader.as_deref().map(str::trim).filter(|uploader| !uploader.is_empty()) else {
@@ -176,10 +158,7 @@ impl Media {
             return true;
         }
         let (Some(description), Some(summary)) = (
-            self.description
-                .as_ref()
-                .map(|description| description.text.as_str())
-                .or(self.generated_description.as_deref()),
+            self.description.as_ref().map(|description| description.text.as_str()),
             title.strip_prefix(uploader).and_then(|title| title.strip_prefix(" - ")),
         ) else {
             return false;
@@ -494,11 +473,11 @@ impl From<MediaWithFormat> for Media {
             id,
             scoped_cache_id: None,
             display_id,
-            description: None,
-            generated_description: None,
+            description: description.map(|text| MediaDescription { text, is_post_text: false }),
             webpage_url,
             direct_url: None,
             title,
+            title_is_generated: false,
             language,
             uploader,
             duration,
@@ -506,7 +485,6 @@ impl From<MediaWithFormat> for Media {
             thumbnail,
             thumbnails,
         }
-        .with_source_description(description, false)
     }
 }
 

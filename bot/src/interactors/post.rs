@@ -237,7 +237,7 @@ fn single_video_id(media: &GetMediaByURLKind) -> Option<&str> {
 }
 
 fn has_description(media: &GetMediaByURLKind) -> bool {
-    let has_text = |description: Option<&MediaDescription>| description.is_some_and(|description| !description.text.trim().is_empty());
+    let has_text = |description: Option<&MediaDescription>| description.and_then(MediaDescription::display_text).is_some();
     match media {
         SingleCached { description, .. } => has_text(description.as_ref()),
         Playlist { cached, uncached, .. } => {
@@ -263,7 +263,7 @@ fn hide_titles_from_generated_description(media: &mut GetMediaByURLKind, descrip
             }
             for (item, _) in uncached {
                 if item.title.as_deref().is_some_and(matches_description) {
-                    item.generated_description = Some(description.to_owned());
+                    item.title_is_generated = true;
                 }
             }
         }
