@@ -72,10 +72,7 @@ when permissions allow.
 If the bot lacks administrator rights, it replies in the group explaining that they
 are required to open the menu.
 Language, video format, media titles, media captions, and source link visibility are personal settings.
-You can type the visibility commands in groups. The bot tries a private confirmation and
-deletes the command when Telegram permits it. If Telegram requires administrator rights
-for the private confirmation, the bot replies publicly to the command.
-In a forum, both confirmations go to the topic where you sent the command.
+The visibility commands also work in groups.
 Managing the group's excluded domains also requires current administrator permissions, checked
 again when a domain is submitted. Button notifications are visible only to the person who clicked.
 If the menu context expires, the bot tries to send the result in a private chat.
@@ -103,20 +100,16 @@ Send a link to a photo post with music, with or without `/vd`, to get an MP4
 slideshow when the photos and soundtrack are available.
 Use `/pd` for the photos or `/ad` for the soundtrack.
 
-Titles are on by default. Media descriptions are off for new profiles. Existing profiles
-keep their saved caption preference. Change either preference under **Settings**. A title
-appears in an expandable quote on its own or above the visible text. Native post text
-stays visible with captions off, and automatic downloads can include post context with
-one expandable quote per post. TikTok captions follow the caption preference. Cached files
-retain their descriptions for users who show captions. The quote omits title previews that
-yt-dlp generates from TikTok captions. The bot omits standard auto-generated YouTube music
-descriptions. Use `overwrite=true` to refresh a cached file without a title or description.
+Use **Settings** to show or hide media titles and captions. Titles are on by default,
+and captions are off for new profiles.
+
+Automatic downloads also add available post text and context, with one expandable
+quote per post. Use `overwrite=true` to refresh a cached file without a description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item.
 
 Send a post link without `items` or `crop` to receive photos and videos together in one album
-when the source lists all 2–10 attachments in order. The first item carries the shared
-caption, using the first available title in attachment order.
+when the source lists all 2–10 attachments in order. The first item carries the shared caption.
 
 Enable **Guest Mode** in BotFather to accept mentions in chats where the bot is not a member.
 Mention the bot with a media URL, or mention it in a reply to a message containing one; the
