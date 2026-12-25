@@ -133,7 +133,14 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         )
         .await
         {
-            Ok(Ok(response)) => Some(response),
+            Ok(Ok(mut response)) => {
+                for post in &mut response.posts {
+                    if MediaDescription::is_generated_text(&post.text, source_url(post, input.url).domain()) {
+                        post.text.clear();
+                    }
+                }
+                Some(response)
+            }
             Ok(Err(err)) => {
                 debug!(err = %self.error_formatter.format(&err), "Post metadata is unavailable");
                 None
