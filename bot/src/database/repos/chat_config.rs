@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use sea_orm::{
     sea_query::{Expr, ExprTrait as _, Func, OnConflict},
     ActiveValue::{NotSet, Set, Unchanged},
-    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _, UpdateMany,
+    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _, QueryTrait,
 };
 use std::convert::Infallible;
 
@@ -26,17 +26,23 @@ impl<'a, Conn> SeaOrmChatConfigRepo<'a, Conn> {
 }
 
 impl<Conn: ConnectionTrait> SeaOrmChatConfigRepo<'_, Conn> {
-    async fn update_by_id(&self, tg_id: i64, update: UpdateMany<chat_configs::Entity>) -> Result<ChatConfig, ErrorKind<Infallible>> {
-        use chat_configs::Column::{TgId, UpdatedAt};
+    async fn update_by_id(&self, tg_id: i64, column: chat_configs::Column, expression: Expr) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{ActiveModel, Column::UpdatedAt, Entity};
 
-        let mut rows = update
-            .filter(TgId.eq(tg_id))
-            .col_expr(UpdatedAt, Expr::current_timestamp())
-            .exec_with_returning(self.conn)
-            .await?;
-        rows.pop()
-            .map(Into::into)
-            .ok_or_else(|| DbErr::RecordNotFound("Chat configuration not found".into()).into())
+        let model = ActiveModel {
+            tg_id: Set(tg_id),
+            ..Default::default()
+        };
+        let mut update = Entity::update(model).validate()?;
+        QueryTrait::query(&mut update)
+            .value(column, expression)
+            .value(UpdatedAt, Expr::current_timestamp());
+
+        let updated = update.exec(self.conn).await.map_err(|err| match err {
+            DbErr::RecordNotUpdated => DbErr::RecordNotFound("Chat configuration not found".into()),
+            err => err,
+        })?;
+        Ok(updated.into())
     }
 }
 
@@ -116,25 +122,23 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
     }
 
     async fn toggle_link_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
-        use chat_configs::{Column::LinkIsVisible, Entity};
+        use chat_configs::Column::LinkIsVisible;
 
-        let update = Entity::update_many().col_expr(LinkIsVisible, Expr::col(LinkIsVisible).not());
-        self.update_by_id(tg_id, update).await
+        self.update_by_id(tg_id, LinkIsVisible, Expr::col(LinkIsVisible).not()).await
     }
 
     async fn toggle_title_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
-        use chat_configs::{Column::MediaTitlesHidden, Entity};
+        use chat_configs::Column::MediaTitlesHidden;
 
         let hidden = Func::coalesce([Expr::col(MediaTitlesHidden), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)]);
-        let update = Entity::update_many().col_expr(MediaTitlesHidden, Expr::from(hidden).not());
-        self.update_by_id(tg_id, update).await
+        self.update_by_id(tg_id, MediaTitlesHidden, Expr::from(hidden).not()).await
     }
 
     async fn toggle_caption_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
-        use chat_configs::{Column::MediaCaptionsHidden, Entity};
+        use chat_configs::Column::MediaCaptionsHidden;
 
-        let update = Entity::update_many().col_expr(MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not());
-        self.update_by_id(tg_id, update).await
+        self.update_by_id(tg_id, MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not())
+            .await
     }
 
     async fn insert_exclude_domain_or_update(
