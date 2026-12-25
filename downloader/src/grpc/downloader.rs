@@ -344,7 +344,7 @@ impl DownloaderService {
                 media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
             }
         }
-        Playlist::try_from(items).ok()
+        gallery_dl::playlist_from_post(items).ok()
     }
 
     async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>, video_id: Option<&str>) -> Result<MediaInfoResponse, Status> {

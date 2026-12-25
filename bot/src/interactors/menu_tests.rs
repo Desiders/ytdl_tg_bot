@@ -4,10 +4,17 @@ use std::{
     time::Duration,
 };
 
+use froodi::Inject;
 use migration::{Migrator, MigratorTrait as _};
 use rust_i18n::t;
 use sea_orm::{ConnectOptions, Database};
-use telers::fsm::{MemoryStorage, StorageKey};
+use telers::{
+    event::EventReturn,
+    filters::CommandObject,
+    fsm::{MemoryStorage, StorageKey},
+    types::{Message, MessageText},
+    Extension,
+};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{runners::AsyncRunner as _, ContainerAsync, ImageExt as _},
@@ -15,7 +22,7 @@ use testcontainers_modules::{
 use tokio::time::{sleep, timeout};
 
 use super::{
-    config::MAX_EXCLUDE_DOMAINS,
+    config::{ChangeMediaVisibility, MAX_EXCLUDE_DOMAINS},
     menu::{
         AddMenuDomain, AddMenuDomainInput, Fsm, MenuTarget, OpenMenu, OpenMenuInput, RemoveMenuDomain, RemoveMenuDomainInput,
         SetMenuLanguage, SetMenuLanguageInput, SetMenuMediaVisibility, SetMenuMediaVisibilityInput,
@@ -25,7 +32,8 @@ use super::{
 };
 use crate::{
     database::{SeaOrmTxManager, TxManager, TxManagerFactories},
-    entities::{language::Language, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, MediaOptions},
+    entities::{language::Language, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, MediaOptions, OwnChatConfig},
+    handlers::config::change_media_visibility,
     locale::Locale,
     services::{
         chat, downloaded_media,
@@ -424,6 +432,24 @@ impl Fixture {
 
     fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
+    }
+
+    async fn send_visibility_command(&self, message: MessageText, config: &ChatConfig) {
+        let interactor = Arc::new(ChangeMediaVisibility::new(
+            self.formatter.clone(),
+            Arc::new(RecordingMessenger(self.events.clone(), self.menu_send_error.clone())),
+            Arc::new(chat::UpdateChatConfig::new(self.tx_manager.clone())),
+        ));
+        let command = CommandObject::extract(&message.text).unwrap();
+        let result = change_media_visibility(
+            Message::Text(message),
+            command,
+            Extension(OwnChatConfig(Some(config.clone()))),
+            Inject(interactor),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, EventReturn::Finish);
     }
 
     async fn add(&self, host: &str) {
@@ -856,36 +882,10 @@ async fn toggling_link_visibility_saves_it_and_redraws_the_settings() {
 }
 
 #[tokio::test]
-async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
-    use froodi::Inject;
-    use telers::{
-        event::EventReturn,
-        filters::CommandObject,
-        types::{ChatGroup, ChatPrivate, ChatSupergroup, Message, MessageText, User},
-        Extension,
-    };
-
-    use crate::{entities::OwnChatConfig, handlers::config::change_media_visibility, interactors::config::ChangeMediaVisibility};
+async fn visibility_commands_toggle_saved_personal_settings() {
+    use telers::types::{ChatPrivate, User};
 
     let fixture = Fixture::new(&[]).await;
-    let interactor = Arc::new(ChangeMediaVisibility::new(
-        fixture.formatter.clone(),
-        Arc::new(RecordingMessenger(fixture.events.clone(), fixture.menu_send_error.clone())),
-        Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone())),
-    ));
-    let send_command = async |message: MessageText, config: ChatConfig| {
-        let command = CommandObject::extract(&message.text).unwrap();
-        let result = change_media_visibility(
-            Message::Text(message),
-            command,
-            Extension(OwnChatConfig(Some(config))),
-            Inject(interactor.clone()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result, EventReturn::Finish);
-    };
-
     let user = User::new(CHAT_ID, false, "Synthetic user");
     let config = fixture.chat().await.config;
     for (command, reply, titles, captions, link) in [
@@ -926,11 +926,12 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
         ),
     ] {
         // The same snapshot models multiple commands received before a write becomes visible.
-        send_command(
-            MessageText::new(8, 1, ChatPrivate::new(CHAT_ID), command).from(user.clone()),
-            config.clone(),
-        )
-        .await;
+        fixture
+            .send_visibility_command(
+                MessageText::new(8, 1, ChatPrivate::new(CHAT_ID), command).from(user.clone()),
+                &config,
+            )
+            .await;
         let saved = fixture.chat().await.config;
         assert_eq!(
             (saved.media_titles_visible, saved.media_captions_hidden, saved.link_is_visible),
@@ -938,9 +939,18 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
         );
         assert_eq!(fixture.events.lock().unwrap().pop().unwrap(), format!("notice {CHAT_ID} {reply}"));
     }
+}
+
+#[tokio::test]
+async fn group_visibility_commands_confirm_in_the_originating_topic() {
+    use telers::types::{ChatGroup, ChatSupergroup, User};
 
     const GROUP_ID: i64 = -2;
     const TOPIC_ID: i64 = 6;
+
+    let fixture = Fixture::new(&[]).await;
+    let user = User::new(CHAT_ID, false, "Synthetic user");
+    let config = fixture.chat().await.config;
     let (_, group, _) = chat::SaveChat::new(fixture.tx_manager.clone())
         .execute(chat::SaveChatInput {
             chat: Chat::new(GROUP_ID, None, ChatType::Supergroup),
@@ -974,26 +984,27 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
         (
             "/change_link_visibility",
             Some(MessengerError::new("Synthetic transport failure")),
-            "Source links are now <b>visible</b> in captions.",
+            "Source links are now <b>hidden</b> in captions.",
             vec![],
         ),
     ] {
         *fixture.menu_send_error.lock().unwrap() = send_error;
-        send_command(group_command(command), config.clone()).await;
+        fixture.send_visibility_command(group_command(command), &config).await;
         let events = std::mem::take(&mut *fixture.events.lock().unwrap());
         assert_eq!(events[0], format!("thread {TOPIC_ID}"));
         assert_eq!(events[1], format!("ephemeral notice {GROUP_ID}:{CHAT_ID}:None {text}"));
         assert_eq!(events[2..], subsequent_events);
     }
 
-    send_command(
-        MessageText::new(0, 1, ChatGroup::new(GROUP_ID), "/change_title_visibility")
-            .from(user.clone())
-            .ephemeral_message_id(9)
-            .receiver_user(user.clone()),
-        config.clone(),
-    )
-    .await;
+    fixture
+        .send_visibility_command(
+            MessageText::new(0, 1, ChatGroup::new(GROUP_ID), "/change_title_visibility")
+                .from(user.clone())
+                .ephemeral_message_id(9)
+                .receiver_user(user.clone()),
+            &config,
+        )
+        .await;
     assert_eq!(
         std::mem::take(&mut *fixture.events.lock().unwrap()),
         [format!(
@@ -1001,16 +1012,17 @@ async fn visibility_commands_update_personal_settings_and_confirm_in_chats() {
         )],
     );
 
-    send_command(
-        group_command("/change_title_visibility").sender_chat(ChatGroup::new(GROUP_ID)),
-        config,
-    )
-    .await;
-    assert!(fixture.events().is_empty());
+    fixture
+        .send_visibility_command(
+            group_command("/change_title_visibility").sender_chat(ChatGroup::new(GROUP_ID)),
+            &config,
+        )
+        .await;
+    assert_eq!(fixture.events(), Vec::<String>::new());
     let personal = fixture.chat().await.config;
     assert!(personal.shows_media_titles());
     assert!(!personal.hides_media_captions());
-    assert!(personal.link_is_visible);
+    assert!(!personal.link_is_visible);
     let saved_group = fixture.chat_by_id(GROUP_ID).await.config;
     assert_eq!(saved_group.updated_at, group.updated_at);
 }

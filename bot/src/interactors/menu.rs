@@ -11,7 +11,7 @@ use tracing::{error, warn};
 
 use crate::{
     config::Config,
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
+    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate, MediaOptions},
     interactors::{config::MAX_EXCLUDE_DOMAINS, stats, Interactor},
     locale::Locale,
     services::{
@@ -208,8 +208,7 @@ where
             locale,
             is_group: input.target.chat_id() != input.chat_cfg.tg_id,
             link_is_visible: input.chat_cfg.link_is_visible,
-            media_captions_visible: !input.chat_cfg.hides_media_captions(),
-            media_titles_visible: input.chat_cfg.shows_media_titles(),
+            media_options: MediaOptions::default().with_caption_preferences(Some(input.chat_cfg)),
             domains,
             max_file_size_in_mb: self.cfg.yt_dlp.max_file_size / 1000 / 1000,
             src_url: &self.cfg.bot.src_url,
@@ -855,8 +854,7 @@ struct Page<'a> {
     locale: Locale,
     is_group: bool,
     link_is_visible: bool,
-    media_captions_visible: bool,
-    media_titles_visible: bool,
+    media_options: MediaOptions,
     domains: &'a [String],
     max_file_size_in_mb: u64,
     src_url: &'a str,
@@ -928,15 +926,15 @@ fn render(screen: Screen, page: &Page<'_>) -> View {
                     }),
                 },
                 Button {
-                    text: with_tick(&label("menu.btn_caption_visibility"), page.media_captions_visible),
+                    text: with_tick(&label("menu.btn_caption_visibility"), !page.media_options.hide_caption),
                     action: callback(&SetCaptionVisibility {
-                        visible: !page.media_captions_visible,
+                        visible: page.media_options.hide_caption,
                     }),
                 },
                 Button {
-                    text: with_tick(&label("menu.btn_title_visibility"), page.media_titles_visible),
+                    text: with_tick(&label("menu.btn_title_visibility"), page.media_options.shows_title()),
                     action: callback(&SetTitleVisibility {
-                        visible: !page.media_titles_visible,
+                        visible: !page.media_options.shows_title(),
                     }),
                 },
                 Button {
@@ -1082,8 +1080,7 @@ mod tests {
             locale: Locale::En,
             is_group: false,
             link_is_visible: true,
-            media_captions_visible: false,
-            media_titles_visible: true,
+            media_options: MediaOptions::default(),
             domains,
             max_file_size_in_mb: 50,
             src_url: "https://example.com/source",
@@ -1174,8 +1171,8 @@ mod tests {
         assert_eq!(view.keyboard.rows[2][0].text, "🏷️ Media titles [✅]");
         assert_eq!(callbacks(&view)[2], "set_title_visibility:0");
 
-        page.media_captions_visible = true;
-        page.media_titles_visible = false;
+        page.media_options.hide_caption = false;
+        page.media_options.media_titles_visible = Some(false);
         let view = render(Screen::Settings, &page);
         assert_eq!(view.keyboard.rows[1][0].text, "📝 Media captions [✅]");
         assert_eq!(callbacks(&view)[1], "set_caption_visibility:0");

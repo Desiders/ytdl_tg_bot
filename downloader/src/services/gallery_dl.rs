@@ -414,6 +414,14 @@ pub async fn get_fallback(
     Ok(slideshow_media(url, post, video_height).map(|media| vec![media]))
 }
 
+pub fn playlist_from_post(items: Vec<MediaWithFormat>) -> Result<Playlist, serde_json::Error> {
+    let mut playlist = Playlist::try_from(items)?;
+    for (media, _) in &mut playlist.inner {
+        media.description_is_post_text = media.description.is_some();
+    }
+    Ok(playlist)
+}
+
 fn single_post(url: &Url, events: Value) -> Option<GalleryDlPost> {
     let Value::Array(events) = events else { return None };
     let [post]: [_; 1] = posts_from_events(&events, url).ok()?.try_into().ok()?;
@@ -547,7 +555,6 @@ fn mixed_album(url: &Url, post: &GalleryDlPost) -> Option<Vec<MediaWithFormat>> 
             return None;
         };
         item.description = (!post.text.trim().is_empty()).then(|| post.text.clone());
-        item.description_is_post_text = item.description.is_some();
         items.push(item);
     }
     (photos > 0 && photos < count).then_some(items)
@@ -572,7 +579,6 @@ fn slideshow_media(url: &Url, post: GalleryDlPost, video_height: Option<i64>) ->
     media.description = (!post.text.trim().is_empty())
         .then_some(post.text)
         .or_else(|| metadata["desc"].as_str().filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned));
-    media.description_is_post_text = media.description.is_some();
     media.title = metadata["title"]
         .as_str()
         .or_else(|| metadata["audio_title"].as_str())
@@ -710,7 +716,7 @@ async fn get_playlist_entries(
 
     if allow_mixed_album && logged_error.is_none() {
         if let Some(items) = single_post(request_url, serde_json::from_slice(&stdout)?).and_then(|post| mixed_album(request_url, &post)) {
-            return Ok(Playlist::try_from(items)?);
+            return Ok(playlist_from_post(items)?);
         }
     }
     let entries = parse_gallery_dl_json(&stdout)?
@@ -880,9 +886,7 @@ mod tests {
         let extract = |events| super::single_post(&url, events).and_then(|post| super::mixed_album(&url, &post));
         let items = extract(json!([post, video, photo])).unwrap();
         assert!(items.iter().all(|item| item.title.as_deref() == Some("Native title")));
-        assert!(items
-            .iter()
-            .all(|item| item.description_is_post_text && item.description.as_deref() == Some("Caption")));
+        assert!(items.iter().all(|item| item.description.as_deref() == Some("Caption")));
         assert_eq!(items[0].id, "entry_album_1");
         assert!(items[0].direct_fetch);
         assert_eq!(items[1].format_id, proto::PHOTO_FORMAT_ID);
@@ -931,7 +935,6 @@ mod tests {
             assert_eq!(media.id, "post");
             assert_eq!(media.direct_url.unwrap().as_str(), track);
             assert_eq!(media.slideshow_images, [Url::parse(first).unwrap(), Url::parse(second).unwrap()]);
-            assert!(media.description_is_post_text);
             assert_eq!(media.description.as_deref(), Some("Caption"));
         }
     }

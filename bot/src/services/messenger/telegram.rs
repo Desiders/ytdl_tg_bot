@@ -1791,7 +1791,7 @@ mod rate_limit_tests {
         assert!(request.contains(r#""has_spoiler":true"#));
         assert!(request.contains("synthetic media") && request.contains("synthetic thumbnail"));
         assert_eq!(request.matches("attach://").count(), 2);
-        assert!(request.contains(r#"<blockquote expandable><b>Source &amp; title</b>\n<b>Description</b></blockquote>"#));
+        assert!(request.contains(r"<blockquote expandable><b>Source &amp; title</b>\n<b>Description</b></blockquote>"));
         assert!(!request.contains(url.as_str()));
     }
 

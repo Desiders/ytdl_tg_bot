@@ -183,8 +183,6 @@ pub struct MediaWithFormat {
     pub id: String,
     pub display_id: Option<String>,
     pub description: Option<String>,
-    #[serde(skip)]
-    pub description_is_post_text: bool,
     pub webpage_url: Url,
     #[serde(default)]
     pub direct_url: Option<Url>,
@@ -230,7 +228,6 @@ impl MediaWithFormat {
     pub fn direct(id: String, webpage_url: &Url, direct_url: Url, ext: &str) -> Self {
         Self {
             description: None,
-            description_is_post_text: false,
             id,
             display_id: None,
             webpage_url: webpage_url.clone(),
@@ -339,7 +336,6 @@ impl From<MediaWithFormat> for Media {
             id,
             display_id,
             description,
-            description_is_post_text,
             webpage_url,
             direct_url,
             title,
@@ -358,7 +354,7 @@ impl From<MediaWithFormat> for Media {
             id,
             display_id,
             description,
-            description_is_post_text,
+            description_is_post_text: false,
             webpage_url,
             direct_url,
             title,

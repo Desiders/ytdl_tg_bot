@@ -1,4 +1,4 @@
-use crate::{database::models::downloaded_media::Model, value_objects::MediaType};
+use crate::{database::models::downloaded_media::Model, entities::MediaDescription, value_objects::MediaType};
 
 use time::OffsetDateTime;
 
@@ -8,7 +8,7 @@ pub struct DownloadedMedia {
     pub id: String,
     pub display_id: Option<String>,
     pub title: Option<String>,
-    pub description: Option<super::MediaDescription>,
+    pub description: Option<MediaDescription>,
     pub media_format_id: Option<i64>,
     pub domain: Option<String>,
     pub media_type: MediaType,
@@ -86,7 +86,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             title,
-            description: description.map(|text| super::MediaDescription::from_source(text, description_is_post_text)),
+            description: description.map(|text| MediaDescription::from_source(text, description_is_post_text)),
             media_format_id,
             domain,
             media_type: media_type.into(),
