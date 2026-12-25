@@ -1,6 +1,6 @@
 use crate::{
     database::models::downloaded_media::Model,
-    entities::{display_media_title, MediaDescription},
+    entities::{display_media_title, title_matches_description, MediaDescription},
     value_objects::MediaType,
 };
 
@@ -99,6 +99,10 @@ impl From<Model> for DownloadedMedia {
             ..
         }: Model,
     ) -> Self {
+        let title_is_generated = title_is_generated
+            || description.as_deref().is_some_and(|text| {
+                MediaDescription::is_generated_text(text) && title.as_deref().is_some_and(|title| title_matches_description(title, text))
+            });
         Self {
             file_id,
             id,

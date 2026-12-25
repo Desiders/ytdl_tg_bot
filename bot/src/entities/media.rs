@@ -104,6 +104,8 @@ pub struct Media {
     pub scoped_cache_id: Option<String>,
     pub display_id: Option<String>,
     pub description: Option<MediaDescription>,
+    /// Generated source text kept for title comparisons.
+    pub generated_description: Option<String>,
     pub webpage_url: Url,
     pub direct_url: Option<Url>,
     pub title: Option<String>,
@@ -137,6 +139,15 @@ impl MediaDescription {
 impl Media {
     pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
 
+    pub fn with_source_description(mut self, description: Option<String>, is_post_text: bool) -> Self {
+        if description.as_deref().is_some_and(MediaDescription::is_generated_text) {
+            self.generated_description = description;
+        } else {
+            self.description = description.map(|text| MediaDescription { text, is_post_text });
+        }
+        self
+    }
+
     pub fn display_title(&self) -> Option<&str> {
         display_media_title(
             self.title.as_deref(),
@@ -149,7 +160,13 @@ impl Media {
         let Some(title) = self.title.as_deref().map(str::trim) else {
             return false;
         };
-        if is_title_placeholder(title, &self.id) {
+        if is_title_placeholder(title, &self.id)
+            || MediaDescription::is_generated_text(title)
+            || self
+                .generated_description
+                .as_deref()
+                .is_some_and(|description| title_matches_description(title, description))
+        {
             return true;
         }
         let Some(uploader) = self.uploader.as_deref().map(str::trim).filter(|uploader| !uploader.is_empty()) else {
@@ -159,7 +176,10 @@ impl Media {
             return true;
         }
         let (Some(description), Some(summary)) = (
-            self.description.as_ref().map(|description| description.text.as_str()),
+            self.description
+                .as_ref()
+                .map(|description| description.text.as_str())
+                .or(self.generated_description.as_deref()),
             title.strip_prefix(uploader).and_then(|title| title.strip_prefix(" - ")),
         ) else {
             return false;
@@ -245,9 +265,11 @@ impl Media {
 }
 
 pub fn display_media_title<'a>(title: Option<&'a str>, description: Option<&str>) -> Option<&'a str> {
-    title
-        .map(str::trim)
-        .filter(|title| !title.is_empty() && !description.is_some_and(|text| title_matches_description(title, text)))
+    title.map(str::trim).filter(|title| {
+        !title.is_empty()
+            && !MediaDescription::is_generated_text(title)
+            && !description.is_some_and(|text| title_matches_description(title, text))
+    })
 }
 
 fn is_title_placeholder(title: &str, source_id: &str) -> bool {
@@ -472,7 +494,8 @@ impl From<MediaWithFormat> for Media {
             id,
             scoped_cache_id: None,
             display_id,
-            description: description.and_then(|text| MediaDescription::from_source(text, false)),
+            description: None,
+            generated_description: None,
             webpage_url,
             direct_url: None,
             title,
@@ -483,6 +506,7 @@ impl From<MediaWithFormat> for Media {
             thumbnail,
             thumbnails,
         }
+        .with_source_description(description, false)
     }
 }
 

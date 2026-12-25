@@ -1,6 +1,6 @@
 use crate::{
     config::TimeoutsConfig,
-    entities::{title_matches_description, MediaByteStream, MediaDescription, MediaForUpload, MediaOptions},
+    entities::{display_media_title, MediaByteStream, MediaDescription, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{caption_title, media_link, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
@@ -1140,8 +1140,7 @@ fn caption_with_link(
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
         let is_post_text = description.is_some_and(|description| description.is_post_text);
         let source_text = description.map(|description| description.text.as_str());
-        let title = media_title
-            .filter(|title| !media_options.hide_title && !source_text.is_some_and(|text| title_matches_description(title, text)));
+        let title = display_media_title(media_title, source_text).filter(|_| !media_options.hide_title);
         let description = source_text
             .map(str::trim)
             .filter(|text| (is_post_text || !media_options.hide_caption) && !text.is_empty());

@@ -872,6 +872,7 @@ mod tests {
     fn entry(ext: &str) -> UncachedMedia {
         let media = Media {
             description: None,
+            generated_description: None,
             id: "0".into(),
             scoped_cache_id: None,
             display_id: None,

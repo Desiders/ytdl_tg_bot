@@ -1,5 +1,5 @@
 use crate::{
-    database::{interfaces::tx_manager::ActiveTxManager, TxManager},
+    database::TxManager,
     entities::{
         chat_config::MediaVisibilitySetting, Chat, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate,
     },
@@ -181,7 +181,16 @@ impl UpdateChatConfig {
             MediaVisibilitySetting::Titles => tx.chat_config_repo().toggle_title_visibility(tg_id).await,
             MediaVisibilitySetting::Captions => tx.chat_config_repo().toggle_caption_visibility(tg_id).await,
         };
-        finish_chat_config_update(tx, updated).await
+        let config = match updated {
+            Ok(config) => config,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
+        tx.commit().await?;
+        debug!("Chat config updated");
+        Ok(config)
     }
 }
 
@@ -193,22 +202,15 @@ impl Interactor<UpdateChatConfigInput> for &UpdateChatConfig {
     async fn execute(self, UpdateChatConfigInput { dto }: UpdateChatConfigInput) -> Result<Self::Output, Self::Err> {
         let tx = self.tx_manager.begin().await?;
         let updated = tx.chat_config_repo().update(dto).await;
-        finish_chat_config_update(tx, updated).await
+        let config = match updated {
+            Ok(config) => config,
+            Err(err) => {
+                let _ = tx.rollback().await;
+                return Err(err);
+            }
+        };
+        tx.commit().await?;
+        debug!("Chat config updated");
+        Ok(config)
     }
-}
-
-async fn finish_chat_config_update(
-    tx: Box<dyn ActiveTxManager>,
-    updated: Result<ChatConfig, ErrorKind<Infallible>>,
-) -> Result<ChatConfig, ErrorKind<Infallible>> {
-    let config = match updated {
-        Ok(config) => config,
-        Err(err) => {
-            let _ = tx.rollback().await;
-            return Err(err);
-        }
-    };
-    tx.commit().await?;
-    debug!("Chat config updated");
-    Ok(config)
 }

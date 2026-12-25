@@ -74,10 +74,10 @@ where
             audio_language: job.params.0.get("lang").map(String::as_str),
             link_label: link.as_deref(),
         };
-        let Some(response) = self.fetch_metadata(&metadata, None).await else {
+        let Some(mut response) = self.fetch_metadata(&metadata, None).await else {
             return Ok(false);
         };
-        let Some(text) = post_text(&response.posts, &metadata, false, None) else {
+        let Some(text) = post_text(&mut response.posts, &metadata, false, None) else {
             return Ok(false);
         };
         self.deliver_post_text(&input, url, &text).await?;
@@ -103,6 +103,13 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 add_album_photos(media, album, input.url);
             }
         }
+        if let Some(post) = response
+            .posts
+            .first()
+            .filter(|post| MediaDescription::is_generated_text(&post.text))
+        {
+            hide_titles_from_generated_description(media, &post.text);
+        }
         let title = if media_options.hide_title {
             None
         } else {
@@ -113,7 +120,7 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 post.text.clear();
             }
         }
-        post_text(&response.posts, &input, true, title)
+        post_text(&mut response.posts, &input, true, title)
     }
 
     async fn fetch_metadata(&self, input: &MetadataInput<'_>, video_id: Option<&str>) -> Option<MediaInfoResponse> {
@@ -131,14 +138,7 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         )
         .await
         {
-            Ok(Ok(mut response)) => {
-                for post in &mut response.posts {
-                    if MediaDescription::is_generated_text(&post.text) {
-                        post.text.clear();
-                    }
-                }
-                Some(response)
-            }
+            Ok(Ok(response)) => Some(response),
             Ok(Err(err)) => {
                 debug!(err = %self.error_formatter.format(&err), "Post metadata is unavailable");
                 None
@@ -248,6 +248,29 @@ fn has_description(media: &GetMediaByURLKind) -> bool {
     }
 }
 
+fn hide_titles_from_generated_description(media: &mut GetMediaByURLKind, description: &str) {
+    let matches_description = |title: &str| title_matches_description(title, description);
+    let hide_title = |title: &mut Option<String>| {
+        if title.as_deref().is_some_and(matches_description) {
+            *title = None;
+        }
+    };
+    match media {
+        SingleCached { title, .. } => hide_title(title),
+        Playlist { cached, uncached, .. } => {
+            for item in cached {
+                hide_title(&mut item.title);
+            }
+            for (item, _) in uncached {
+                if item.title.as_deref().is_some_and(matches_description) {
+                    item.generated_description = Some(description.to_owned());
+                }
+            }
+        }
+        GetMediaByURLKind::Empty => {}
+    }
+}
+
 fn first_media_title<'a>(media: &'a GetMediaByURLKind, post_body: Option<&str>) -> Option<&'a str> {
     let is_distinct = |title: &&str| !title.trim().is_empty() && !post_body.is_some_and(|body| title_matches_description(title, body));
     match media {
@@ -335,7 +358,10 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
     }
 }
 
-fn post_text(posts: &[PostEntry], input: &MetadataInput<'_>, has_media: bool, title: Option<&str>) -> Option<String> {
+fn post_text(posts: &mut [PostEntry], input: &MetadataInput<'_>, has_media: bool, title: Option<&str>) -> Option<String> {
+    for post in posts.iter_mut().filter(|post| MediaDescription::is_generated_text(&post.text)) {
+        post.text.clear();
+    }
     posts
         .iter()
         .any(|post| !post.text.trim().is_empty())
