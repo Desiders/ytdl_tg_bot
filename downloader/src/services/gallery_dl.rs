@@ -1105,6 +1105,20 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_post_caption_in_photo_metadata() {
+        use serde_json::json;
+
+        let url = Url::parse("https://www.tiktok.com/@synthetic/photo/post").unwrap();
+        let events = json!([
+            [2, {"id": "synthetic-post", "desc": "Synthetic photo caption"}],
+            [3, "https://cdn.example.test/photo.jpg", {}]
+        ]);
+        let entry = parse_gallery_dl_json(events.to_string().as_bytes()).unwrap().pop().unwrap();
+        let (media, _) = entry.to_raw_photo_info(&url).unwrap().into_playlist_entry().unwrap();
+        assert_eq!(media.description.as_deref(), Some("Synthetic photo caption"));
+    }
+
+    #[test]
     fn surfaces_extraction_error_event() {
         let input = br#"[
             [-1, {"error": "AbortExtraction", "message": "HTTP redirect to login page (https://www.instagram.com/accounts/login/)"}]

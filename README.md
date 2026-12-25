@@ -107,8 +107,10 @@ Titles are on by default. Media descriptions are off for new profiles. Existing 
 keep their saved caption preference. Change either preference under **Settings**. A title
 appears in an expandable quote on its own or above the visible text. Native post text
 stays visible with captions off, and automatic downloads can include post context with
-one expandable quote per post. Cached files retain their descriptions for users who
-show captions. Use `overwrite=true` to refresh a cached file without a title or description.
+one expandable quote per post. TikTok captions follow the caption preference. Cached files
+retain their descriptions for users who show captions. The quote omits title previews that
+yt-dlp generates from TikTok captions. Use `overwrite=true` to refresh a cached file without
+a title or description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item.
 

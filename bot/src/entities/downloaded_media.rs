@@ -1,4 +1,8 @@
-use crate::{database::models::downloaded_media::Model, entities::MediaDescription, value_objects::MediaType};
+use crate::{
+    database::models::downloaded_media::Model,
+    entities::{display_media_title, MediaDescription},
+    value_objects::MediaType,
+};
 
 use time::OffsetDateTime;
 
@@ -16,6 +20,16 @@ pub struct DownloadedMedia {
     pub audio_language: Option<String>,
     pub crop_start_time: Option<i32>,
     pub crop_end_time: Option<i32>,
+}
+
+impl DownloadedMedia {
+    pub fn display_title(&self) -> Option<&str> {
+        display_media_title(
+            self.title.as_deref(),
+            self.description.as_ref().map(MediaDescription::as_str),
+            self.domain.as_deref(),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -86,7 +100,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             title,
-            description: description.map(|text| MediaDescription::from_source(text, description_is_post_text)),
+            description: description.map(|text| MediaDescription::from_source(text, description_is_post_text, domain.as_deref())),
             media_format_id,
             domain,
             media_type: media_type.into(),

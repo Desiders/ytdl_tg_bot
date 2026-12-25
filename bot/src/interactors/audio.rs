@@ -328,7 +328,7 @@ where
                             audio,
                             media_id: &media.id,
                             caption: input.base_text,
-                            media_title: media.title.as_deref(),
+                            media_title: media.display_title(),
                             description: media.description.as_ref(),
                             webpage_url: &media.webpage_url,
                             link_label: target.link_label(input.link_is_visible, &link),
@@ -364,7 +364,7 @@ where
                         .execute(downloaded_media::AddMediaInput {
                             file_id: uploaded.remote_id.to_string(),
                             id: media.cache_id(media_format_id).to_owned(),
-                            display_id: media.display_id,
+                            display_id: media.display_id.clone(),
                             title: media.title.clone(),
                             description: media.description.clone(),
                             media_format_id,
@@ -384,7 +384,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Audio,
-                        title: media.title,
+                        title: media.display_title().map(ToOwned::to_owned),
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,
@@ -540,7 +540,7 @@ where
                             .map(|(index, media)| MediaInPlaylist {
                                 source_id: None,
                                 media_type: MediaType::Audio,
-                                title: media.title,
+                                title: media.display_title().map(ToOwned::to_owned),
                                 description: media.description,
                                 file_id: media.file_id,
                                 playlist_index: index.try_into().unwrap(),

@@ -232,7 +232,7 @@ where
                             target,
                             photo_url,
                             link_label: target.link_label(input.link_is_visible, &link),
-                            media_title: media.title.as_deref(),
+                            media_title: media.display_title(),
                             description: media.description.as_ref(),
                             webpage_url: &media.webpage_url,
                             media_options: input.media_options,
@@ -259,7 +259,7 @@ where
                     downloaded_playlist.push(MediaInPlaylist {
                         source_id: None,
                         media_type: MediaType::Photo,
-                        title: media.title,
+                        title: media.display_title().map(ToOwned::to_owned),
                         description: media.description,
                         file_id: uploaded.remote_id.into(),
                         playlist_index: media.playlist_index,

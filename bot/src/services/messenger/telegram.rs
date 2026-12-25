@@ -2,9 +2,7 @@ use crate::{
     config::TimeoutsConfig,
     entities::{MediaByteStream, MediaDescription, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
-    utils::{
-        caption_title, is_tiktok, media_link, media_quote_title, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS,
-    },
+    utils::{caption_title, media_link, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
@@ -792,13 +790,10 @@ impl MessengerPort for TelegramMessenger {
             .map(Some);
         }
         let (shared_title, shared_description) = if request.shared_caption {
-            let title = request.items.iter().find_map(|item| {
-                media_quote_title(
-                    item.title.as_deref(),
-                    item.description.as_ref().map(MediaDescription::as_str),
-                    item.webpage_url.as_ref(),
-                )
-            });
+            let title = request
+                .items
+                .iter()
+                .find_map(|item| item.title.as_deref().filter(|title| !title.trim().is_empty()));
             let description = request
                 .items
                 .iter()
@@ -1143,9 +1138,9 @@ fn caption_with_link(
     let caption = caption.filter(|_| !media_options.hide_caption);
     let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
-        let is_post_text = webpage_url.is_some_and(is_tiktok) || description.is_some_and(MediaDescription::is_post_text);
+        let is_post_text = description.is_some_and(MediaDescription::is_post_text);
         let source_text = description.map(MediaDescription::as_str);
-        let title = media_quote_title(media_title, source_text, webpage_url).filter(|_| !media_options.hide_title);
+        let title = media_title.filter(|_| !media_options.hide_title);
         let description = source_text
             .map(str::trim)
             .filter(|text| (is_post_text || !media_options.hide_caption) && !text.is_empty());
@@ -1834,42 +1829,26 @@ mod rate_limit_tests {
     }
 
     #[test]
-    fn tiktok_desc_renders_once_as_native_post_text() {
+    fn tiktok_descriptions_follow_caption_visibility() {
         let url = Url::parse("https://www.tiktok.com/@synthetic/video/5").unwrap();
-        let prefix = "😀".repeat(69);
-        let long = format!("{prefix} & text after the title cutoff");
-        let long_title = format!("{prefix}...");
-        for (text, title) in [("A short <post>", "A short <post>"), (&long, &long_title)] {
-            let description = MediaDescription::Description(text.into());
-            for hide_caption in [false, true] {
-                let caption = caption_with_link(
-                    MediaOptions {
-                        hide_caption,
-                        ..MediaOptions::default()
-                    },
-                    None,
-                    Some(title),
-                    Some(&description),
-                    None,
-                    Some(&url),
-                );
-                assert_eq!(caption, Some(html_expandable_blockquote(html_quote(text))));
-            }
+        let description = MediaDescription::Description("Synthetic & caption".into());
+        for hide_caption in [false, true] {
+            let caption = caption_with_link(
+                MediaOptions {
+                    hide_caption,
+                    ..MediaOptions::default()
+                },
+                None,
+                None,
+                Some(&description),
+                None,
+                Some(&url),
+            );
+            assert_eq!(
+                caption.as_deref(),
+                (!hide_caption).then_some("<blockquote expandable>Synthetic &amp; caption</blockquote>")
+            );
         }
-
-        let description = MediaDescription::PostText("Text <>&".into());
-        let caption = caption_with_link(
-            MediaOptions::default(),
-            None,
-            Some("Independent title"),
-            Some(&description),
-            None,
-            Some(&url),
-        );
-        assert_eq!(
-            caption.as_deref(),
-            Some("<blockquote expandable><b>Independent title</b>\nText &lt;&gt;&amp;</blockquote>")
-        );
     }
 
     #[test]

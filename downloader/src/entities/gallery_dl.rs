@@ -13,6 +13,7 @@ pub struct RawPhotoInfo {
     pub webpage_url: Url,
     pub direct_url: Url,
     pub title: Option<String>,
+    pub description: Option<String>,
     pub uploader: Option<String>,
     pub ext: String,
     pub width: Option<i64>,
@@ -31,7 +32,7 @@ impl RawPhotoInfo {
 impl From<RawPhotoInfo> for MediaWithFormat {
     fn from(raw_info: RawPhotoInfo) -> Self {
         MediaWithFormat {
-            description: None,
+            description: raw_info.description,
             id: raw_info.id,
             display_id: raw_info.display_id,
             webpage_url: raw_info.webpage_url,
@@ -179,6 +180,7 @@ impl GalleryDlEntry {
             webpage_url: self.extract_webpage_url().unwrap_or_else(|| request_url.clone()),
             direct_url,
             title: self.extract_title(),
+            description: self.extract_text(),
             uploader: self.extract_author(),
             ext,
             width,

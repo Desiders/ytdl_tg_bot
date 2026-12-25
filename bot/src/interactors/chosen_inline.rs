@@ -413,7 +413,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    media_title: media.title.as_deref(),
+                    media_title: media.display_title(),
                     description: media.description.as_ref(),
                 })
                 .await
@@ -719,7 +719,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    media_title: media.title.as_deref(),
+                    media_title: media.display_title(),
                     description: media.description.as_ref(),
                 })
                 .await
@@ -955,7 +955,7 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    media_title: media.title.as_deref(),
+                    media_title: media.display_title(),
                     description: media.description.as_ref(),
                 })
                 .await

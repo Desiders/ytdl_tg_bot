@@ -1631,6 +1631,48 @@ async fn apply_post_caption(
 }
 
 #[tokio::test]
+async fn tiktok_post_lookup_respects_caption_visibility() {
+    let response = MediaInfoResponse {
+        posts: vec![PostEntry {
+            text: "Synthetic TikTok caption".into(),
+            webpage_url: "https://www.tiktok.com/@synthetic/photo/5".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let fixture = Fixture::new(State {
+        post_replies: Mutex::new(VecDeque::from([Ok(response.clone()), Ok(response)])),
+        ..Default::default()
+    })
+    .await;
+    let display = post::Display::new(fixture.router.clone(), fixture.messenger.clone(), fixture.formatter.clone());
+    let mut job = DownloadJob::new(
+        MediaType::Photo,
+        Some(fixture.url.clone()),
+        Params::default(),
+        ChatConfig::new(1, false, "en".into()),
+        false,
+        JobTarget::Command { chat_id: 1, message_id: 9 },
+    );
+    for hide_caption in [true, false] {
+        job.media_options.hide_caption = hide_caption;
+        let edited = apply_post_caption(
+            &display,
+            &fixture.outcome,
+            &job,
+            EditTarget::ChatMessage { chat_id: 1, message_id: 1 },
+        )
+        .await;
+        assert_eq!(edited, !hide_caption);
+    }
+    let edits = fixture.state.edits.lock().unwrap();
+    assert_eq!(
+        edits.as_slice(),
+        ["<blockquote expandable><b>Source title</b>\nSynthetic TikTok caption</blockquote>"]
+    );
+}
+
+#[tokio::test]
 async fn post_text_enriches_delivered_media_without_repeating_downloads() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let short = "Synthetic <caption> & text";
@@ -1941,17 +1983,18 @@ async fn generic_manifest_ids_are_scoped_to_the_requested_page() {
 #[tokio::test]
 async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
     let text = "Synthetic source text <&>";
-    for is_post_text in [false, true] {
+    for (domain, is_post_text) in [("example.test", true), ("www.tiktok.com", false)] {
         let (_postgres, mut fixture) = Fixture::with_database().await;
         let source_id = "synthetic-captioned-source";
-        fixture.url = Url::parse(&format!("https://example.test/{source_id}")).unwrap();
+        fixture.url = Url::parse(&format!("https://{domain}/{source_id}")).unwrap();
         *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
             entries: vec![MediaEntry {
                 id: source_id.into(),
+                title: Some(text.into()),
                 webpage_url: fixture.url.to_string(),
                 playlist_index: 1,
                 description: Some(text.into()),
-                description_is_post_text: is_post_text,
+                description_is_post_text: true,
                 raw_info_json: serde_json::json!({"id": source_id}).to_string(),
                 formats: vec![MediaFormatEntry {
                     format_id: "stream".into(),
@@ -1996,6 +2039,7 @@ async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
         *fixture.state.video_info.lock().unwrap() = None;
         let cached = lookup(&fixture).await;
         let GetMediaByURLKind::SingleCached {
+            title,
             description: Some(description),
             ..
         } = &cached
@@ -2004,6 +2048,7 @@ async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
         };
         assert_eq!(description.as_str(), text);
         assert_eq!(description.is_post_text(), is_post_text);
+        assert_eq!(title.as_deref(), is_post_text.then_some(text));
 
         let second = ChatConfig {
             media_captions_hidden: false,

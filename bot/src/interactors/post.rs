@@ -11,7 +11,7 @@ use tracing::{debug, error, instrument};
 use url::Url;
 
 use crate::{
-    entities::{DownloadJob, JobTarget, MediaDescription, MediaInPlaylist, MediaOptions},
+    entities::{display_media_title, is_tiktok_domain, DownloadJob, JobTarget, MediaDescription, MediaInPlaylist, MediaOptions},
     handlers_utils::progress,
     interactors::{auto::is_slideshow, Interactor},
     services::{
@@ -19,7 +19,7 @@ use crate::{
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, TextFormat},
         node_router::{get_media_info, NodeRouter},
     },
-    utils::{caption_title, is_tiktok, media_quote_title, truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
+    utils::{caption_title, truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
@@ -93,8 +93,9 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         allow_album: bool,
         media_options: MediaOptions,
     ) -> Option<String> {
-        // Slideshow metadata and TikTok descriptions already supply the post body.
-        if (is_slideshow(media) || is_tiktok(input.url)) && has_description(media) {
+        let is_tiktok = input.url.domain().is_some_and(is_tiktok_domain);
+        // Slideshow and TikTok metadata can already carry the caption text.
+        if (is_slideshow(media) || is_tiktok) && has_description(media) {
             return None;
         }
         let video_id = if allow_album { single_video_id(media) } else { None };
@@ -104,10 +105,15 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 add_album_photos(media, album, input.url);
             }
         }
+        let post = response.posts.first();
+        let post_url = post.map(|post| source_url(post, input.url));
+        if media_options.hide_caption && (is_tiktok || post_url.as_ref().and_then(Url::domain).is_some_and(is_tiktok_domain)) {
+            return None;
+        }
         let title = if media_options.hide_title {
             None
         } else {
-            first_media_title(media, input.url, response.posts.first().map(|post| post.text.as_str()))
+            first_media_title(media, post_url.as_ref().unwrap_or(input.url), post.map(|post| post.text.as_str()))
         };
         post_text(&response.posts, &input, true, title)
     }
@@ -237,23 +243,24 @@ fn has_description(media: &GetMediaByURLKind) -> bool {
     }
 }
 
-fn first_media_title<'a>(media: &'a GetMediaByURLKind, url: &Url, post_body: Option<&str>) -> Option<&'a str> {
+fn first_media_title<'a>(media: &'a GetMediaByURLKind, source: &Url, post_body: Option<&str>) -> Option<&'a str> {
     match media {
-        SingleCached { title, description, .. } => media_quote_title(
+        SingleCached { title, description, .. } => display_media_title(
             title.as_deref(),
             description.as_ref().map(MediaDescription::as_str).or(post_body),
-            Some(url),
+            source.domain(),
         ),
         Playlist { cached, uncached, .. } => cached
             .iter()
             .filter_map(|item| {
                 let description = item.description.as_ref().map(MediaDescription::as_str).or(post_body);
-                let title = media_quote_title(item.title.as_deref(), description, item.webpage_url.as_ref().or(Some(url)))?;
+                let domain = item.webpage_url.as_ref().and_then(Url::domain).or(source.domain());
+                let title = display_media_title(item.title.as_deref(), description, domain)?;
                 Some((item.playlist_index, title))
             })
             .chain(uncached.iter().filter_map(|(item, _)| {
                 let description = item.description.as_ref().map(MediaDescription::as_str).or(post_body);
-                let title = media_quote_title(item.title.as_deref(), description, Some(&item.webpage_url))?;
+                let title = display_media_title(item.title.as_deref(), description, item.webpage_url.domain())?;
                 Some((item.playlist_index, title))
             }))
             .min_by_key(|(index, _)| *index)

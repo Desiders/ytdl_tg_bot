@@ -122,8 +122,9 @@ pub enum MediaDescription {
 }
 
 impl MediaDescription {
-    pub fn from_source(text: String, is_post_text: bool) -> Self {
-        if is_post_text {
+    pub fn from_source(text: String, is_post_text: bool, domain: Option<&str>) -> Self {
+        // TikTok post text accompanies the media as a caption.
+        if is_post_text && !domain.is_some_and(is_tiktok_domain) {
             Self::PostText(text)
         } else {
             Self::Description(text)
@@ -149,6 +150,14 @@ impl MediaDescription {
 
 impl Media {
     pub const SCOPED_CACHE_ID_PREFIX: &'static str = "source:";
+
+    pub fn display_title(&self) -> Option<&str> {
+        display_media_title(
+            self.title.as_deref(),
+            self.description.as_ref().map(MediaDescription::as_str),
+            self.webpage_url.domain(),
+        )
+    }
 
     pub fn cache_id(&self, media_format_id: Option<i64>) -> &str {
         if media_format_id.is_none() {
@@ -215,6 +224,26 @@ impl Media {
         }
         self.thumbnails.iter().map(|val| &val.url).find(|url| is_jpg_or_jpeg(url))
     }
+}
+
+pub fn is_tiktok_domain(domain: &str) -> bool {
+    domain == "tiktok.com" || domain.ends_with(".tiktok.com")
+}
+
+pub fn display_media_title<'a>(title: Option<&'a str>, description: Option<&str>, domain: Option<&str>) -> Option<&'a str> {
+    let title = title.filter(|title| !title.trim().is_empty())?;
+    if domain.is_some_and(is_tiktok_domain)
+        && description.is_some_and(|text| {
+            // yt-dlp takes the title from desc and truncates it to 69 characters plus "...".
+            title.trim() == text.trim()
+                || title
+                    .strip_suffix("...")
+                    .is_some_and(|prefix| prefix.chars().count() == 69 && text.starts_with(prefix) && text.chars().count() > 72)
+        })
+    {
+        return None;
+    }
+    Some(title)
 }
 
 impl fmt::Display for Media {
@@ -338,6 +367,7 @@ pub struct MediaInPlaylist {
     pub source_id: Option<String>,
     /// Telegram file ID, or an HTTP URL for a photo sent directly in a media group.
     pub file_id: String,
+    /// Title shown in the media caption.
     pub title: Option<String>,
     pub description: Option<MediaDescription>,
     pub playlist_index: i16,

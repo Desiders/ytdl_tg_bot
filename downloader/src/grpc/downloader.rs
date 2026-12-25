@@ -1428,6 +1428,7 @@ fn snapsave_playlist(
                 ext: photo_ext(&item.url),
                 direct_url: item.url,
                 title: None,
+                description: None,
                 uploader: None,
                 width: None,
                 height: None,

@@ -87,6 +87,7 @@ pub struct SkippedMedia {
 pub enum GetMediaByURLKind {
     SingleCached {
         file_id: String,
+        /// Title shown in the media caption.
         title: Option<String>,
         description: Option<MediaDescription>,
         source_id: String,
@@ -316,14 +317,16 @@ async fn get_media_by_url(
                 )
                 .await?
             {
+                media.title = title.or(media.title);
+                media.description = description.or(media.description);
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
                         source_id: None,
                         media_type,
                         file_id,
-                        title: title.or(media.title),
-                        description: description.or(media.description),
+                        title: media.display_title().map(ToOwned::to_owned),
+                        description: media.description,
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
                     }],
@@ -414,9 +417,10 @@ async fn get_media_by_url(
             .await?
         {
             info!("Got cached media");
+            let title = media.display_title().map(ToOwned::to_owned);
             return Ok(GetMediaByURLKind::SingleCached {
                 file_id: media.file_id,
-                title: media.title,
+                title,
                 description: media.description,
                 source_id: media.id,
             });
@@ -562,16 +566,17 @@ async fn get_media_by_url(
                 )
                 .await?
             {
+                media.title = title.or(media.title);
+                if !media.description.as_ref().is_some_and(MediaDescription::is_post_text) {
+                    media.description = description.or(media.description);
+                }
+                let title = media.display_title().map(ToOwned::to_owned);
                 cached.push(MediaInPlaylist {
                     source_id: Some(media.id),
                     media_type,
                     file_id,
-                    title: title.or(media.title),
-                    description: if media.description.as_ref().is_some_and(MediaDescription::is_post_text) {
-                        media.description
-                    } else {
-                        description.or(media.description)
-                    },
+                    title,
+                    description: media.description,
                     playlist_index: media.playlist_index,
                     webpage_url: Some(media.webpage_url.clone()),
                 });
@@ -703,14 +708,15 @@ fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Res
                     digest.update(entry.playlist_index.to_be_bytes());
                     format!("{}{:x}", Media::SCOPED_CACHE_ID_PREFIX, digest.finalize())
                 });
+            let webpage_url = Url::parse(&entry.webpage_url)?;
             let media = Media {
                 id: entry.id,
                 scoped_cache_id,
                 display_id: entry.display_id,
                 description: entry
                     .description
-                    .map(|text| MediaDescription::from_source(text, entry.description_is_post_text)),
-                webpage_url: Url::parse(&entry.webpage_url)?,
+                    .map(|text| MediaDescription::from_source(text, entry.description_is_post_text, webpage_url.domain())),
+                webpage_url,
                 direct_url,
                 title: entry.title,
                 language: entry.audio_language,
@@ -750,6 +756,47 @@ mod tests {
     use proto::downloader::{MediaEntry, MediaFormatEntry, MediaInfoResponse};
 
     use super::{playlist_from_response, Url};
+
+    #[test]
+    fn tiktok_caption_previews_are_excluded_from_display_titles() {
+        let url = Url::parse("https://www.tiktok.com/@synthetic/video/5").unwrap();
+        let prefix = "😀".repeat(69);
+        let caption = format!("{prefix} & text after the title cutoff");
+        let preview = format!("{prefix}...");
+        for (title, description, display_title) in [
+            ("Short caption", "Short caption", None),
+            (preview.as_str(), caption.as_str(), None),
+            ("Soundtrack title", caption.as_str(), Some("Soundtrack title")),
+        ] {
+            let response = MediaInfoResponse {
+                entries: vec![MediaEntry {
+                    id: "synthetic-video".into(),
+                    title: Some(title.into()),
+                    description: Some(description.into()),
+                    description_is_post_text: true,
+                    webpage_url: url.to_string(),
+                    playlist_index: 1,
+                    raw_info_json: serde_json::json!({ "title": title }).to_string(),
+                    formats: vec![MediaFormatEntry {
+                        format_id: "1".into(),
+                        raw_format_json: serde_json::json!({}).to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let playlist = playlist_from_response(response, &url).unwrap();
+            let (media, formats) = &playlist.inner[0];
+            assert_eq!(media.display_title(), display_title);
+            assert_eq!(media.title.as_deref(), Some(title));
+            let text = media.description.as_ref().unwrap();
+            assert_eq!(text.as_str(), description);
+            assert!(!text.is_post_text());
+            let raw: serde_json::Value = serde_json::from_str(&formats[0].1).unwrap();
+            assert_eq!(raw["title"], title);
+        }
+    }
 
     #[test]
     fn merges_shared_info_json_into_each_format() {
