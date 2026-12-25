@@ -107,7 +107,7 @@ where
             }
         };
 
-        if let Err(err) = self.send_result(&input, &text).await {
+        if let Err(err) = self.send_visibility_notice(&input, &text).await {
             error!(err = %self.error_formatter.format(&err), "Send error");
         }
         Ok(())
@@ -115,7 +115,7 @@ where
 }
 
 impl<Messenger: MessengerPort> ChangeMediaVisibility<Messenger> {
-    async fn send_result(&self, input: &ChangeMediaVisibilityInput<'_>, text: &str) -> Result<(), MessengerError> {
+    async fn send_visibility_notice(&self, input: &ChangeMediaVisibilityInput<'_>, text: &str) -> Result<(), MessengerError> {
         let chat_id = input.access.chat_id;
         let is_group = matches!(input.access.chat_type, ChatType::Group | ChatType::Supergroup);
         let ordinary_command_id = (input.access.ephemeral_message_id.is_none() && input.message_id > 0).then_some(input.message_id);

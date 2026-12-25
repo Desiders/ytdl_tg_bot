@@ -1491,7 +1491,10 @@ async fn quiet_playlists_also_finish_each_upload_before_next_download() {
 #[tokio::test]
 async fn post_album_is_prepared_before_the_video_is_sent() {
     use proto::downloader::PostAlbum;
+    use telers::utils::text::{html_bold, html_expandable_blockquote, html_quote};
 
+    let title = "Synthetic <title>";
+    let caption_text = "Synthetic caption";
     let captions_on = MediaOptions {
         hide_caption: false,
         ..MediaOptions::default()
@@ -1512,7 +1515,7 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
         let fixture = Fixture::new(State {
             post_replies: Mutex::new(VecDeque::from([Ok(MediaInfoResponse {
                 posts: vec![PostEntry {
-                    text: "Synthetic caption".into(),
+                    text: caption_text.into(),
                     ..Default::default()
                 }],
                 post_album: Some(PostAlbum {
@@ -1526,7 +1529,6 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
         })
         .await;
         let display = post::Display::new(fixture.router.clone(), fixture.messenger.clone(), fixture.formatter.clone());
-        let title = "Synthetic <title>";
         let mut media = if cached {
             GetMediaByURLKind::SingleCached {
                 file_id: "synthetic-cached-video".into(),
@@ -1576,12 +1578,13 @@ async fn post_album_is_prepared_before_the_video_is_sent() {
 
         if delay.is_zero() {
             assert_eq!(message.message_id, 42);
-            let expected = if media_options.hide_title {
-                Some("<blockquote expandable>Synthetic caption</blockquote>")
+            let text = html_quote(caption_text);
+            let body = if media_options.hide_title {
+                text
             } else {
-                Some("<blockquote expandable><b>Synthetic &lt;title&gt;</b>\nSynthetic caption</blockquote>")
+                format!("{}\n{text}", html_bold(html_quote(title)))
             };
-            assert_eq!(caption.as_deref(), expected);
+            assert_eq!(caption, Some(html_expandable_blockquote(body)));
             assert_eq!(
                 *fixture.state.post_albums.lock().unwrap(),
                 [vec![
