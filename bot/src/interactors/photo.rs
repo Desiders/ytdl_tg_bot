@@ -365,7 +365,7 @@ pub(super) async fn upload<Messenger: MessengerPort>(
             file_id: uploaded.remote_id.to_string(),
             id: media.cache_id(None).to_owned(),
             display_id: media.display_id.clone(),
-            title: media.title.clone(),
+            title: media.display_title().map(ToOwned::to_owned),
             description: media.description.clone(),
             media_format_id: None,
             domain: media.webpage_url.host_str().map(ToOwned::to_owned),

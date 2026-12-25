@@ -318,7 +318,7 @@ impl DownloaderService {
                 .clamp(2, ytdl::MAX_DEFAULT_VIDEO_HEIGHT);
             height - height % 2
         });
-        let mut items = match gallery_dl::get_fallback(
+        let (mut items, description_is_post_text) = match gallery_dl::get_fallback(
             url,
             &self.gallery_dl_cfg,
             remaining.as_secs(),
@@ -344,7 +344,7 @@ impl DownloaderService {
                 media.duration = Some(probed.duration.filter(|duration| duration.is_finite() && *duration > 0.0)?);
             }
         }
-        gallery_dl::playlist_from_post(items).ok()
+        gallery_dl::playlist_from_post(items, description_is_post_text).ok()
     }
 
     async fn get_post_info(&self, url: &Url, cookie_path: Option<&Path>, video_id: Option<&str>) -> Result<MediaInfoResponse, Status> {
@@ -375,6 +375,7 @@ impl DownloaderService {
             if post_index == 0 || !post.text.trim().is_empty() {
                 posts.push(PostEntry {
                     text: post.text,
+                    text_is_caption: post.text_is_caption,
                     author: post.author,
                     author_handle: post.author_handle,
                     webpage_url: post.webpage_url.to_string(),
@@ -1360,6 +1361,7 @@ fn map_snapsave_post(data: snapsave_parser::SnapSaveDownloaderData, webpage_url:
     Ok(MediaInfoResponse {
         posts: vec![PostEntry {
             text,
+            text_is_caption: false,
             author: None,
             author_handle: None,
             webpage_url: webpage_url.to_string(),
@@ -2106,12 +2108,12 @@ else:
         assert!(!calls.exists());
 
         let generic = json!([
-            [2, {"category":"synthetic", "post_id":"post", "caption":"Caption"}],
+            [2, {"category":"synthetic", "post_id":"post", "content":"Caption"}],
             [3, post[1][1], {"id":"first"}],
             [3, post[2][1], {"id":"second"}],
             [3, post[3][1], {"id":"music", "duration":9}]
         ]);
-        for (command, data) in [(audio_only.as_str(), &post), (unsupported, &generic)] {
+        for (command, data, is_post_text) in [(audio_only.as_str(), &post, false), (unsupported, &generic, true)] {
             let result = service(command, data)
                 .get_media_info_inner(request("video"))
                 .await
@@ -2123,7 +2125,7 @@ else:
             assert_eq!(entry.id, "post");
             assert_eq!(entry.duration, Some(9.0));
             assert_eq!(entry.description.as_deref(), Some("Caption"));
-            assert!(entry.description_is_post_text);
+            assert_eq!(entry.description_is_post_text, is_post_text);
             assert_eq!(entry.formats[0].ext, "mp4");
             let raw: Value = serde_json::from_str(&entry.raw_info_json).unwrap();
             assert_eq!(raw["slideshow_images"], json!([post[1][1], post[2][1]]));

@@ -1022,7 +1022,7 @@ async fn group_visibility_commands_confirm_in_the_originating_topic() {
     assert_eq!(fixture.events(), Vec::<String>::new());
     let personal = fixture.chat().await.config;
     assert!(!personal.hides_media_titles());
-    assert!(!personal.hides_media_captions());
+    assert!(!personal.media_captions_hidden);
     assert!(!personal.link_is_visible);
     let saved_group = fixture.chat_by_id(GROUP_ID).await.config;
     assert_eq!(saved_group.updated_at, group.updated_at);
@@ -1110,7 +1110,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
         callback_id: Some(CALLBACK_ID),
     };
     let mut personal = fixture.chat().await.config;
-    assert!(personal.hides_media_captions());
+    assert!(personal.media_captions_hidden);
     assert!(personal.media_titles_hidden.is_none());
     let update_chat_cfg = Arc::new(chat::UpdateChatConfig::new(fixture.tx_manager.clone()));
 
@@ -1163,7 +1163,7 @@ async fn group_menu_keeps_personal_settings_separate_from_chat_domains() {
     assert!(!media_options.hide_caption);
     let group_config = fixture.chat_by_id(GROUP_ID).await.config;
     assert!(group_config.media_titles_hidden.is_none());
-    assert!(group_config.hides_media_captions());
+    assert!(group_config.media_captions_hidden);
     let settings = fixture.events().pop().unwrap();
     assert!(settings.contains(t!("menu.group_settings", locale = "ru").as_ref()));
     assert!(settings.contains(OPEN_VIDEO_PREFERENCES));

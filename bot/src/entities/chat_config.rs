@@ -46,10 +46,6 @@ impl ChatConfig {
         Locale::from(self.language.as_str())
     }
 
-    pub const fn hides_media_captions(&self) -> bool {
-        self.media_captions_hidden
-    }
-
     pub fn hides_media_titles(&self) -> bool {
         self.media_titles_hidden.unwrap_or(DEFAULT_MEDIA_TITLES_HIDDEN)
     }

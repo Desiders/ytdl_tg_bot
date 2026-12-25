@@ -20,7 +20,7 @@ pub use domains::Domains;
 pub use download_job::{DownloadJob, JobTarget, MediaOptions};
 pub use downloaded_media::{DownloadedMedia, DownloadedMediaByDomainCount, DownloadedMediaCount, DownloadedMediaStats, MediaCountsByType};
 pub use media::{
-    display_media_title, is_tiktok_domain, AudioForUpload, Media, MediaByteStream, MediaDescription, MediaForUpload, MediaFormat,
+    display_media_title, title_matches_description, AudioForUpload, Media, MediaByteStream, MediaDescription, MediaForUpload, MediaFormat,
     MediaInPlaylist, Playlist, RawMediaWithFormat, ShortMedia,
 };
 pub use node_router::NodeStats;

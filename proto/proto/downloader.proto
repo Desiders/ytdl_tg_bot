@@ -83,6 +83,7 @@ message PostEntry {
   optional string author = 2;
   optional string author_handle = 3;
   string webpage_url = 4;
+  bool text_is_caption = 5;
 }
 
 message PostAlbum {

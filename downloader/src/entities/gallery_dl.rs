@@ -93,12 +93,14 @@ impl GalleryDlEntry {
             .map(ToOwned::to_owned)
     }
 
-    pub fn extract_text(&self) -> Option<String> {
+    pub fn extract_text(&self) -> Option<(String, bool)> {
         let metadata = self.metadata.as_ref()?;
         ["content", "description", "caption", "text", "desc"]
-            .iter()
-            .find_map(|key| metadata.get(*key).and_then(Value::as_str).filter(|value| !value.trim().is_empty()))
-            .map(ToOwned::to_owned)
+            .into_iter()
+            .find_map(|key| {
+                let text = metadata.get(key)?.as_str()?;
+                (!text.trim().is_empty()).then(|| (text.to_owned(), matches!(key, "caption" | "desc")))
+            })
             .or_else(|| {
                 let details = metadata.get("details")?;
                 let text = details.get("full_text")?.as_str()?;
@@ -112,7 +114,7 @@ impl GalleryDlEntry {
                     || text.to_owned(),
                     |range| text.chars().skip(range.start).take(range.len()).collect(),
                 );
-                (!text.trim().is_empty()).then_some(text)
+                (!text.trim().is_empty()).then_some((text, false))
             })
     }
 
@@ -180,7 +182,7 @@ impl GalleryDlEntry {
             webpage_url: self.extract_webpage_url().unwrap_or_else(|| request_url.clone()),
             direct_url,
             title: self.extract_title(),
-            description: self.extract_text(),
+            description: self.extract_text().map(|(text, _)| text),
             uploader: self.extract_author(),
             ext,
             width,

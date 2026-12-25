@@ -290,7 +290,7 @@ async fn get_media_by_url(
             description: selected
                 .description
                 .clone()
-                .and_then(|text| MediaDescription::from_source(text, false, selected.source_url.domain())),
+                .and_then(|text| MediaDescription::from_source(text, false)),
             webpage_url: selected.source_url.clone(),
             direct_url: None,
             title: selected.title.clone(),
@@ -570,7 +570,7 @@ async fn get_media_by_url(
                 .await?
             {
                 media.title = title.or(media.title);
-                if !media.description.as_ref().is_some_and(MediaDescription::is_post_text) {
+                if !media.description.as_ref().is_some_and(|description| description.is_post_text) {
                     media.description = description.or(media.description);
                 }
                 let title = media.display_title().map(ToOwned::to_owned);
@@ -655,7 +655,7 @@ async fn register_video_formats(
             audio_language: audio_language.language.clone().unwrap_or_default(),
             max_file_size: i64::try_from(max_file_size).unwrap_or(i64::MAX),
             title: media.title.clone(),
-            description: media.description.as_ref().map(|description| description.as_str().to_owned()),
+            description: media.description.as_ref().map(|description| description.text.clone()),
             uploader: media.uploader.clone(),
             formats: candidates,
         })
@@ -718,7 +718,7 @@ fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Res
                 display_id: entry.display_id,
                 description: entry
                     .description
-                    .and_then(|text| MediaDescription::from_source(text, entry.description_is_post_text, webpage_url.domain())),
+                    .and_then(|text| MediaDescription::from_source(text, entry.description_is_post_text)),
                 webpage_url,
                 direct_url,
                 title: entry.title,
@@ -759,25 +759,40 @@ mod tests {
     use proto::downloader::{MediaEntry, MediaFormatEntry, MediaInfoResponse};
 
     use super::{playlist_from_response, Url};
-    use crate::entities::MediaDescription;
 
     #[test]
-    fn tiktok_caption_previews_are_excluded_from_display_titles() {
-        let url = Url::parse("https://www.tiktok.com/@synthetic/video/5").unwrap();
+    fn skips_description_copies_and_placeholders_in_display_titles() {
+        let url = Url::parse("https://example.test/video/synthetic-video").unwrap();
         let prefix = "😀".repeat(69);
         let caption = format!("{prefix} & text after the title cutoff");
         let preview = format!("{prefix}...");
-        for (title, description, display_title) in [
-            ("Short caption", "Short caption", None),
-            (preview.as_str(), caption.as_str(), None),
-            ("Soundtrack title", caption.as_str(), Some("Soundtrack title")),
+        for (title, description, uploader, display_title) in [
+            ("Short caption", Some("Short\ncaption"), None, None),
+            (preview.as_str(), Some(caption.as_str()), None, None),
+            ("Caption preview…", Some("Caption preview with more text"), None, None),
+            ("Synthetic video #synthetic-video_album_1", None, None, None),
+            ("Synthetic photo #synthetic-video", None, None, None),
+            ("Video by Synthetic author", None, Some("Synthetic author"), None),
+            (
+                "Synthetic author - Caption text #1",
+                Some("Caption text https://example.test/link"),
+                Some("Synthetic author"),
+                None,
+            ),
+            (
+                "Synthetic author - Song",
+                Some("Song"),
+                Some("Synthetic author"),
+                Some("Synthetic author - Song"),
+            ),
+            ("Soundtrack title", Some(caption.as_str()), None, Some("Soundtrack title")),
         ] {
             let response = MediaInfoResponse {
                 entries: vec![MediaEntry {
-                    id: "synthetic-video".into(),
+                    id: "synthetic-video_album_1".into(),
                     title: Some(title.into()),
-                    description: Some(description.into()),
-                    description_is_post_text: true,
+                    description: description.map(ToOwned::to_owned),
+                    uploader: uploader.map(ToOwned::to_owned),
                     webpage_url: url.to_string(),
                     playlist_index: 1,
                     raw_info_json: serde_json::json!({ "title": title }).to_string(),
@@ -794,26 +809,19 @@ mod tests {
             let (media, formats) = &playlist.inner[0];
             assert_eq!(media.display_title(), display_title);
             assert_eq!(media.title.as_deref(), Some(title));
-            let text = media.description.as_ref().unwrap();
-            assert_eq!(text.as_str(), description);
-            assert!(!text.is_post_text());
+            assert_eq!(media.description.as_ref().map(|description| description.text.as_str()), description);
             let raw: serde_json::Value = serde_json::from_str(&formats[0].1).unwrap();
             assert_eq!(raw["title"], title);
         }
     }
 
     #[test]
-    fn only_filters_the_youtube_music_description_template() {
+    fn only_filters_the_complete_generated_description_template() {
         let generated = "Provided to YouTube by Synthetic Distributor\r\n\r\nSynthetic track\r\n\r\nAuto-generated by YouTube.\r\n";
         let quoted = "This is a quote from the attribution.\nAuto-generated by YouTube.";
         let partial = "Provided to YouTube by Synthetic Distributor\nAn author note";
-        for (domain, description, expected) in [
-            ("music.youtube.com", generated, None),
-            ("www.youtube.com", quoted, Some(quoted)),
-            ("www.youtube.com", partial, Some(partial)),
-            ("youtube.com.example.test", generated, Some(generated)),
-        ] {
-            let url = Url::parse(&format!("https://{domain}/watch?v=abcdefghijk")).unwrap();
+        let url = Url::parse("https://example.test/video/abcdefghijk").unwrap();
+        for (description, expected) in [(generated, None), (quoted, Some(quoted)), (partial, Some(partial))] {
             let response = MediaInfoResponse {
                 entries: vec![MediaEntry {
                     id: "abcdefghijk".into(),
@@ -834,7 +842,7 @@ mod tests {
             let playlist = playlist_from_response(response, &url).unwrap();
             let (media, formats) = &playlist.inner[0];
             assert_eq!(media.display_title(), Some("Synthetic track"));
-            assert_eq!(media.description.as_ref().map(MediaDescription::as_str), expected);
+            assert_eq!(media.description.as_ref().map(|description| description.text.as_str()), expected);
             let raw: serde_json::Value = serde_json::from_str(&formats[0].1).unwrap();
             assert_eq!(raw["description"], description);
         }

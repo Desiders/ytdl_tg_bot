@@ -8,7 +8,7 @@ use std::convert::Infallible;
 
 use crate::{
     database::{interfaces::downloaded_media::DownloadedMediaRepo, models::downloaded_media},
-    entities::{DownloadedMedia, MediaDescription},
+    entities::DownloadedMedia,
     errors::ErrorKind,
 };
 
@@ -48,8 +48,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id: Set(id),
             display_id: Set(display_id),
             title: Set(title),
-            description_is_post_text: Set(description.as_ref().is_some_and(MediaDescription::is_post_text)),
-            description: Set(description.map(MediaDescription::into_text)),
+            description_is_post_text: Set(description.as_ref().is_some_and(|description| description.is_post_text)),
+            description: Set(description.map(|description| description.text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
@@ -107,8 +107,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id: Set(id),
             display_id: Set(display_id),
             title: Set(title),
-            description_is_post_text: Set(description.as_ref().is_some_and(MediaDescription::is_post_text)),
-            description: Set(description.map(MediaDescription::into_text)),
+            description_is_post_text: Set(description.as_ref().is_some_and(|description| description.is_post_text)),
+            description: Set(description.map(|description| description.text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),

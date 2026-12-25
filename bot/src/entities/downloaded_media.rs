@@ -26,8 +26,8 @@ impl DownloadedMedia {
     pub fn display_title(&self) -> Option<&str> {
         display_media_title(
             self.title.as_deref(),
-            self.description.as_ref().map(MediaDescription::as_str),
-            self.domain.as_deref(),
+            self.description.as_ref().map(|description| description.text.as_str()),
+            &self.id,
         )
     }
 }
@@ -100,7 +100,7 @@ impl From<Model> for DownloadedMedia {
             id,
             display_id,
             title,
-            description: description.and_then(|text| MediaDescription::from_source(text, description_is_post_text, domain.as_deref())),
+            description: description.and_then(|text| MediaDescription::from_source(text, description_is_post_text)),
             media_format_id,
             domain,
             media_type: media_type.into(),

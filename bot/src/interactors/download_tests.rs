@@ -255,7 +255,7 @@ impl RecordingMessenger {
                 let mut event = format!("{kind} chat:{chat_id}:{message_id} id={remote_id} caption={caption:?}");
                 if let Some(description) = description {
                     event.push_str(" description=");
-                    event.push_str(description.as_str());
+                    event.push_str(&description.text);
                 }
                 self.0.media_edits.lock().unwrap().push(event);
                 self.0.event("final command edit");
@@ -1634,11 +1634,14 @@ async fn apply_post_caption(
 }
 
 #[tokio::test]
-async fn tiktok_post_lookup_respects_caption_visibility() {
+async fn post_lookup_respects_caption_visibility() {
+    use telers::utils::text::{html_bold, html_expandable_blockquote, html_quote};
+
+    let text = "Synthetic caption";
     let response = MediaInfoResponse {
         posts: vec![PostEntry {
-            text: "Synthetic TikTok caption".into(),
-            webpage_url: "https://www.tiktok.com/@synthetic/photo/5".into(),
+            text: text.into(),
+            text_is_caption: true,
             ..Default::default()
         }],
         ..Default::default()
@@ -1669,10 +1672,8 @@ async fn tiktok_post_lookup_respects_caption_visibility() {
         assert_eq!(edited, !hide_caption);
     }
     let edits = fixture.state.edits.lock().unwrap();
-    assert_eq!(
-        edits.as_slice(),
-        ["<blockquote expandable><b>Source title</b>\nSynthetic TikTok caption</blockquote>"]
-    );
+    let expected = html_expandable_blockquote(format!("{}\n{}", html_bold("Source title"), html_quote(text)));
+    assert_eq!(edits.as_slice(), [expected]);
 }
 
 #[tokio::test]
@@ -1756,6 +1757,7 @@ async fn post_text_enriches_delivered_media_without_repeating_downloads() {
             author: Some("Synthetic Context Author".into()),
             author_handle: Some("synthetic_context".into()),
             webpage_url: "https://example.test/context".into(),
+            ..Default::default()
         });
         let fixture = Fixture::new(State {
             post_replies: Mutex::new(VecDeque::from([
@@ -2023,18 +2025,18 @@ async fn generic_manifest_ids_are_scoped_to_the_requested_page() {
 #[tokio::test]
 async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
     let text = "Synthetic source text <&>";
-    for (domain, is_post_text) in [("example.test", true), ("www.tiktok.com", false)] {
+    for (is_post_text, title) in [(true, "Synthetic title"), (false, text)] {
         let (_postgres, mut fixture) = Fixture::with_database().await;
         let source_id = "synthetic-captioned-source";
-        fixture.url = Url::parse(&format!("https://{domain}/{source_id}")).unwrap();
+        fixture.url = Url::parse(&format!("https://example.test/{source_id}")).unwrap();
         *fixture.state.video_info.lock().unwrap() = Some(MediaInfoResponse {
             entries: vec![MediaEntry {
                 id: source_id.into(),
-                title: Some(text.into()),
+                title: Some(title.into()),
                 webpage_url: fixture.url.to_string(),
                 playlist_index: 1,
                 description: Some(text.into()),
-                description_is_post_text: true,
+                description_is_post_text: is_post_text,
                 raw_info_json: serde_json::json!({"id": source_id}).to_string(),
                 formats: vec![MediaFormatEntry {
                     format_id: "stream".into(),
@@ -2079,16 +2081,16 @@ async fn media_text_is_cached_for_requesters_with_different_caption_settings() {
         *fixture.state.video_info.lock().unwrap() = None;
         let cached = lookup(&fixture).await;
         let GetMediaByURLKind::SingleCached {
-            title,
+            title: cached_title,
             description: Some(description),
             ..
         } = &cached
         else {
             panic!("Expected source text from the cached video");
         };
-        assert_eq!(description.as_str(), text);
-        assert_eq!(description.is_post_text(), is_post_text);
-        assert_eq!(title.as_deref(), is_post_text.then_some(text));
+        assert_eq!(description.text, text);
+        assert_eq!(description.is_post_text, is_post_text);
+        assert_eq!(cached_title.as_deref(), is_post_text.then_some(title));
 
         let second = ChatConfig {
             media_captions_hidden: false,
@@ -2359,7 +2361,10 @@ async fn photo_upload_falls_back_only_after_a_confirmed_url_rejection() {
                 target,
                 photo_url: &url,
                 media_title: None,
-                description: Some(&MediaDescription::Description("Synthetic caption".into())),
+                description: Some(&MediaDescription {
+                    text: "Synthetic caption".into(),
+                    is_post_text: false,
+                }),
                 webpage_url: &fixture.url,
                 link_label: None,
             })

@@ -39,7 +39,7 @@ impl Default for MediaOptions {
 
 impl MediaOptions {
     pub fn with_caption_preferences(mut self, chat_cfg: Option<&ChatConfig>) -> Self {
-        self.hide_caption = chat_cfg.map_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN, ChatConfig::hides_media_captions);
+        self.hide_caption = chat_cfg.map_or(DEFAULT_MEDIA_CAPTIONS_HIDDEN, |cfg| cfg.media_captions_hidden);
         self.hide_title = chat_cfg.map_or(DEFAULT_MEDIA_TITLES_HIDDEN, ChatConfig::hides_media_titles);
         self
     }
@@ -151,7 +151,7 @@ mod tests {
         let saved: DownloadJob = serde_json::from_value(saved_preference).unwrap();
         assert!(!saved.media_options.hide_caption);
         assert!(!saved.media_options.hide_title);
-        assert!(!saved.chat_cfg.hides_media_captions());
+        assert!(!saved.chat_cfg.media_captions_hidden);
 
         payload["chat_cfg"].as_object_mut().unwrap().remove("media_captions_hidden");
         let decoded: DownloadJob = serde_json::from_value(payload).unwrap();
@@ -159,7 +159,7 @@ mod tests {
         assert!(decoded.selected_media.is_none());
         assert_eq!(decoded.media_options, MediaOptions::default());
         assert!(decoded.media_options.hide_caption);
-        assert!(!decoded.chat_cfg.hides_media_captions());
+        assert!(!decoded.chat_cfg.media_captions_hidden);
         assert!(!decoded.media_options.hide_title);
         assert_eq!(decoded.url, job.url);
         assert!(serde_json::to_value(decoded).unwrap().get("attempts").is_none());

@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use sea_orm::{
     sea_query::{Expr, ExprTrait as _, Func, OnConflict},
     ActiveValue::{NotSet, Set, Unchanged},
-    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _, UpdateMany,
 };
 use std::convert::Infallible;
 
@@ -11,10 +11,7 @@ use crate::{
         interfaces::chat_config::ChatConfigRepo,
         models::{chat_config_exclude_domains, chat_configs},
     },
-    entities::{
-        chat_config::{MediaVisibilitySetting, DEFAULT_MEDIA_TITLES_HIDDEN},
-        ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate,
-    },
+    entities::{chat_config::DEFAULT_MEDIA_TITLES_HIDDEN, ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate},
     errors::ErrorKind,
 };
 
@@ -25,6 +22,21 @@ pub struct SeaOrmChatConfigRepo<'a, Conn> {
 impl<'a, Conn> SeaOrmChatConfigRepo<'a, Conn> {
     pub const fn new(conn: &'a Conn) -> Self {
         Self { conn }
+    }
+}
+
+impl<Conn: ConnectionTrait> SeaOrmChatConfigRepo<'_, Conn> {
+    async fn update_by_id(&self, tg_id: i64, update: UpdateMany<chat_configs::Entity>) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::Column::{TgId, UpdatedAt};
+
+        let mut rows = update
+            .filter(TgId.eq(tg_id))
+            .col_expr(UpdatedAt, Expr::current_timestamp())
+            .exec_with_returning(self.conn)
+            .await?;
+        rows.pop()
+            .map(Into::into)
+            .ok_or_else(|| DbErr::RecordNotFound("Chat configuration not found".into()).into())
     }
 }
 
@@ -103,29 +115,26 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
         Entity::update(model).exec(self.conn).await.map(Into::into).map_err(Into::into)
     }
 
-    async fn toggle_media_visibility(&self, tg_id: i64, setting: MediaVisibilitySetting) -> Result<ChatConfig, ErrorKind<Infallible>> {
-        use chat_configs::{
-            Column::{LinkIsVisible, MediaCaptionsHidden, MediaTitlesHidden, TgId, UpdatedAt},
-            Entity,
-        };
+    async fn toggle_link_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{Column::LinkIsVisible, Entity};
 
-        let update = Entity::update_many();
-        let update = match setting {
-            MediaVisibilitySetting::Link => update.col_expr(LinkIsVisible, Expr::col(LinkIsVisible).not()),
-            MediaVisibilitySetting::Titles => {
-                let hidden = Func::coalesce([Expr::col(MediaTitlesHidden), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)]);
-                update.col_expr(MediaTitlesHidden, Expr::from(hidden).not())
-            }
-            MediaVisibilitySetting::Captions => update.col_expr(MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not()),
-        };
-        let mut rows = update
-            .filter(TgId.eq(tg_id))
-            .col_expr(UpdatedAt, Expr::current_timestamp())
-            .exec_with_returning(self.conn)
-            .await?;
-        rows.pop()
-            .map(Into::into)
-            .ok_or_else(|| DbErr::RecordNotFound("Chat configuration not found".into()).into())
+        let update = Entity::update_many().col_expr(LinkIsVisible, Expr::col(LinkIsVisible).not());
+        self.update_by_id(tg_id, update).await
+    }
+
+    async fn toggle_title_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{Column::MediaTitlesHidden, Entity};
+
+        let hidden = Func::coalesce([Expr::col(MediaTitlesHidden), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)]);
+        let update = Entity::update_many().col_expr(MediaTitlesHidden, Expr::from(hidden).not());
+        self.update_by_id(tg_id, update).await
+    }
+
+    async fn toggle_caption_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{Column::MediaCaptionsHidden, Entity};
+
+        let update = Entity::update_many().col_expr(MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not());
+        self.update_by_id(tg_id, update).await
     }
 
     async fn insert_exclude_domain_or_update(

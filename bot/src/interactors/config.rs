@@ -90,7 +90,7 @@ where
                 let visible = match input.setting {
                     MediaVisibilitySetting::Link => chat_cfg.link_is_visible,
                     MediaVisibilitySetting::Titles => !chat_cfg.hides_media_titles(),
-                    MediaVisibilitySetting::Captions => !chat_cfg.hides_media_captions(),
+                    MediaVisibilitySetting::Captions => !chat_cfg.media_captions_hidden,
                 };
                 let key = if visible { visible_key } else { hidden_key };
                 t!(key, locale = locale).into_owned()

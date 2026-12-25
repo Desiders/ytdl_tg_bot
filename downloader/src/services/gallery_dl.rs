@@ -47,6 +47,7 @@ pub enum GetInfoErrorKind {
 pub struct GalleryDlPost {
     pub id: Option<String>,
     pub text: String,
+    pub text_is_caption: bool,
     pub author: Option<String>,
     pub author_handle: Option<String>,
     pub webpage_url: Url,
@@ -110,6 +111,7 @@ pub async fn get_posts(
                 {
                     if let Some(raw) = raw_posts.iter().find(|raw| raw.id == post.id && !raw.text.trim().is_empty()) {
                         post.text.clone_from(&raw.text);
+                        post.text_is_caption = raw.text_is_caption;
                     }
                 }
             }
@@ -170,9 +172,11 @@ fn post_from_metadata(metadata: Option<Value>, request_url: &Url) -> GalleryDlPo
         file_url: request_url.clone(),
         metadata,
     };
+    let (text, text_is_caption) = entry.extract_text().unwrap_or_default();
     GalleryDlPost {
         id: entry.extract_post_id(),
-        text: entry.extract_text().unwrap_or_default(),
+        text,
+        text_is_caption,
         author: entry.extract_author_display_name(),
         author_handle: entry.extract_author_handle(),
         webpage_url: entry
@@ -194,7 +198,7 @@ fn backfill_post_from_file(post: &mut GalleryDlPost, entry: &GalleryDlEntry, dir
         post.id = entry.extract_post_id();
     }
     if post.text.trim().is_empty() {
-        post.text = entry.extract_text().unwrap_or_default();
+        (post.text, post.text_is_caption) = entry.extract_text().unwrap_or_default();
     }
     if post.author.is_none() {
         post.author = entry.extract_author_display_name();
@@ -383,7 +387,7 @@ pub async fn get_fallback(
     cookie_path: Option<&Path>,
     video_height: Option<i64>,
     allow_mixed_album: bool,
-) -> Result<Option<Vec<MediaWithFormat>>, GetInfoErrorKind> {
+) -> Result<Option<(Vec<MediaWithFormat>, bool)>, GetInfoErrorKind> {
     // Request a second post to distinguish a collection from a single post, including short links.
     // Instagram omits audio by default. "merged" requests a direct URL even when DASH is available.
     let mut options = vec![
@@ -406,18 +410,19 @@ pub async fn get_fallback(
     let Some(post) = single_post(url, serde_json::from_slice(&stdout)?) else {
         return Ok(None);
     };
+    let description_is_post_text = !post.text_is_caption && !post.text.trim().is_empty();
     if allow_mixed_album {
         if let Some(items) = mixed_album(url, &post) {
-            return Ok(Some(items));
+            return Ok(Some((items, description_is_post_text)));
         }
     }
-    Ok(slideshow_media(url, post, video_height).map(|media| vec![media]))
+    Ok(slideshow_media(url, post, video_height).map(|media| (vec![media], description_is_post_text)))
 }
 
-pub fn playlist_from_post(items: Vec<MediaWithFormat>) -> Result<Playlist, serde_json::Error> {
+pub fn playlist_from_post(items: Vec<MediaWithFormat>, description_is_post_text: bool) -> Result<Playlist, serde_json::Error> {
     let mut playlist = Playlist::try_from(items)?;
     for (media, _) in &mut playlist.inner {
-        media.description_is_post_text = media.description.is_some();
+        media.description_is_post_text = description_is_post_text && media.description.is_some();
     }
     Ok(playlist)
 }
@@ -715,8 +720,10 @@ async fn get_playlist_entries(
     };
 
     if allow_mixed_album && logged_error.is_none() {
-        if let Some(items) = single_post(request_url, serde_json::from_slice(&stdout)?).and_then(|post| mixed_album(request_url, &post)) {
-            return Ok(playlist_from_post(items)?);
+        if let Some((items, description_is_post_text)) = single_post(request_url, serde_json::from_slice(&stdout)?)
+            .and_then(|post| mixed_album(request_url, &post).map(|items| (items, !post.text_is_caption)))
+        {
+            return Ok(playlist_from_post(items, description_is_post_text)?);
         }
     }
     let entries = parse_gallery_dl_json(&stdout)?
@@ -1033,9 +1040,9 @@ mod tests {
         assert_eq!(posts[1].webpage_url, request_url);
         assert_eq!(posts[1].media.len(), 2);
         assert_eq!(posts[1].media[0].file_url.as_str(), "https://cdn.example.invalid/photo.jpg");
-        assert_eq!(posts[1].media[0].extract_text().as_deref(), Some("Mixed media"));
+        assert_eq!(posts[1].media[0].extract_text(), Some(("Mixed media".to_owned(), false)));
         assert_eq!(posts[1].media[1].file_url.as_str(), "https://cdn.example.invalid/video.mp4");
-        assert_eq!(posts[1].media[1].extract_text().as_deref(), Some("File metadata override"));
+        assert_eq!(posts[1].media[1].extract_text(), Some(("File metadata override".to_owned(), false)));
         assert_eq!(posts[2].text, "Quoted text only");
         assert_eq!(posts[2].webpage_url.as_str(), "https://example.invalid/post/quoted");
         assert_eq!(posts[2].author.as_deref(), Some("Quote Author"));

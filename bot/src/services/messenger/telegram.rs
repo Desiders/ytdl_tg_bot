@@ -1,6 +1,6 @@
 use crate::{
     config::TimeoutsConfig,
-    entities::{MediaByteStream, MediaDescription, MediaForUpload, MediaOptions},
+    entities::{title_matches_description, MediaByteStream, MediaDescription, MediaForUpload, MediaOptions},
     services::{messenger::MessengerPort, progress_throttle::ProgressThrottle},
     utils::{caption_title, media_link, sanitize_send_filename, truncate_text, ErrorFormatter, CAPTION_UNITS},
     value_objects::MediaType,
@@ -798,8 +798,8 @@ impl MessengerPort for TelegramMessenger {
                 .items
                 .iter()
                 .filter_map(|item| item.description.as_ref())
-                .filter(|description| !description.as_str().trim().is_empty())
-                .min_by_key(|description| !description.is_post_text());
+                .filter(|description| !description.text.trim().is_empty())
+                .min_by_key(|description| !description.is_post_text);
             (title, description)
         } else {
             (None, None)
@@ -1138,9 +1138,10 @@ fn caption_with_link(
     let caption = caption.filter(|_| !media_options.hide_caption);
     let separator = if caption.is_some() { "\n\n" } else { "\n" };
     let caption = caption.map(ToOwned::to_owned).or_else(|| {
-        let is_post_text = description.is_some_and(MediaDescription::is_post_text);
-        let source_text = description.map(MediaDescription::as_str);
-        let title = media_title.filter(|_| !media_options.hide_title);
+        let is_post_text = description.is_some_and(|description| description.is_post_text);
+        let source_text = description.map(|description| description.text.as_str());
+        let title = media_title
+            .filter(|title| !media_options.hide_title && !source_text.is_some_and(|text| title_matches_description(title, text)));
         let description = source_text
             .map(str::trim)
             .filter(|text| (is_post_text || !media_options.hide_caption) && !text.is_empty());
@@ -1443,9 +1444,12 @@ mod rate_limit_tests {
     use futures_util::stream;
     use serde_json::json;
     use std::{borrow::Cow, net::SocketAddr};
-    use telers::client::{
-        telegram::{APIServer, BareFilesPathWrapper},
-        Reqwest,
+    use telers::{
+        client::{
+            telegram::{APIServer, BareFilesPathWrapper},
+            Reqwest,
+        },
+        utils::text::html_bold,
     };
     use tempfile::TempDir;
     use tokio::{
@@ -1584,7 +1588,10 @@ mod rate_limit_tests {
             },
             webpage_url: Some(Url::parse("https://example.test/post").unwrap()),
             title: (media_type == MediaType::Video).then(|| "Synthetic <title>".into()),
-            description: (media_type == MediaType::Video).then(|| MediaDescription::PostText("Synthetic <caption>".into())),
+            description: (media_type == MediaType::Video).then(|| MediaDescription {
+                text: "Synthetic <caption>".into(),
+                is_post_text: true,
+            }),
         });
         let sent = messenger
             .send_media_group(SendMediaGroupRequest {
@@ -1650,7 +1657,10 @@ mod rate_limit_tests {
                     file_id: "synthetic-photo".into(),
                     webpage_url: None,
                     title: None,
-                    description: Some(MediaDescription::Description("  Synthetic <photo> & description  ".into())),
+                    description: Some(MediaDescription {
+                        text: "  Synthetic <photo> & description  ".into(),
+                        is_post_text: false,
+                    }),
                 }],
                 link_label: None,
                 caption: None,
@@ -1688,7 +1698,10 @@ mod rate_limit_tests {
                         file_id: "synthetic-first-photo".into(),
                         webpage_url: Some(url.clone()),
                         title: Some("<A>".into()),
-                        description: Some(MediaDescription::Description("😀".repeat(512))),
+                        description: Some(MediaDescription {
+                            text: "😀".repeat(512),
+                            is_post_text: false,
+                        }),
                     },
                     MediaInPlaylist {
                         source_id: None,
@@ -1697,7 +1710,10 @@ mod rate_limit_tests {
                         file_id: "synthetic-second-photo".into(),
                         webpage_url: None,
                         title: None,
-                        description: Some(MediaDescription::Description(" \n\t ".into())),
+                        description: Some(MediaDescription {
+                            text: " \n\t ".into(),
+                            is_post_text: false,
+                        }),
                     },
                 ],
                 link_label: Some("Ссылка"),
@@ -1772,7 +1788,10 @@ mod rate_limit_tests {
                 height: Some(360),
                 duration: Some(8),
                 media_title: Some("Source & title"),
-                description: Some(&MediaDescription::Description("**Description**".into())),
+                description: Some(&MediaDescription {
+                    text: "**Description**".into(),
+                    is_post_text: false,
+                }),
                 webpage_url: &url,
                 link_label: None,
             })
@@ -1813,7 +1832,10 @@ mod rate_limit_tests {
                     link_label: None,
                     caption: None,
                     media_title: Some("Cached & title"),
-                    description: Some(&MediaDescription::Description("Cached description".into())),
+                    description: Some(&MediaDescription {
+                        text: "Cached description".into(),
+                        is_post_text: false,
+                    }),
                 })
                 .await
                 .unwrap();
@@ -1829,9 +1851,11 @@ mod rate_limit_tests {
     }
 
     #[test]
-    fn tiktok_descriptions_follow_caption_visibility() {
-        let url = Url::parse("https://www.tiktok.com/@synthetic/video/5").unwrap();
-        let description = MediaDescription::Description("Synthetic & caption".into());
+    fn descriptions_follow_caption_visibility() {
+        let description = MediaDescription {
+            text: "Synthetic & caption".into(),
+            is_post_text: false,
+        };
         for hide_caption in [false, true] {
             let caption = caption_with_link(
                 MediaOptions {
@@ -1842,7 +1866,7 @@ mod rate_limit_tests {
                 None,
                 Some(&description),
                 None,
-                Some(&url),
+                None,
             );
             assert_eq!(
                 caption.as_deref(),
@@ -1869,7 +1893,10 @@ mod rate_limit_tests {
                 },
                 None,
                 Some(" A <title> "),
-                Some(&MediaDescription::Description("**Details**".into())),
+                Some(&MediaDescription {
+                    text: "**Details**".into(),
+                    is_post_text: false,
+                }),
                 Some("Link"),
                 Some(&url),
             );
@@ -1881,21 +1908,27 @@ mod rate_limit_tests {
             hide_caption: false,
             ..MediaOptions::default()
         };
-        assert_eq!(
-            caption_with_link(
-                captions_on,
+        for hide_caption in [false, true] {
+            let text = "Same text";
+            let quote = caption_with_link(
+                MediaOptions {
+                    hide_caption,
+                    ..captions_on
+                },
                 None,
-                Some("Same text"),
-                Some(&MediaDescription::Description("Same text".into())),
+                Some(text),
+                Some(&MediaDescription {
+                    text: text.into(),
+                    is_post_text: false,
+                }),
                 None,
-                None
-            )
-            .as_deref(),
-            Some("<blockquote expandable>Same text</blockquote>")
-        );
+                None,
+            );
+            assert_eq!(quote, (!hide_caption).then(|| html_expandable_blockquote(text)));
+        }
         assert_eq!(
-            caption_with_link(captions_on, None, Some("Only title"), None, None, None).as_deref(),
-            Some("<blockquote expandable><b>Only title</b></blockquote>")
+            caption_with_link(captions_on, None, Some("Only title"), None, None, None),
+            Some(html_expandable_blockquote(html_bold("Only title")))
         );
     }
 
@@ -1949,7 +1982,10 @@ mod rate_limit_tests {
                         link_label,
                         caption,
                         media_title: Some("Source & title"),
-                        description: Some(&MediaDescription::Description(description.into())),
+                        description: Some(&MediaDescription {
+                            text: description.into(),
+                            is_post_text: false,
+                        }),
                     };
                     let messenger = test_messenger(server.address, &fixture);
                     match kind {
