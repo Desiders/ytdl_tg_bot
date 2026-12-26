@@ -11,7 +11,7 @@ use tracing::{debug, error, instrument};
 use url::Url;
 
 use crate::{
-    entities::{DownloadJob, JobTarget, MediaInPlaylist},
+    entities::{title_matches_description, DownloadJob, JobTarget, MediaDescription, MediaInPlaylist, MediaOptions},
     handlers_utils::progress,
     interactors::{auto::is_slideshow, Interactor},
     services::{
@@ -19,7 +19,7 @@ use crate::{
         messenger::{EditCaptionRequest, EditTarget, EditTextRequest, MessengerPort, SendTextRequest, TextFormat},
         node_router::{get_media_info, NodeRouter},
     },
-    utils::{truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
+    utils::{caption_title, truncate_text, ErrorFormatter, BODY_UNITS, CAPTION_UNITS},
     value_objects::MediaType,
 };
 
@@ -74,10 +74,10 @@ where
             audio_language: job.params.0.get("lang").map(String::as_str),
             link_label: link.as_deref(),
         };
-        let Some(response) = self.fetch_metadata(&metadata, None).await else {
+        let Some(mut response) = self.fetch_metadata(&metadata, None).await else {
             return Ok(false);
         };
-        let Some(text) = post_text(&response.posts, &metadata, false) else {
+        let Some(text) = post_text(&mut response.posts, &metadata, false, None) else {
             return Ok(false);
         };
         self.deliver_post_text(&input, url, &text).await?;
@@ -91,32 +91,36 @@ impl<Messenger: MessengerPort> Display<Messenger> {
         input: MetadataInput<'_>,
         media: &mut GetMediaByURLKind,
         allow_album: bool,
-        hide_caption: bool,
+        media_options: MediaOptions,
     ) -> Option<String> {
-        // These media already carry the post caption.
-        if is_slideshow(media)
-            || input
-                .url
-                .domain()
-                .is_some_and(|host| host == "tiktok.com" || host.ends_with(".tiktok.com"))
-        {
+        if is_slideshow(media) && has_description(media) {
             return None;
         }
         let video_id = if allow_album { single_video_id(media) } else { None };
-        if hide_caption && video_id.is_none() {
-            return None;
-        }
-        let response = self.fetch_metadata(&input, video_id).await?;
+        let mut response = self.fetch_metadata(&input, video_id).await?;
         if video_id.is_some() {
             if let Some(album) = response.post_album {
                 add_album_photos(media, album, input.url);
             }
         }
-        if hide_caption {
+        if let Some(post) = response
+            .posts
+            .first()
+            .filter(|post| MediaDescription::is_generated_text(&post.text))
+        {
+            hide_titles_from_generated_description(media, &post.text);
+        }
+        let title = if media_options.hide_title {
             None
         } else {
-            post_text(&response.posts, &input, true)
+            first_media_title(media, response.posts.first().map(|post| post.text.as_str()))
+        };
+        if media_options.hide_caption {
+            for post in response.posts.iter_mut().filter(|post| post.text_is_caption) {
+                post.text.clear();
+            }
         }
+        post_text(&mut response.posts, &input, true, title)
     }
 
     async fn fetch_metadata(&self, input: &MetadataInput<'_>, video_id: Option<&str>) -> Option<MediaInfoResponse> {
@@ -172,6 +176,7 @@ impl<Messenger: MessengerPort> Display<Messenger> {
                 .send_text(SendTextRequest {
                     outcome,
                     chat_id: *chat_id,
+                    message_thread_id: None,
                     reply_to_message_id: Some(*message_id),
                     text,
                     ephemeral: None,
@@ -231,6 +236,61 @@ fn single_video_id(media: &GetMediaByURLKind) -> Option<&str> {
     }
 }
 
+fn has_description(media: &GetMediaByURLKind) -> bool {
+    let has_text = |description: Option<&MediaDescription>| description.and_then(MediaDescription::display_text).is_some();
+    match media {
+        SingleCached { description, .. } => has_text(description.as_ref()),
+        Playlist { cached, uncached, .. } => {
+            cached.iter().any(|item| has_text(item.description.as_ref()))
+                || uncached.iter().any(|(item, _)| has_text(item.description.as_ref()))
+        }
+        GetMediaByURLKind::Empty => false,
+    }
+}
+
+fn hide_titles_from_generated_description(media: &mut GetMediaByURLKind, description: &str) {
+    let matches_description = |title: &str| title_matches_description(title, description);
+    let hide_title = |title: &mut Option<String>| {
+        if title.as_deref().is_some_and(matches_description) {
+            *title = None;
+        }
+    };
+    match media {
+        SingleCached { title, .. } => hide_title(title),
+        Playlist { cached, uncached, .. } => {
+            for item in cached {
+                hide_title(&mut item.title);
+            }
+            for (item, _) in uncached {
+                if item.title.as_deref().is_some_and(matches_description) {
+                    item.title_is_generated = true;
+                }
+            }
+        }
+        GetMediaByURLKind::Empty => {}
+    }
+}
+
+fn first_media_title<'a>(media: &'a GetMediaByURLKind, post_body: Option<&str>) -> Option<&'a str> {
+    let is_distinct = |title: &&str| !title.trim().is_empty() && !post_body.is_some_and(|body| title_matches_description(title, body));
+    match media {
+        SingleCached { title, .. } => title.as_deref().filter(is_distinct),
+        Playlist { cached, uncached, .. } => cached
+            .iter()
+            .filter_map(|item| {
+                let title = item.title.as_deref().filter(is_distinct)?;
+                Some((item.playlist_index, title))
+            })
+            .chain(uncached.iter().filter_map(|(item, _)| {
+                let title = item.display_title().filter(is_distinct)?;
+                Some((item.playlist_index, title))
+            }))
+            .min_by_key(|(index, _)| *index)
+            .map(|(_, title)| title),
+        GetMediaByURLKind::Empty => None,
+    }
+}
+
 fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) {
     let count = album.photo_urls.len() + 1;
     let Ok(video) = usize::try_from(album.video_index) else { return };
@@ -250,6 +310,7 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
                 media_type: MediaType::Photo,
                 source_id: None,
                 file_id: photo,
+                title: None,
                 description: None,
                 playlist_index: i16::try_from(position).ok()?,
                 webpage_url: Some(url.clone()),
@@ -262,14 +323,15 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
     match media {
         SingleCached {
             file_id,
+            title,
             description,
             source_id,
         } => {
-            photos[0].description.clone_from(description);
             photos.push(MediaInPlaylist {
                 media_type: MediaType::Video,
                 source_id: Some(std::mem::take(source_id)),
                 file_id: std::mem::take(file_id),
+                title: title.take(),
                 description: description.take(),
                 playlist_index: video_position,
                 webpage_url: Some(url.clone()),
@@ -281,29 +343,29 @@ fn add_album_photos(media: &mut GetMediaByURLKind, album: PostAlbum, url: &Url) 
             };
         }
         Playlist { cached, uncached, skipped } if skipped.is_empty() => {
-            let description = match (cached.as_mut_slice(), uncached.as_mut_slice()) {
+            match (cached.as_mut_slice(), uncached.as_mut_slice()) {
                 ([video], []) if video.media_type == MediaType::Video => {
                     video.playlist_index = video_position;
-                    &video.description
                 }
                 ([], [(video, formats)]) if video.photo_url(formats).is_none() => {
                     video.playlist_index = video_position;
-                    &video.description
                 }
                 _ => return,
-            };
-            photos[0].description.clone_from(description);
+            }
             cached.extend(photos);
         }
         _ => {}
     }
 }
 
-fn post_text(posts: &[PostEntry], input: &MetadataInput<'_>, has_media: bool) -> Option<String> {
+fn post_text(posts: &mut [PostEntry], input: &MetadataInput<'_>, has_media: bool, title: Option<&str>) -> Option<String> {
+    for post in posts.iter_mut().filter(|post| MediaDescription::is_generated_text(&post.text)) {
+        post.text.clear();
+    }
     posts
         .iter()
         .any(|post| !post.text.trim().is_empty())
-        .then(|| render(posts, input.url, has_media, input.link_label))
+        .then(|| render(posts, input.url, has_media, input.link_label, title))
 }
 
 fn author_label(post: &PostEntry) -> String {
@@ -325,7 +387,7 @@ fn source_url(post: &PostEntry, fallback: &Url) -> Url {
         .unwrap_or_else(|| fallback.clone())
 }
 
-fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&str>) -> String {
+fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&str>, title: Option<&str>) -> String {
     let limit = if has_media { CAPTION_UNITS } else { BODY_UNITS };
     let footer = if let Some(link) = link {
         html_text_link(link, html_quote(source_url(&posts[0], fallback).as_str()))
@@ -339,7 +401,7 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&st
     } else {
         String::new()
     };
-    let (main, units) = render_entry(&posts[0], &main_author, body_limit, None).unwrap_or_default();
+    let (main, units) = render_entry(&posts[0], &main_author, body_limit, None, title).unwrap_or_default();
     let mut remaining = body_limit - units;
     let mut parts = Vec::new();
     for post in context {
@@ -348,7 +410,7 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&st
             .map(|link| (link, source_url(post, fallback)))
             .filter(|(_, url)| url != fallback);
         let author = author_label(post);
-        let Some((html, units)) = render_entry(post, &author, remaining.saturating_sub(separator), url) else {
+        let Some((html, units)) = render_entry(post, &author, remaining.saturating_sub(separator), url, None) else {
             break;
         };
         remaining -= units + separator;
@@ -367,11 +429,9 @@ fn render(posts: &[PostEntry], fallback: &Url, has_media: bool, link: Option<&st
     text
 }
 
-fn render_entry(post: &PostEntry, label: &str, limit: usize, link: Option<(&str, Url)>) -> Option<(String, usize)> {
+fn render_entry(post: &PostEntry, label: &str, limit: usize, link: Option<(&str, Url)>, title: Option<&str>) -> Option<(String, usize)> {
     let text = post.text.trim_end();
-    if text.is_empty() {
-        return None;
-    }
+    let text = (!text.is_empty()).then_some(text);
     let header = if label.is_empty() {
         String::new()
     } else {
@@ -387,9 +447,13 @@ fn render_entry(post: &PostEntry, label: &str, limit: usize, link: Option<(&str,
     if overhead >= limit {
         return None;
     }
-    let text = truncate_text(text, limit - overhead);
-    let units = text.encode_utf16().count() + overhead;
-    let html = html_expandable_blockquote(format!("{header}{}{footer}", html_quote(&text)));
+    let (title, title_units) = caption_title(title, text, limit - overhead);
+    if title.is_empty() && text.is_none() {
+        return None;
+    }
+    let text = text.map_or_else(String::new, |text| truncate_text(text, limit - overhead - title_units));
+    let units = text.encode_utf16().count() + overhead + title_units;
+    let html = html_expandable_blockquote(format!("{header}{title}{}{footer}", html_quote(&text)));
     Some((html, units))
 }
 
@@ -424,13 +488,13 @@ mod tests {
         let main = "<blockquote expandable><b>@main_handle</b>\nMain reply</blockquote>";
         for has_media in [true, false] {
             assert_eq!(
-                render(&posts, &url, has_media, Some("Link")),
+                render(&posts, &url, has_media, Some("Link"), None),
                 format!(
                     "{first}\n<a href=\"https://example.test/chain/first\">Link</a></blockquote>\n\n{second}\n\n{main}\n<a href=\"{url}\">Link</a>"
                 )
             );
             assert_eq!(
-                render(&posts, &url, has_media, None),
+                render(&posts, &url, has_media, None, None),
                 format!("{first}</blockquote>\n\n{second}\n\n{main}")
             );
         }
@@ -446,7 +510,7 @@ mod tests {
         };
         let link = "<a href=\"https://source.example.invalid/post?one=1&amp;two=2\">Link</a>";
         let footer = format!("\n{link}");
-        let text = render(std::slice::from_ref(&main), &url, true, Some("Link"));
+        let text = render(std::slice::from_ref(&main), &url, true, Some("Link"), None);
         let short = "<blockquote expandable>Hello &lt;world&gt; &amp; friends</blockquote>";
         assert_eq!(text, format!("{short}{footer}"));
         let short_with_author = "<blockquote expandable><b>Author</b>\nHello &lt;world&gt; &amp; friends</blockquote>";
@@ -456,19 +520,20 @@ mod tests {
             author: Some("Quoted".into()),
             author_handle: Some("quoted_handle".into()),
             webpage_url: "https://source.example.invalid/context?one=1&two=2".into(),
+            ..Default::default()
         };
-        let text = render(&[main.clone(), quote.clone()], &url, true, Some("Link"));
+        let text = render(&[main.clone(), quote.clone()], &url, true, Some("Link"), None);
         assert!(text.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
         assert!(text.contains("…\n<a href=\"https://source.example.invalid/context?one=1&amp;two=2\">Link</a></blockquote>"));
         assert!(text.ends_with(&format!("{short_with_author}{footer}")));
-        let hidden = render(&[main.clone(), quote], &url, true, None);
+        let hidden = render(&[main.clone(), quote], &url, true, None, None);
         assert!(!hidden.contains("<a "));
         assert!(hidden.starts_with("<blockquote expandable><b>Quoted (@quoted_handle)</b>"));
         assert!(hidden.ends_with(short_with_author));
 
         let mut long = main;
         long.text = "😀<&>".repeat(2_000);
-        let text = render(std::slice::from_ref(&long), &url, true, Some("Link"));
+        let text = render(std::slice::from_ref(&long), &url, true, Some("Link"), None);
         assert_eq!(
             text,
             format!(
@@ -477,21 +542,21 @@ mod tests {
             )
         );
         long.text = "😀".repeat(3_000);
-        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"), None);
         assert_eq!(
             text,
             format!("{}{footer}", html_expandable_blockquote(format!("{}…", "😀".repeat(2_045))))
         );
 
         long.text = "Long text ".repeat(150);
-        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"), None);
         assert_eq!(text, format!("{}{footer}", html_expandable_blockquote(long.text.trim_end())));
 
         long.author = None;
-        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"));
+        let text = render(std::slice::from_ref(&long), &url, false, Some("Link"), None);
         assert_eq!(text, format!("{}\n{link}", html_expandable_blockquote(long.text.trim_end())));
         assert_eq!(
-            render(std::slice::from_ref(&long), &url, false, None),
+            render(std::slice::from_ref(&long), &url, false, None, None),
             html_expandable_blockquote(long.text.trim_end())
         );
     }

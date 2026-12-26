@@ -1,4 +1,8 @@
-use crate::{database::models::downloaded_media::Model, value_objects::MediaType};
+use crate::{
+    database::models::downloaded_media::Model,
+    entities::{display_media_title, MediaDescription},
+    value_objects::MediaType,
+};
 
 use time::OffsetDateTime;
 
@@ -7,7 +11,9 @@ pub struct DownloadedMedia {
     pub file_id: String,
     pub id: String,
     pub display_id: Option<String>,
-    pub description: Option<String>,
+    pub title: Option<String>,
+    pub title_is_generated: bool,
+    pub description: Option<MediaDescription>,
     pub media_format_id: Option<i64>,
     pub domain: Option<String>,
     pub media_type: MediaType,
@@ -15,6 +21,18 @@ pub struct DownloadedMedia {
     pub audio_language: Option<String>,
     pub crop_start_time: Option<i32>,
     pub crop_end_time: Option<i32>,
+}
+
+impl DownloadedMedia {
+    pub fn display_title(&self) -> Option<&str> {
+        if self.title_is_generated {
+            return None;
+        }
+        display_media_title(
+            self.title.as_deref(),
+            self.description.as_ref().map(|description| description.text.as_str()),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -67,7 +85,10 @@ impl From<Model> for DownloadedMedia {
             file_id,
             id,
             display_id,
+            title,
+            title_is_generated,
             description,
+            description_is_post_text,
             media_format_id,
             domain,
             media_type,
@@ -82,7 +103,12 @@ impl From<Model> for DownloadedMedia {
             file_id,
             id,
             display_id,
-            description,
+            title,
+            title_is_generated,
+            description: description.map(|text| MediaDescription {
+                text,
+                is_post_text: description_is_post_text,
+            }),
             media_format_id,
             domain,
             media_type: media_type.into(),

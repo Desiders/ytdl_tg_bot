@@ -212,7 +212,7 @@ where
         };
 
         let params = Params::default();
-        let media_options = MediaOptions::default().with_caption_preference(input.own_chat_cfg);
+        let media_options = MediaOptions::default().with_caption_preferences(input.own_chat_cfg);
         if let Err(err) = self
             .enqueue_download
             .execute(EnqueueCommandInput {

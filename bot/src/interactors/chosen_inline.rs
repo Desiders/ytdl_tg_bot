@@ -245,7 +245,12 @@ where
         }
     };
     match result {
-        Ok(SingleCached { file_id, description, .. }) => {
+        Ok(SingleCached {
+            file_id,
+            title,
+            description,
+            ..
+        }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -255,7 +260,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_label,
-                    description: description.as_deref(),
+                    media_title: title.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -287,7 +293,8 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.title.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -366,6 +373,7 @@ where
                     width: format.width,
                     height: format.height,
                     duration,
+                    media_title: None,
                     description: None,
                     webpage_url: &media.webpage_url,
                     link_label: Some(&link),
@@ -405,7 +413,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.display_title(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -432,6 +441,8 @@ where
                     file_id,
                     id: media.cache_id(format.id).to_owned(),
                     display_id: media.display_id.clone(),
+                    title: media.title.clone(),
+                    title_is_generated: media.has_generated_title(),
                     description: media.description.clone(),
                     media_format_id: format.id,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -543,7 +554,12 @@ where
         }
     };
     match result {
-        Ok(SingleCached { file_id, description, .. }) => {
+        Ok(SingleCached {
+            file_id,
+            title,
+            description,
+            ..
+        }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -553,7 +569,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_label,
-                    description: description.as_deref(),
+                    media_title: title.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -585,7 +602,8 @@ where
                     id: &file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.title.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -662,6 +680,7 @@ where
                     audio,
                     media_id: &media.id,
                     caption: None,
+                    media_title: None,
                     description: None,
                     webpage_url: &media.webpage_url,
                     link_label: Some(&link),
@@ -701,7 +720,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.display_title(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -725,6 +745,8 @@ where
                     file_id,
                     id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
+                    title: media.title.clone(),
+                    title_is_generated: media.has_generated_title(),
                     description: media.description.clone(),
                     media_format_id: None,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -812,7 +834,12 @@ where
         }
     };
     match result {
-        Ok(SingleCached { file_id, description, .. }) => {
+        Ok(SingleCached {
+            file_id,
+            title,
+            description,
+            ..
+        }) => {
             if let Err(err) = interactor
                 .edit_media_by_id
                 .execute(send_media::id::EditMediaInput {
@@ -822,7 +849,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&url),
                     link_label,
-                    description: description.as_deref(),
+                    media_title: title.as_deref(),
+                    description: description.as_ref(),
                 })
                 .await
             {
@@ -852,7 +880,8 @@ where
                     id: &media.file_id,
                     webpage_url: media.webpage_url.as_ref(),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.title.as_deref(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -896,6 +925,7 @@ where
                         chat_id: interactor.cfg.chat.receiver_chat_id,
                     },
                     photo_url,
+                    media_title: None,
                     description: None,
                     webpage_url: &media.webpage_url,
                     link_label: Some(&link),
@@ -927,7 +957,8 @@ where
                     id: &file_id,
                     webpage_url: Some(&media.webpage_url),
                     link_label,
-                    description: media.description.as_deref(),
+                    media_title: media.display_title(),
+                    description: media.description.as_ref(),
                 })
                 .await
             {
@@ -951,6 +982,8 @@ where
                     file_id,
                     id: media.cache_id(None).to_owned(),
                     display_id: media.display_id.clone(),
+                    title: media.title.clone(),
+                    title_is_generated: media.has_generated_title(),
                     description: media.description.clone(),
                     media_format_id: None,
                     domain: media.webpage_url.host_str().map(ToOwned::to_owned),
@@ -1109,7 +1142,7 @@ where
                     },
                     &mut result,
                     false,
-                    input.media_options.hide_caption,
+                    input.media_options,
                 )
                 .await
         } else {

@@ -16,7 +16,9 @@ En los grupos, si envías solo el enlace, el bot descarga el archivo sin mostrar
 En privado, basta con enviar la grabación.
 - <code>/add_ed</code> — desactiva las descargas automáticas de un dominio
 - <code>/rm_ed</code> — vuelve a activar las descargas automáticas de un dominio
-- <code>/change_link_visibility</code> — muestra u oculta el enlace de origen en la descripción (solo en privado)
+- <code>/change_link_visibility</code> — muestra u oculta el enlace de origen en la descripción
+- <code>/change_title_visibility</code> — mostrar u ocultar los títulos de archivos
+- <code>/change_caption_visibility</code> — mostrar u ocultar las descripciones de archivos
 - <code>/stats</code> — muestra las estadísticas de uso
 - <code>/lang</code> — cambia el idioma de la interfaz\
 """
@@ -65,7 +67,14 @@ Para <code>/rv</code> y <code>/ra</code>:
 changed_to_visible = "El enlace de origen ahora está <b>visible</b> en la descripción."
 changed_to_hidden = "El enlace de origen ahora está <b>oculto</b> en la descripción."
 error = "No se pudo cambiar la visibilidad del enlace"
-private_only = "Usa este comando en un chat privado con el bot."
+
+[title_visibility]
+changed_to_visible = "Los títulos de archivos ahora están <b>visibles</b>."
+changed_to_hidden = "Los títulos de archivos ahora están <b>ocultos</b>."
+
+[caption_visibility]
+changed_to_visible = "Las descripciones de archivos ahora están <b>visibles</b>."
+changed_to_hidden = "Las descripciones de archivos ahora están <b>ocultas</b>."
 
 [exclude_domain]
 already_in_list = "Este dominio ya está en la lista de exclusiones"
@@ -185,6 +194,8 @@ ra = "Audio al azar"
 add_ed = "Desactivar las descargas automáticas de un dominio"
 rm_ed = "Reactivar las descargas automáticas de un dominio"
 change_link_visibility = "Mostrar u ocultar el enlace de origen"
+change_title_visibility = "Mostrar u ocultar los títulos de archivos"
+change_caption_visibility = "Mostrar u ocultar las descripciones de archivos"
 shazam = "Identificar una canción"
 stats = "Estadísticas"
 lang = "Cambiar de idioma"
@@ -201,7 +212,7 @@ choose_section = "Elige una opción:"
 music_recognition = "También puedo identificar una canción a partir de una grabación."
 successful_sources = "Fuentes con descargas exitosas — %{count}."
 settings = "<b>Ajustes</b>"
-group_settings = "<b>Ajustes</b>\nEl idioma, el formato de video y la visibilidad de las descripciones y los enlaces son ajustes personales. La lista de exclusiones se aplica a todo el chat."
+group_settings = "<b>Ajustes</b>\nEl idioma, el formato de video y la visibilidad de los títulos, las descripciones y los enlaces son ajustes personales. La lista de exclusiones se aplica a todo el chat."
 language = "<b>Idioma</b>"
 help = "<b>Ayuda</b>"
 domains = """
@@ -230,6 +241,8 @@ btn_refresh = "🔄 Actualizar"
 btn_link_visibility = "🔗 Enlace en la descripción"
 btn_caption_visibility = "📝 Descripciones de archivos"
 caption_visibility_error = "No se pudo cambiar la visibilidad de las descripciones."
+btn_title_visibility = "🏷️ Títulos de archivos"
+title_visibility_error = "No se pudo cambiar la visibilidad de los títulos."
 btn_video_format = "🎞 Formato de video"
 btn_domains = "🚫 Dominios excluidos"
 btn_add = "➕ Añadir"

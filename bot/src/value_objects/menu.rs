@@ -183,9 +183,16 @@ pub struct SetCaptionVisibility {
     pub visible: bool,
 }
 
+#[derive(Debug, Clone, CallbackData)]
+#[callback_data(prefix = "set_title_visibility")]
+pub struct SetTitleVisibility {
+    pub visible: bool,
+}
+
 pub enum MediaVisibility {
     Link(bool),
     Captions(bool),
+    Titles(bool),
 }
 
 impl From<SetLinkVisibility> for MediaVisibility {
@@ -197,6 +204,12 @@ impl From<SetLinkVisibility> for MediaVisibility {
 impl From<SetCaptionVisibility> for MediaVisibility {
     fn from(value: SetCaptionVisibility) -> Self {
         Self::Captions(value.visible)
+    }
+}
+
+impl From<SetTitleVisibility> for MediaVisibility {
+    fn from(value: SetTitleVisibility) -> Self {
+        Self::Titles(value.visible)
     }
 }
 

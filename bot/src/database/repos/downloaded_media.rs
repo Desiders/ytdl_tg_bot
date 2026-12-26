@@ -31,6 +31,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            title,
+            title_is_generated,
             description,
             media_format_id,
             media_type,
@@ -46,7 +48,10 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
-            description: Set(description),
+            title: Set(title),
+            title_is_generated: Set(title_is_generated),
+            description_is_post_text: Set(description.as_ref().is_some_and(|description| description.is_post_text)),
+            description: Set(description.map(|description| description.text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
@@ -71,6 +76,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             id,
             domain,
             display_id,
+            title,
+            title_is_generated,
             description,
             media_format_id,
             media_type,
@@ -83,7 +90,8 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
         use downloaded_media::{
             ActiveModel,
             Column::{
-                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DisplayId, Domain, FileId, Id, MediaFormatId, MediaType,
+                AudioLanguage, CreatedAt, CropEndTime, CropStartTime, Description, DescriptionIsPostText, DisplayId, Domain, FileId, Id,
+                MediaFormatId, MediaType, Title, TitleIsGenerated,
             },
             Entity,
         };
@@ -101,7 +109,10 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             file_id: Set(file_id),
             id: Set(id),
             display_id: Set(display_id),
-            description: Set(description),
+            title: Set(title),
+            title_is_generated: Set(title_is_generated),
+            description_is_post_text: Set(description.as_ref().is_some_and(|description| description.is_post_text)),
+            description: Set(description.map(|description| description.text)),
             media_format_id: Set(media_format_id),
             domain: Set(domain),
             media_type: Set(media_type.into()),
@@ -115,7 +126,15 @@ impl<Conn: ConnectionTrait> DownloadedMediaRepo for SeaOrmDownloadedMediaRepo<'_
             .on_conflict(
                 conflict
                     .target_and_where(format_condition)
-                    .update_columns([FileId, DisplayId, CreatedAt, Description])
+                    .update_columns([
+                        FileId,
+                        DisplayId,
+                        CreatedAt,
+                        Title,
+                        TitleIsGenerated,
+                        Description,
+                        DescriptionIsPostText,
+                    ])
                     .to_owned(),
             )
             .exec_without_returning(self.conn)

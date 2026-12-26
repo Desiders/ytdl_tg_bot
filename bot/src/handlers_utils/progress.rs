@@ -91,6 +91,7 @@ pub async fn new(
         .send_text(SendTextRequest {
             outcome,
             chat_id,
+            message_thread_id: None,
             text,
             reply_to_message_id,
             ephemeral: None,
@@ -650,6 +651,7 @@ mod tests {
             source_id: None,
             media_type: MediaType::Video,
             file_id: String::new(),
+            title: None,
             description: None,
             playlist_index,
             webpage_url: Some(url.clone()),

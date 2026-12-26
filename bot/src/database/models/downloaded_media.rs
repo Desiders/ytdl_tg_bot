@@ -18,7 +18,10 @@ pub struct Model {
     pub crop_start_time: Option<i32>,
     pub crop_end_time: Option<i32>,
     #[sea_orm(column_type = "Text", nullable)]
+    pub title: Option<String>,
+    pub title_is_generated: bool,
     pub description: Option<String>,
+    pub description_is_post_text: bool,
     pub media_format_id: Option<i64>,
 }
 

@@ -8,26 +8,27 @@ use telers::{
 use tracing::error;
 
 use crate::{
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains, ChatConfigUpdate},
+    entities::{chat_config::MediaVisibilitySetting, ChatConfig, ChatConfigExcludeDomain, ChatConfigExcludeDomains},
     handlers_utils::progress,
     interactors::Interactor,
     services::{
         chat,
         menu_access::{MenuAccess, MenuAccessInput},
-        messenger::{MessengerPort, TextFormat},
+        messenger::{DeleteMessageRequest, EphemeralMessage, MessengerError, MessengerPort, SendTextRequest, TextFormat},
     },
     utils::ErrorFormatter,
+    value_objects::ChatType,
 };
 
 pub const MAX_EXCLUDE_DOMAINS: usize = 15;
 
-pub struct ChangeLinkVisibility<Messenger> {
+pub struct ChangeMediaVisibility<Messenger> {
     error_formatter: Arc<ErrorFormatter>,
     messenger: Arc<Messenger>,
     update_chat_cfg: Arc<chat::UpdateChatConfig>,
 }
 
-impl<Messenger> ChangeLinkVisibility<Messenger> {
+impl<Messenger> ChangeMediaVisibility<Messenger> {
     #[must_use]
     pub const fn new(
         error_formatter: Arc<ErrorFormatter>,
@@ -42,59 +43,127 @@ impl<Messenger> ChangeLinkVisibility<Messenger> {
     }
 }
 
-pub struct ChangeLinkVisibilityInput<'a> {
+pub struct ChangeMediaVisibilityInput<'a> {
+    pub setting: MediaVisibilitySetting,
+    pub access: MenuAccessInput<'a>,
+    pub message_id: i64,
+    pub message_thread_id: Option<i64>,
     pub reply_to_message_id: Option<i64>,
     pub chat_cfg: &'a ChatConfig,
 }
 
-impl<Messenger> Interactor<ChangeLinkVisibilityInput<'_>> for &ChangeLinkVisibility<Messenger>
+impl<Messenger> Interactor<ChangeMediaVisibilityInput<'_>> for &ChangeMediaVisibility<Messenger>
 where
     Messenger: MessengerPort,
 {
     type Output = ();
     type Err = HandlerError;
 
-    async fn execute(self, input: ChangeLinkVisibilityInput<'_>) -> Result<Self::Output, Self::Err> {
+    async fn execute(self, input: ChangeMediaVisibilityInput<'_>) -> Result<Self::Output, Self::Err> {
+        if !input.access.is_owner(input.chat_cfg.tg_id) {
+            return Ok(());
+        }
         let locale = input.chat_cfg.locale().as_str();
-        let link_is_visible = !input.chat_cfg.link_is_visible;
+        let (visible_key, hidden_key, error_key) = match input.setting {
+            MediaVisibilitySetting::Link => (
+                "link_visibility.changed_to_visible",
+                "link_visibility.changed_to_hidden",
+                "link_visibility.error",
+            ),
+            MediaVisibilitySetting::Titles => (
+                "title_visibility.changed_to_visible",
+                "title_visibility.changed_to_hidden",
+                "menu.title_visibility_error",
+            ),
+            MediaVisibilitySetting::Captions => (
+                "caption_visibility.changed_to_visible",
+                "caption_visibility.changed_to_hidden",
+                "menu.caption_visibility_error",
+            ),
+        };
         let text = match self
             .update_chat_cfg
-            .execute(chat::UpdateChatConfigInput {
-                dto: ChatConfigUpdate::new(input.chat_cfg.tg_id).with_link_is_visible(link_is_visible),
-            })
+            .toggle_media_visibility(input.chat_cfg.tg_id, input.setting)
             .await
         {
             Ok(chat_cfg) => {
-                if chat_cfg.link_is_visible {
-                    t!("link_visibility.changed_to_visible", locale = locale).into_owned()
-                } else {
-                    t!("link_visibility.changed_to_hidden", locale = locale).into_owned()
-                }
+                let visible = match input.setting {
+                    MediaVisibilitySetting::Link => chat_cfg.link_is_visible,
+                    MediaVisibilitySetting::Titles => !chat_cfg.hides_media_titles(),
+                    MediaVisibilitySetting::Captions => !chat_cfg.media_captions_hidden,
+                };
+                let key = if visible { visible_key } else { hidden_key };
+                t!(key, locale = locale).into_owned()
             }
             Err(err) => {
-                error!(err = %self.error_formatter.format(&err), "Update error");
-                format!(
-                    "{}\n{}",
-                    t!("link_visibility.error", locale = locale),
-                    html_expandable_blockquote(html_quote(self.error_formatter.format(&err).as_ref()))
-                )
+                let err = self.error_formatter.format(&err);
+                error!(%err, "Update error");
+                let message = t!(error_key, locale = locale);
+                if input.access.chat_type == ChatType::Private {
+                    format!("{message}\n{}", html_expandable_blockquote(html_quote(err.as_ref())))
+                } else {
+                    message.into_owned()
+                }
             }
         };
 
-        if let Err(err) = progress::new(
-            self.messenger.as_ref(),
-            None,
-            &text,
-            input.chat_cfg.tg_id,
-            input.reply_to_message_id,
-            Some(TextFormat::Html),
-        )
-        .await
-        {
+        if let Err(err) = self.send_visibility_notice(&input, &text).await {
             error!(err = %self.error_formatter.format(&err), "Send error");
         }
-
         Ok(())
+    }
+}
+
+impl<Messenger: MessengerPort> ChangeMediaVisibility<Messenger> {
+    async fn send_visibility_notice(&self, input: &ChangeMediaVisibilityInput<'_>, text: &str) -> Result<(), MessengerError> {
+        let chat_id = input.access.chat_id;
+        let is_group = matches!(input.access.chat_type, ChatType::Group | ChatType::Supergroup);
+        let ordinary_command_id = (input.access.ephemeral_message_id.is_none() && input.message_id > 0).then_some(input.message_id);
+        let request = SendTextRequest {
+            outcome: None,
+            chat_id,
+            message_thread_id: input.message_thread_id,
+            text,
+            reply_to_message_id: if is_group { ordinary_command_id } else { input.reply_to_message_id },
+            ephemeral: None,
+            format: Some(TextFormat::Html),
+            disable_link_preview: true,
+        };
+        if is_group {
+            let ephemeral = EphemeralMessage {
+                receiver_user_id: input.chat_cfg.tg_id,
+                reply_to_ephemeral_message_id: input.access.ephemeral_message_id,
+            };
+            match self
+                .messenger
+                .send_text(SendTextRequest {
+                    ephemeral: Some(ephemeral),
+                    reply_to_message_id: None,
+                    ..request
+                })
+                .await
+            {
+                Ok(_) => {
+                    if let Some(message_id) = ordinary_command_id {
+                        if let Err(err) = self
+                            .messenger
+                            .delete_message(DeleteMessageRequest {
+                                outcome: None,
+                                chat_id,
+                                message_id,
+                            })
+                            .await
+                        {
+                            error!(err = %self.error_formatter.format(&err), "Delete media visibility command error");
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(MessengerError::AdministratorRequired(_)) if ordinary_command_id.is_some() => {}
+                Err(err) => return Err(err),
+            }
+        }
+        self.messenger.send_text(request).await.map(|_| ())
     }
 }
 

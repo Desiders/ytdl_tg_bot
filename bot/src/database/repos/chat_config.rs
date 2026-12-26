@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use sea_orm::{
-    sea_query::OnConflict,
+    sea_query::{Expr, ExprTrait as _, Func, OnConflict},
     ActiveValue::{NotSet, Set, Unchanged},
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, ConnectionTrait, DbErr, EntityTrait as _, QueryFilter as _, QueryTrait,
 };
 use std::convert::Infallible;
 
@@ -11,7 +11,7 @@ use crate::{
         interfaces::chat_config::ChatConfigRepo,
         models::{chat_config_exclude_domains, chat_configs},
     },
-    entities::{ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate},
+    entities::{chat_config::DEFAULT_MEDIA_TITLES_HIDDEN, ChatConfig, ChatConfigExcludeDomain, ChatConfigUpdate},
     errors::ErrorKind,
 };
 
@@ -25,6 +25,27 @@ impl<'a, Conn> SeaOrmChatConfigRepo<'a, Conn> {
     }
 }
 
+impl<Conn: ConnectionTrait> SeaOrmChatConfigRepo<'_, Conn> {
+    async fn update_by_id(&self, tg_id: i64, column: chat_configs::Column, expression: Expr) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::{ActiveModel, Column::UpdatedAt, Entity};
+
+        let model = ActiveModel {
+            tg_id: Set(tg_id),
+            ..Default::default()
+        };
+        let mut update = Entity::update(model).validate()?;
+        QueryTrait::query(&mut update)
+            .value(column, expression)
+            .value(UpdatedAt, Expr::current_timestamp());
+
+        let updated = update.exec(self.conn).await.map_err(|err| match err {
+            DbErr::RecordNotUpdated => DbErr::RecordNotFound("Chat configuration not found".into()),
+            err => err,
+        })?;
+        Ok(updated.into())
+    }
+}
+
 #[async_trait]
 impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
     async fn insert_or_update(
@@ -34,6 +55,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             media_captions_hidden,
+            media_titles_hidden,
             language,
             video_preferences,
             updated_at,
@@ -50,6 +72,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: Set(cmd_random_enabled),
             link_is_visible: Unchanged(link_is_visible),
             media_captions_hidden: Unchanged(media_captions_hidden),
+            media_titles_hidden: Unchanged(media_titles_hidden),
             language: Unchanged(language),
             video_max_height: Unchanged(video_preferences.max_height.map(i64::from)),
             video_codec: Unchanged(video_preferences.codec.map(|codec| codec.as_str().to_owned())),
@@ -72,6 +95,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled,
             link_is_visible,
             media_captions_hidden,
+            media_titles_hidden,
             language,
             video_max_height,
             video_codec,
@@ -86,6 +110,7 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
             cmd_random_enabled: cmd_random_enabled.map_or(NotSet, Set),
             link_is_visible: link_is_visible.map_or(NotSet, Set),
             media_captions_hidden: media_captions_hidden.map_or(NotSet, Set),
+            media_titles_hidden: media_titles_hidden.map_or(NotSet, |hidden| Set(Some(hidden))),
             language: language.map_or(NotSet, Set),
             video_max_height: video_max_height.map_or(NotSet, |height| Set(height.map(i64::from))),
             video_codec: video_codec.map_or(NotSet, |codec| Set(codec.map(|codec| codec.as_str().to_owned()))),
@@ -94,6 +119,26 @@ impl<Conn: ConnectionTrait> ChatConfigRepo for SeaOrmChatConfigRepo<'_, Conn> {
         };
 
         Entity::update(model).exec(self.conn).await.map(Into::into).map_err(Into::into)
+    }
+
+    async fn toggle_link_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::Column::LinkIsVisible;
+
+        self.update_by_id(tg_id, LinkIsVisible, Expr::col(LinkIsVisible).not()).await
+    }
+
+    async fn toggle_title_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::Column::MediaTitlesHidden;
+
+        let hidden = Func::coalesce([Expr::col(MediaTitlesHidden), Expr::val(DEFAULT_MEDIA_TITLES_HIDDEN)]);
+        self.update_by_id(tg_id, MediaTitlesHidden, Expr::from(hidden).not()).await
+    }
+
+    async fn toggle_caption_visibility(&self, tg_id: i64) -> Result<ChatConfig, ErrorKind<Infallible>> {
+        use chat_configs::Column::MediaCaptionsHidden;
+
+        self.update_by_id(tg_id, MediaCaptionsHidden, Expr::col(MediaCaptionsHidden).not())
+            .await
     }
 
     async fn insert_exclude_domain_or_update(

@@ -1,7 +1,7 @@
 pub mod format;
 pub mod telegram;
 
-use crate::entities::{MediaForUpload, MediaInPlaylist, MediaOptions};
+use crate::entities::{MediaDescription, MediaForUpload, MediaInPlaylist, MediaOptions};
 use downloader_client::outcome::ExecutionOutcome;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,7 @@ pub struct SentMessage {
 pub struct SendTextRequest<'a> {
     pub outcome: Option<&'a ExecutionOutcome>,
     pub chat_id: i64,
+    pub message_thread_id: Option<i64>,
     pub text: &'a str,
     pub reply_to_message_id: Option<i64>,
     pub ephemeral: Option<EphemeralMessage>,
@@ -251,7 +252,8 @@ pub struct UploadVideoRequest<'a> {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub duration: Option<i64>,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -266,7 +268,8 @@ pub struct UploadAudioRequest<'a> {
     pub performer: Option<&'a str>,
     pub caption: Option<&'a str>,
     pub duration: Option<i64>,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -277,7 +280,8 @@ pub struct UploadPhotoRequest<'a> {
     pub target: UploadTarget,
     pub media_for_upload: MediaForUpload,
     pub name: &'a str,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -287,7 +291,8 @@ pub struct UploadPhotoUrlRequest<'a> {
     pub media_options: MediaOptions,
     pub target: UploadTarget,
     pub photo_url: &'a Url,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
     pub webpage_url: &'a Url,
     pub link_label: Option<&'a str>,
 }
@@ -301,7 +306,8 @@ pub struct SendMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
 }
 
 pub struct EditMediaByIdRequest<'a> {
@@ -312,7 +318,8 @@ pub struct EditMediaByIdRequest<'a> {
     pub webpage_url: Option<&'a Url>,
     pub link_label: Option<&'a str>,
     pub caption: Option<&'a str>,
-    pub description: Option<&'a str>,
+    pub media_title: Option<&'a str>,
+    pub description: Option<&'a MediaDescription>,
 }
 
 #[derive(Clone, Copy)]

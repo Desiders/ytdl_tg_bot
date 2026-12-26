@@ -7,6 +7,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+pub const DEFAULT_MEDIA_CAPTIONS_HIDDEN: bool = true;
+pub const DEFAULT_MEDIA_TITLES_HIDDEN: bool = false;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatConfig {
     pub tg_id: i64,
@@ -14,6 +17,8 @@ pub struct ChatConfig {
     pub link_is_visible: bool,
     #[serde(default)]
     pub media_captions_hidden: bool,
+    #[serde(default)]
+    pub media_titles_hidden: Option<bool>,
     pub language: String,
     #[serde(default)]
     pub video_preferences: VideoPreferences,
@@ -29,7 +34,8 @@ impl ChatConfig {
             tg_id,
             cmd_random_enabled,
             link_is_visible: false,
-            media_captions_hidden: false,
+            media_captions_hidden: DEFAULT_MEDIA_CAPTIONS_HIDDEN,
+            media_titles_hidden: None,
             language,
             video_preferences: VideoPreferences::default(),
             updated_at: OffsetDateTime::now_utc(),
@@ -39,6 +45,17 @@ impl ChatConfig {
     pub fn locale(&self) -> Locale {
         Locale::from(self.language.as_str())
     }
+
+    pub fn hides_media_titles(&self) -> bool {
+        self.media_titles_hidden.unwrap_or(DEFAULT_MEDIA_TITLES_HIDDEN)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum MediaVisibilitySetting {
+    Link,
+    Titles,
+    Captions,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +64,7 @@ pub struct ChatConfigUpdate {
     pub cmd_random_enabled: Option<bool>,
     pub link_is_visible: Option<bool>,
     pub media_captions_hidden: Option<bool>,
+    pub media_titles_hidden: Option<bool>,
     pub language: Option<String>,
     // The outer option distinguishes leaving a preference unchanged from clearing it.
     #[allow(clippy::option_option)]
@@ -65,6 +83,7 @@ impl ChatConfigUpdate {
             cmd_random_enabled: None,
             link_is_visible: None,
             media_captions_hidden: None,
+            media_titles_hidden: None,
             language: None,
             video_max_height: None,
             video_codec: None,
@@ -86,6 +105,11 @@ impl ChatConfigUpdate {
 
     pub fn with_media_captions_hidden(mut self, hidden: bool) -> Self {
         self.media_captions_hidden = Some(hidden);
+        self
+    }
+
+    pub fn with_media_titles_hidden(mut self, hidden: bool) -> Self {
+        self.media_titles_hidden = Some(hidden);
         self
     }
 
@@ -133,6 +157,7 @@ impl From<chat_configs::Model> for ChatConfig {
             updated_at,
             link_is_visible,
             media_captions_hidden,
+            media_titles_hidden,
             language,
             video_max_height,
             video_codec,
@@ -144,6 +169,7 @@ impl From<chat_configs::Model> for ChatConfig {
             cmd_random_enabled,
             link_is_visible,
             media_captions_hidden,
+            media_titles_hidden,
             language,
             video_preferences: VideoPreferences {
                 max_height: video_max_height.and_then(|height| u32::try_from(height).ok()),

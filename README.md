@@ -57,7 +57,9 @@ Telegram: [@yv2t_bot](https://t.me/yv2t_bot)
 | `/rv`, `/ra` | Random video or audio from the configured domains |
 | `/shazam`, `/sh` | Recognize a song from a voice, audio, video or video note, using a reply or media caption, then download it |
 | `/add_ed`, `/rm_ed` | Exclude or re-include a domain for the current chat; administrators only in groups |
-| `/change_link_visibility` | Show or hide the source link in captions (private chats) |
+| `/change_link_visibility` | Show or hide the source link in captions |
+| `/change_title_visibility` | Show or hide media titles |
+| `/change_caption_visibility` | Show or hide media captions |
 | `/stats` | Cache, node, queue and chat statistics |
 | `/lang [code]` | Open the language menu or select a language by code (`en`, `ru`, `uk`, `ar`, `es`, `fa`, `hi`, `id`, `pt`, `vi`) |
 | `/start` | Open the button menu for settings, language, excluded domains, help and stats |
@@ -69,7 +71,8 @@ this private response; an ordinary `/start` is deleted after successful menu del
 when permissions allow.
 If the bot lacks administrator rights, it replies in the group explaining that they
 are required to open the menu.
-Language, caption-link visibility, and video format preferences are personal settings.
+Language, video format, media titles, media captions, and source link visibility are personal settings.
+The visibility commands also work in groups.
 Managing the group's excluded domains also requires current administrator permissions, checked
 again when a domain is submitted. Button notifications are visible only to the person who clicked.
 If the menu context expires, the bot tries to send the result in a private chat.
@@ -97,9 +100,11 @@ Send a link to a photo post with music, with or without `/vd`, to get an MP4
 slideshow when the photos and soundtrack are available.
 Use `/pd` for the photos or `/ad` for the soundtrack.
 
-Source descriptions appear in expandable captions. Automatic downloads also add available
-post text and context, with one expandable quote per post. Use `overwrite=true` to refresh a
-cached file without a description.
+Use **Settings** to show or hide media titles and captions. Titles are on by default,
+and captions are off for new profiles.
+
+Automatic downloads also add available post text and context, with one expandable
+quote per post. Use `overwrite=true` to refresh a cached file without a description.
 Photo requests select up to ten images by default; video and audio requests select one unless
 an `items` range is specified. Inline mode sends one media item.
 

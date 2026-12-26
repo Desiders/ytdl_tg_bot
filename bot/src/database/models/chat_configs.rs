@@ -12,6 +12,7 @@ pub struct Model {
     pub updated_at: TimeDateTimeWithTimeZone,
     pub link_is_visible: bool,
     pub media_captions_hidden: bool,
+    pub media_titles_hidden: Option<bool>,
     pub language: String,
     pub video_max_height: Option<i64>,
     pub video_codec: Option<String>,

@@ -8,6 +8,7 @@ use downloader_client::outcome::ExecutionOutcome;
 use proto::downloader::{self, MediaInfoRequest, MediaInfoResponse};
 use reqwest::Client;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use tracing::{debug, info, instrument, warn};
 use url::Url;
@@ -17,7 +18,7 @@ use crate::{
     config::YtToolkitConfig,
     database::TxManager,
     entities::{
-        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, DownloadedMedia, Media, MediaFormat, MediaInPlaylist,
+        language::Language, yt_toolkit::BasicInfo, CachedMedia, CachedMediaFormat, Media, MediaDescription, MediaFormat, MediaInPlaylist,
         Playlist, Range, RawMediaWithFormat, Sections,
     },
     errors::ErrorKind,
@@ -87,7 +88,9 @@ pub struct SkippedMedia {
 pub enum GetMediaByURLKind {
     SingleCached {
         file_id: String,
-        description: Option<String>,
+        /// Title shown in the media caption.
+        title: Option<String>,
+        description: Option<MediaDescription>,
         source_id: String,
     },
     Playlist {
@@ -285,10 +288,14 @@ async fn get_media_by_url(
             id: selected.source_id.clone(),
             scoped_cache_id: None,
             display_id: None,
-            description: selected.description.clone(),
+            description: selected
+                .description
+                .clone()
+                .map(|text| MediaDescription { text, is_post_text: false }),
             webpage_url: selected.source_url.clone(),
             direct_url: None,
             title: selected.title.clone(),
+            title_is_generated: false,
             language: audio_language.language.clone(),
             uploader: selected.uploader.clone(),
             duration: None,
@@ -298,7 +305,7 @@ async fn get_media_by_url(
         };
         media.clean_webpage_url(url_cleaner);
         if !overwrite_cache {
-            if let Some(DownloadedMedia { file_id, description, .. }) = reader
+            if let Some(cached) = reader
                 .get(
                     &media.id,
                     media.webpage_url.host_str(),
@@ -310,13 +317,26 @@ async fn get_media_by_url(
                 )
                 .await?
             {
+                if let Some(title) = cached.display_title() {
+                    media.title = Some(title.to_owned());
+                } else if cached.title == media.title {
+                    media.title = None;
+                }
+                if media.display_title().is_none() {
+                    media.title = None;
+                }
+                media.description = cached
+                    .description
+                    .filter(|description| media.description.is_none() || description.display_text().is_some())
+                    .or(media.description);
                 return Ok(GetMediaByURLKind::Playlist {
                     skipped: vec![],
                     cached: vec![MediaInPlaylist {
                         source_id: None,
                         media_type,
-                        file_id,
-                        description: description.or(media.description),
+                        file_id: cached.file_id,
+                        title: media.display_title().map(ToOwned::to_owned),
+                        description: media.description,
                         playlist_index: media.playlist_index,
                         webpage_url: Some(media.webpage_url),
                     }],
@@ -407,8 +427,10 @@ async fn get_media_by_url(
             .await?
         {
             info!("Got cached media");
+            let title = media.display_title().map(ToOwned::to_owned);
             return Ok(GetMediaByURLKind::SingleCached {
                 file_id: media.file_id,
+                title,
                 description: media.description,
                 source_id: media.id,
             });
@@ -533,7 +555,7 @@ async fn get_media_by_url(
         let domain = media.webpage_url.host_str();
         let media_format_id = formats.first().and_then(|(format, _)| format.id);
         if !overwrite_cache && (!use_preferences || media_format_id.is_some()) {
-            if let Some(DownloadedMedia { file_id, description, .. }) = reader
+            if let Some(cached_media) = reader
                 .get(
                     media.cache_id(media_format_id),
                     domain,
@@ -549,11 +571,34 @@ async fn get_media_by_url(
                 )
                 .await?
             {
+                if let Some(title) = cached_media.display_title() {
+                    if media.title.as_deref().map(str::trim) != Some(title) {
+                        media.title = Some(title.to_owned());
+                        media.title_is_generated = false;
+                    }
+                } else if cached_media.title == media.title {
+                    media.title = None;
+                }
+                if !media
+                    .description
+                    .as_ref()
+                    .is_some_and(|description| description.is_post_text && description.display_text().is_some())
+                {
+                    if media.display_title().is_none() {
+                        media.title = None;
+                    }
+                    media.description = cached_media
+                        .description
+                        .filter(|description| media.description.is_none() || description.display_text().is_some())
+                        .or(media.description);
+                }
+                let title = media.display_title().map(ToOwned::to_owned);
                 cached.push(MediaInPlaylist {
                     source_id: Some(media.id),
                     media_type,
-                    file_id,
-                    description: description.or(media.description),
+                    file_id: cached_media.file_id,
+                    title,
+                    description: media.description,
                     playlist_index: media.playlist_index,
                     webpage_url: Some(media.webpage_url.clone()),
                 });
@@ -629,7 +674,7 @@ async fn register_video_formats(
             audio_language: audio_language.language.clone().unwrap_or_default(),
             max_file_size: i64::try_from(max_file_size).unwrap_or(i64::MAX),
             title: media.title.clone(),
-            description: media.description.clone(),
+            description: media.description.as_ref().map(|description| description.text.clone()),
             uploader: media.uploader.clone(),
             formats: candidates,
         })
@@ -664,35 +709,38 @@ fn select_by_range(urls: Vec<Url>, range: Range) -> Vec<(i16, Url)> {
 
 #[allow(clippy::result_large_err)]
 fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Result<Playlist, GetInfoErrorKind> {
-    #[derive(Deserialize)]
-    struct ExtractorInfo<'a> {
-        extractor_key: Option<&'a str>,
-    }
-
     let inner = response
         .entries
         .into_iter()
         .map(|entry| {
             let direct_url = entry.direct_url.as_deref().map(Url::parse).transpose()?;
+            let invalid_info_json = |err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into());
+            let shared: Map<String, Value> = serde_json::from_str(&entry.raw_info_json).map_err(invalid_info_json)?;
             // yt-dlp's Generic extractor can use a shared manifest basename as the media ID.
-            let scoped_cache_id = serde_json::from_str::<ExtractorInfo<'_>>(&entry.raw_info_json)
-                .is_ok_and(|info| info.extractor_key == Some("Generic"))
-                .then(|| {
-                    let mut digest = Sha256::new();
-                    digest.update(request_url.as_str().as_bytes());
-                    digest.update([0]);
-                    digest.update(entry.id.as_bytes());
-                    digest.update(entry.playlist_index.to_be_bytes());
-                    format!("{}{:x}", Media::SCOPED_CACHE_ID_PREFIX, digest.finalize())
-                });
+            let scoped_cache_id = (shared.get("extractor_key").and_then(Value::as_str) == Some("Generic")).then(|| {
+                let mut digest = Sha256::new();
+                digest.update(request_url.as_str().as_bytes());
+                digest.update([0]);
+                digest.update(entry.id.as_bytes());
+                digest.update(entry.playlist_index.to_be_bytes());
+                format!("{}{:x}", Media::SCOPED_CACHE_ID_PREFIX, digest.finalize())
+            });
+            let webpage_url = Url::parse(&entry.webpage_url)?;
             let media = Media {
                 id: entry.id,
                 scoped_cache_id,
                 display_id: entry.display_id,
-                description: entry.description,
-                webpage_url: Url::parse(&entry.webpage_url)?,
+                description: entry.description.map(|text| MediaDescription {
+                    text,
+                    is_post_text: entry.description_is_post_text,
+                }),
+                webpage_url,
                 direct_url,
                 title: entry.title,
+                // yt-dlp records the extractor's title here before creating its fallback title.
+                title_is_generated: shared
+                    .get("fulltitle")
+                    .is_some_and(|title| title.is_null() || title.as_str() == Some("")),
                 language: entry.audio_language,
                 uploader: entry.uploader,
                 duration: entry.duration,
@@ -705,8 +753,7 @@ fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Res
                 .formats
                 .into_iter()
                 .map(|format| {
-                    let raw = merge_info_json(&entry.raw_info_json, &format.raw_format_json)
-                        .map_err(|err| GetInfoErrorKind::InvalidResponse(format!("Invalid info JSON: {err}").into()))?;
+                    let raw = merge_info_json(shared.clone(), &format.raw_format_json).map_err(invalid_info_json)?;
                     Ok((format.into(), raw))
                 })
                 .collect::<Result<_, GetInfoErrorKind>>()?;
@@ -718,18 +765,153 @@ fn playlist_from_response(response: MediaInfoResponse, request_url: &Url) -> Res
 }
 
 // `GetMediaInfo` sends the keys every format shares once per entry; `DownloadMedia` needs the full info JSON.
-fn merge_info_json(shared: &str, format: &str) -> Result<String, serde_json::Error> {
-    let mut merged: serde_json::Map<String, serde_json::Value> = serde_json::from_str(shared)?;
-    merged.extend(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(format)?);
+fn merge_info_json(mut shared: Map<String, Value>, format: &str) -> Result<String, serde_json::Error> {
+    shared.extend(serde_json::from_str::<Map<String, Value>>(format)?);
 
-    Ok(serde_json::Value::Object(merged).to_string())
+    Ok(Value::Object(shared).to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use proto::downloader::{MediaEntry, MediaFormatEntry, MediaInfoResponse};
+    use serde_json::{json, Value};
 
     use super::{playlist_from_response, Url};
+    use crate::entities::MediaDescription;
+
+    #[test]
+    fn skips_fallback_titles_reported_by_ytdlp() {
+        let url = Url::parse("https://example.test/video/synthetic").unwrap();
+        let title = "Synthetic title";
+        for (raw, expected) in [
+            (json!({"title": title, "fulltitle": null}), None),
+            (json!({"title": title, "fulltitle": ""}), None),
+            (json!({"title": title, "fulltitle": title}), Some(title)),
+            (json!({"title": title}), Some(title)),
+        ] {
+            let response = MediaInfoResponse {
+                entries: vec![MediaEntry {
+                    id: "synthetic".into(),
+                    title: Some(title.into()),
+                    webpage_url: url.to_string(),
+                    playlist_index: 1,
+                    raw_info_json: raw.to_string(),
+                    formats: vec![MediaFormatEntry {
+                        format_id: "1".into(),
+                        raw_format_json: json!({}).to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let playlist = playlist_from_response(response, &url).unwrap();
+            let (media, formats) = &playlist.inner[0];
+            assert_eq!(media.display_title(), expected);
+            assert_eq!(media.title.as_deref(), Some(title));
+            assert_eq!(serde_json::from_str::<Value>(&formats[0].1).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn skips_description_copies_and_placeholders_in_display_titles() {
+        let url = Url::parse("https://example.test/video/synthetic-video").unwrap();
+        let prefix = "😀".repeat(69);
+        let caption = format!("{prefix} & text after the title cutoff");
+        let preview = format!("{prefix}...");
+        for (title, description, uploader, display_title) in [
+            ("Short caption", Some("Short\ncaption"), None, None),
+            (preview.as_str(), Some(caption.as_str()), None, None),
+            ("Caption preview…", Some("Caption preview with more text"), None, None),
+            ("Synthetic video #synthetic-video_album_1", None, None, None),
+            ("Synthetic photo #synthetic-video", None, None, None),
+            ("Video by Synthetic author", None, Some("Synthetic author"), None),
+            (
+                "Synthetic author - Caption text #1",
+                Some("Caption text https://example.test/link"),
+                Some("Synthetic author"),
+                None,
+            ),
+            (
+                "Synthetic author - Song",
+                Some("Song"),
+                Some("Synthetic author"),
+                Some("Synthetic author - Song"),
+            ),
+            ("Soundtrack title", Some(caption.as_str()), None, Some("Soundtrack title")),
+        ] {
+            let response = MediaInfoResponse {
+                entries: vec![MediaEntry {
+                    id: "synthetic-video_album_1".into(),
+                    title: Some(title.into()),
+                    description: description.map(ToOwned::to_owned),
+                    uploader: uploader.map(ToOwned::to_owned),
+                    webpage_url: url.to_string(),
+                    playlist_index: 1,
+                    raw_info_json: serde_json::json!({ "title": title }).to_string(),
+                    formats: vec![MediaFormatEntry {
+                        format_id: "1".into(),
+                        raw_format_json: serde_json::json!({}).to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let playlist = playlist_from_response(response, &url).unwrap();
+            let (media, formats) = &playlist.inner[0];
+            assert_eq!(media.display_title(), display_title);
+            assert_eq!(media.title.as_deref(), Some(title));
+            assert_eq!(media.description.as_ref().map(|description| description.text.as_str()), description);
+            let raw: serde_json::Value = serde_json::from_str(&formats[0].1).unwrap();
+            assert_eq!(raw["title"], title);
+        }
+    }
+
+    #[test]
+    fn filters_generated_descriptions_and_titles() {
+        let generated = "Provided to YouTube by Synthetic Distributor\r\n\r\nSynthetic track\r\n\r\nAuto-generated by YouTube.\r\n";
+        let quoted = "This is a quote from the attribution.\nAuto-generated by YouTube.";
+        let partial = "Provided to YouTube by Synthetic Distributor\nAn author note";
+        let url = Url::parse("https://example.test/video/abcdefghijk").unwrap();
+        for (title, description, expected_description, expected_title) in [
+            ("Synthetic track", Some(generated), None, Some("Synthetic track")),
+            ("Provided to YouTube by Synthetic…", Some(generated), None, None),
+            (generated, Some(generated), None, None),
+            (generated, None, None, None),
+            ("Synthetic track", Some(quoted), Some(quoted), Some("Synthetic track")),
+            ("Synthetic track", Some(partial), Some(partial), Some("Synthetic track")),
+        ] {
+            let response = MediaInfoResponse {
+                entries: vec![MediaEntry {
+                    id: "abcdefghijk".into(),
+                    title: Some(title.into()),
+                    description: description.map(ToOwned::to_owned),
+                    webpage_url: url.to_string(),
+                    playlist_index: 1,
+                    raw_info_json: serde_json::json!({"description": description}).to_string(),
+                    formats: vec![MediaFormatEntry {
+                        format_id: "1".into(),
+                        raw_format_json: serde_json::json!({}).to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let playlist = playlist_from_response(response, &url).unwrap();
+            let (media, formats) = &playlist.inner[0];
+            assert_eq!(media.title.as_deref(), Some(title));
+            assert_eq!(media.display_title(), expected_title);
+            assert_eq!(media.description.as_ref().map(|description| description.text.as_str()), description);
+            assert_eq!(
+                media.description.as_ref().and_then(MediaDescription::display_text),
+                expected_description
+            );
+            let raw: serde_json::Value = serde_json::from_str(&formats[0].1).unwrap();
+            assert_eq!(raw["description"].as_str(), description);
+        }
+    }
 
     #[test]
     fn merges_shared_info_json_into_each_format() {

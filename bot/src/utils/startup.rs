@@ -21,6 +21,8 @@ const COMMAND_KEYS: &[&str] = &[
     "add_ed",
     "rm_ed",
     "change_link_visibility",
+    "change_title_visibility",
+    "change_caption_visibility",
     "shazam",
     "stats",
     "lang",

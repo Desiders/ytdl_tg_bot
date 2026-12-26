@@ -16,7 +16,9 @@ commands = """
 निजी चैट में सिर्फ़ रिकॉर्डिंग भेजना काफ़ी है।
 - <code>/add_ed</code> — किसी डोमेन से ऑटो-डाउनलोड बंद करें
 - <code>/rm_ed</code> — किसी डोमेन से ऑटो-डाउनलोड फिर चालू करें
-- <code>/change_link_visibility</code> — कैप्शन में लिंक दिखाएँ या छिपाएँ (सिर्फ़ निजी चैट में)
+- <code>/change_link_visibility</code> — कैप्शन में लिंक दिखाएँ या छिपाएँ
+- <code>/change_title_visibility</code> — मीडिया शीर्षक दिखाएँ या छिपाएँ
+- <code>/change_caption_visibility</code> — मीडिया कैप्शन दिखाएँ या छिपाएँ
 - <code>/stats</code> — इस्तेमाल के आँकड़े देखें
 - <code>/lang</code> — इंटरफ़ेस की भाषा बदलें\
 """
@@ -65,7 +67,14 @@ arguments = """
 changed_to_visible = "कैप्शन में लिंक अब <b>दिखेगा</b>"
 changed_to_hidden = "कैप्शन में लिंक अब <b>छिपा रहेगा</b>"
 error = "लिंक दिखाने की सेटिंग नहीं बदली जा सकी"
-private_only = "यह कमांड बॉट के साथ निजी चैट में भेजें।"
+
+[title_visibility]
+changed_to_visible = "मीडिया शीर्षक अब <b>दिखेंगे</b>।"
+changed_to_hidden = "मीडिया शीर्षक अब <b>छिपे रहेंगे</b>।"
+
+[caption_visibility]
+changed_to_visible = "मीडिया कैप्शन अब <b>दिखेंगे</b>।"
+changed_to_hidden = "मीडिया कैप्शन अब <b>छिपे रहेंगे</b>।"
 
 [exclude_domain]
 already_in_list = "इस डोमेन से ऑटो-डाउनलोड पहले से बंद है।"
@@ -185,6 +194,8 @@ ra = "रैंडम ऑडियो"
 add_ed = "किसी डोमेन से ऑटो-डाउनलोड बंद करें"
 rm_ed = "किसी डोमेन से ऑटो-डाउनलोड फिर चालू करें"
 change_link_visibility = "कैप्शन में लिंक दिखाएँ या छिपाएँ"
+change_title_visibility = "मीडिया शीर्षक दिखाएँ या छिपाएँ"
+change_caption_visibility = "मीडिया कैप्शन दिखाएँ या छिपाएँ"
 shazam = "गाना पहचानें"
 stats = "आँकड़े"
 lang = "भाषा बदलें"
@@ -201,7 +212,7 @@ choose_section = "नीचे कोई विकल्प चुनें:"
 music_recognition = "मैं ऑडियो रिकॉर्डिंग से गाना भी पहचान सकता हूँ।"
 successful_sources = "सफल डाउनलोड वाले स्रोत — %{count}।"
 settings = "<b>सेटिंग</b>"
-group_settings = "<b>सेटिंग</b>\nभाषा, वीडियो फ़ॉर्मैट और मीडिया कैप्शन और लिंक दिखाने की सेटिंग सिर्फ़ आप पर लागू होती हैं। डोमेन की सूची पूरे ग्रुप के लिए एक ही है।"
+group_settings = "<b>सेटिंग</b>\nभाषा, वीडियो फ़ॉर्मैट, मीडिया शीर्षक, कैप्शन और लिंक दिखाने की सेटिंग सिर्फ़ आप पर लागू होती हैं। डोमेन की सूची पूरे ग्रुप के लिए एक ही है।"
 language = "<b>भाषा</b>"
 help = "<b>मदद</b>"
 domains = """
@@ -230,6 +241,8 @@ btn_refresh = "🔄 रीफ़्रेश करें"
 btn_link_visibility = "🔗 कैप्शन में लिंक"
 btn_caption_visibility = "📝 मीडिया कैप्शन"
 caption_visibility_error = "मीडिया कैप्शन की सेटिंग नहीं बदली जा सकी।"
+btn_title_visibility = "🏷️ मीडिया शीर्षक"
+title_visibility_error = "मीडिया शीर्षक दिखाने की सेटिंग नहीं बदली जा सकी।"
 btn_video_format = "🎞 वीडियो फ़ॉर्मैट"
 btn_domains = "🚫 डोमेन की सूची"
 btn_add = "➕ जोड़ें"

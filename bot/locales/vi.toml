@@ -16,7 +16,9 @@ Trong nhóm, nếu bạn chỉ gửi liên kết, bot sẽ tải tệp mà khôn
 Khi trò chuyện riêng với bot, bạn chỉ cần gửi bản ghi.
 - <code>/add_ed</code> — tắt tính năng tự động tải từ một tên miền
 - <code>/rm_ed</code> — bật lại tính năng tự động tải từ một tên miền
-- <code>/change_link_visibility</code> — hiện hoặc ẩn liên kết trong chú thích (chỉ trong cuộc trò chuyện riêng)
+- <code>/change_link_visibility</code> — hiện hoặc ẩn liên kết trong chú thích
+- <code>/change_title_visibility</code> — hiện hoặc ẩn tiêu đề tệp
+- <code>/change_caption_visibility</code> — hiện hoặc ẩn chú thích tệp
 - <code>/stats</code> — xem thống kê sử dụng
 - <code>/lang</code> — đổi ngôn ngữ giao diện\
 """
@@ -65,7 +67,14 @@ Dùng với <code>/rv</code> và <code>/ra</code>:
 changed_to_visible = "Đã <b>hiện</b> liên kết trong chú thích."
 changed_to_hidden = "Đã <b>ẩn</b> liên kết trong chú thích."
 error = "Không thể thay đổi cách hiển thị liên kết"
-private_only = "Hãy dùng lệnh này khi trò chuyện riêng với bot."
+
+[title_visibility]
+changed_to_visible = "Đã <b>hiện</b> tiêu đề tệp."
+changed_to_hidden = "Đã <b>ẩn</b> tiêu đề tệp."
+
+[caption_visibility]
+changed_to_visible = "Đã <b>hiện</b> chú thích tệp."
+changed_to_hidden = "Đã <b>ẩn</b> chú thích tệp."
 
 [exclude_domain]
 already_in_list = "Tên miền này đã có trong danh sách loại trừ"
@@ -185,6 +194,8 @@ ra = "Âm thanh ngẫu nhiên"
 add_ed = "Tắt tự động tải từ một tên miền"
 rm_ed = "Bật lại tự động tải từ một tên miền"
 change_link_visibility = "Hiện hoặc ẩn liên kết"
+change_title_visibility = "Hiện hoặc ẩn tiêu đề tệp"
+change_caption_visibility = "Hiện hoặc ẩn chú thích tệp"
 shazam = "Nhận diện bài hát"
 stats = "Thống kê"
 lang = "Đổi ngôn ngữ"
@@ -201,7 +212,7 @@ choose_section = "Chọn một mục bên dưới:"
 music_recognition = "Tôi cũng có thể nhận diện bài hát từ bản ghi âm."
 successful_sources = "Số nguồn đã tải thành công — %{count}."
 settings = "<b>Cài đặt</b>"
-group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và chế độ hiển thị chú thích tệp và liên kết chỉ áp dụng cho bạn. Danh sách loại trừ áp dụng cho cả nhóm."
+group_settings = "<b>Cài đặt</b>\nNgôn ngữ, định dạng video và chế độ hiển thị tiêu đề, chú thích tệp và liên kết chỉ áp dụng cho bạn. Danh sách loại trừ áp dụng cho cả nhóm."
 language = "<b>Ngôn ngữ</b>"
 help = "<b>Trợ giúp</b>"
 domains = """
@@ -230,6 +241,8 @@ btn_refresh = "🔄 Làm mới"
 btn_link_visibility = "🔗 Liên kết trong chú thích"
 btn_caption_visibility = "📝 Chú thích tệp"
 caption_visibility_error = "Không thể thay đổi chế độ hiển thị chú thích tệp."
+btn_title_visibility = "🏷️ Tiêu đề tệp"
+title_visibility_error = "Không thể thay đổi chế độ hiển thị tiêu đề tệp."
 btn_video_format = "🎞 Định dạng video"
 btn_domains = "🚫 Danh sách loại trừ"
 btn_add = "➕ Thêm"

@@ -65,7 +65,7 @@ impl FormatSelection {
         job.media_type = media_type;
         job.chat_cfg.clone_from(chat_cfg);
         job.link_is_visible = chat_cfg.link_is_visible;
-        job.media_options = job.media_options.with_caption_preference(Some(chat_cfg));
+        job.media_options = job.media_options.with_caption_preferences(Some(chat_cfg));
         job.selected_media = if let Some((id, format)) = format {
             Some(SelectedMedia {
                 media_format_id: id,

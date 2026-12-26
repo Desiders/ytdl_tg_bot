@@ -16,7 +16,9 @@ commands = """
 در گفت‌وگوی خصوصی کافی است همان فایل یا پیام را بفرستید.
 - با <code>/add_ed</code> یک دامنه را از دانلود خودکار مستثنا کنید.
 - با <code>/rm_ed</code> یک دامنه را از فهرست استثناها بردارید.
-- در گفت‌وگوی خصوصی با <code>/change_link_visibility</code> پیوند را در توضیحات فایل نشان دهید یا پنهان کنید.
+- <code>/change_link_visibility</code> — پیوند را در توضیحات فایل نشان دهید یا پنهان کنید.
+- <code>/change_title_visibility</code> — نمایش یا پنهان کردن عنوان رسانه
+- <code>/change_caption_visibility</code> — نمایش یا پنهان کردن توضیحات رسانه
 - با <code>/stats</code> آمار استفاده را ببینید.
 - با <code>/lang</code> زبان رابط را تغییر دهید.\
 """
@@ -65,7 +67,14 @@ arguments = """
 changed_to_visible = "پیوند اکنون در توضیحات فایل <b>نمایش داده می‌شود</b>"
 changed_to_hidden = "پیوند اکنون در توضیحات فایل <b>پنهان است</b>"
 error = "تغییر تنظیم نمایش پیوند ممکن نشد"
-private_only = "این دستور را در گفت‌وگوی خصوصی با ربات بفرستید."
+
+[title_visibility]
+changed_to_visible = "عنوان رسانه اکنون <b>نمایش داده می‌شود</b>."
+changed_to_hidden = "عنوان رسانه اکنون <b>پنهان است</b>."
+
+[caption_visibility]
+changed_to_visible = "توضیحات رسانه اکنون <b>نمایش داده می‌شود</b>."
+changed_to_hidden = "توضیحات رسانه اکنون <b>پنهان است</b>."
 
 [exclude_domain]
 already_in_list = "این دامنه از قبل در فهرست استثناهاست"
@@ -185,6 +194,8 @@ ra = "فایل صوتی تصادفی"
 add_ed = "غیرفعال کردن دانلود خودکار از یک دامنه"
 rm_ed = "فعال کردن دوبارهٔ دانلود خودکار از یک دامنه"
 change_link_visibility = "نمایش یا پنهان کردن پیوند"
+change_title_visibility = "نمایش یا پنهان کردن عنوان رسانه"
+change_caption_visibility = "نمایش یا پنهان کردن توضیحات رسانه"
 shazam = "شناسایی آهنگ"
 stats = "آمار"
 lang = "تغییر زبان"
@@ -201,7 +212,7 @@ choose_section = "یکی از گزینه‌های زیر را انتخاب کن�
 music_recognition = "از روی یک فایل صوتی هم می‌توانم آهنگ را شناسایی کنم."
 successful_sources = "منابع با دانلود موفق — %{count}."
 settings = "<b>تنظیمات</b>"
-group_settings = "<b>تنظیمات</b>\nزبان، فرمت ویدیو و نمایش توضیحات رسانه و پیوند فقط برای خودتان تنظیم می‌شوند. فهرست استثناها برای همهٔ اعضای گروه یکسان است."
+group_settings = "<b>تنظیمات</b>\nزبان، فرمت ویدیو و نمایش عنوان رسانه، توضیحات و پیوند تنظیمات شخصی هستند. فهرست استثناها برای همهٔ اعضای گروه یکسان است."
 language = "<b>زبان</b>"
 help = "<b>راهنما</b>"
 domains = """
@@ -230,6 +241,8 @@ btn_refresh = "🔄 به‌روزرسانی"
 btn_link_visibility = "🔗 پیوند در توضیحات فایل"
 btn_caption_visibility = "📝 توضیحات رسانه"
 caption_visibility_error = "تغییر نمایش توضیحات رسانه ممکن نبود."
+btn_title_visibility = "🏷️ عنوان رسانه"
+title_visibility_error = "تغییر نمایش عنوان رسانه ممکن نبود."
 btn_video_format = "🎞 فرمت ویدیو"
 btn_domains = "🚫 فهرست استثناها"
 btn_add = "➕ افزودن"
